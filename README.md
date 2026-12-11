@@ -1,51 +1,63 @@
-# Development
+# tocca
 
-Your new bare-bones project includes minimal organization with a single `main.rs` file and a few assets.
+One inbox for the Jira tickets, GitHub pull requests, and Slack threads that
+are waiting on you. A ticket and everything that mentions its key form one
+thread; the sidebar shows only the threads where it is your move.
 
-```
-project/
-├─ assets/ # Any assets that are used by the app should be placed here
-├─ src/
-│  ├─ main.rs # main.rs is the entry point to your application and currently contains all components for the app
-├─ Cargo.toml # The Cargo.toml file defines the dependencies and feature flags for your project
-```
+## Architecture
 
-### Automatic Tailwind (Dioxus 0.7+)
+### How Dioxus fullstack runs on desktop
 
-As of Dioxus 0.7, there no longer is a need to manually install tailwind. Simply `dx serve` and you're good to go!
+A server function such as `api::list_threads` compiles to two different
+bodies, chosen by this crate's `server` feature:
 
-Automatic tailwind is supported by checking for a file called `tailwind.css` in your app's manifest directory (next to Cargo.toml). To customize the file, use the dioxus.toml:
+- Without `server`, the body is an HTTP request to the function's endpoint.
+  On desktop, `dioxus::launch` points those requests at
+  `http://$DIOXUS_DEVSERVER_IP:$DIOXUS_DEVSERVER_PORT`, or
+  `127.0.0.1:8080` when the variables are unset.
+- With `server`, the body is the function itself, called directly. Outside an
+  HTTP request it runs with an empty request context.
 
-```toml
-[application]
-tailwind_input = "my.css"
-tailwind_output = "assets/out.css" # also customize the location of the out file!
-```
+`dx` builds a separate server binary only when it detects fullstack: when the
+`dioxus` dependency names the `fullstack` feature, or an enabled crate feature
+lists `dioxus/fullstack` directly. It does not follow features transitively.
+For a fullstack desktop app, `dx serve` builds the desktop client and the
+server and runs both. In a release build the server binary lands next to a
+`public` folder outside the `.app`, and nothing in the bundle starts it (per
+the dioxus-cli 0.7.11 source). The Dioxus docs expect you to host the server
+yourself and call `set_server_url` in the client. For a single-user app on one
+Mac, that means a second process, a port, and a local HTTP endpoint that any
+local program could call to read Slack messages or move Jira tickets.
 
-### Tailwind Manual Install
+### What tocca does
 
-To use tailwind plugins or manually customize tailwind, you can can install the Tailwind CLI and use it directly.
+The desktop app runs its server functions in its own process:
 
-### Tailwind
+- The `desktop` feature enables `server`. Server function calls run their
+  bodies in process, with no HTTP or port involved.
+- `dioxus/fullstack` is enabled through `server`, `web`, and `mobile`, never
+  on the `dioxus` dependency itself, so `dx serve` and `dx bundle` build only
+  the desktop app for the default platform.
+- Tokens and the Jira, GitHub, and Slack clients live in modules behind the
+  `server` feature (`sources`, `store`, `fixtures`). The webview only receives
+  rendered markup, so nothing secret reaches page scripts.
+- `dx serve --web` still works the usual fullstack way: a WebAssembly client
+  that calls a separately built server over HTTP.
 
-1. Install npm: <https://docs.npmjs.com/downloading-and-installing-node-js-and-npm>
-2. Install the Tailwind CSS CLI: <https://tailwindcss.com/docs/installation/tailwind-cli>
-3. Run the following command in the root of the project to start the Tailwind CSS compiler:
+The cost is that every desktop build also compiles the server code, and the
+client-only (HTTP) path of each server function is compiled only by the web
+and mobile builds.
 
-```bash
-npx @tailwindcss/cli -i ./input.css -o ./assets/tailwind.css --watch
-```
+## Development
 
-### Serving Your App
+| Command       | What it does                                           |
+| ------------- | ------------------------------------------------------ |
+| `just run`    | Serve the desktop app with hot reloading               |
+| `just web`    | Serve the browser client and its server                |
+| `just check`  | Formatting, Clippy for desktop and server, tests, docs |
+| `just bundle` | Build the release `.app`                               |
 
-Run the following command in the root of your project to start developing with the default platform:
+`dx` compiles `tailwind.css` into `assets/tailwind.css` on every build.
 
-```bash
-dx serve --platform desktop
-```
-
-To run for a different platform, use the `--platform platform` flag. E.g.
-
-```bash
-dx serve --platform desktop
-```
+The app shows invented fixture data from `src/fixtures` until the engine and
+store are wired in.

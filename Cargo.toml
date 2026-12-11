@@ -7,7 +7,7 @@ edition = "2024"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-dioxus = { version = "0.7", features = ["fullstack"] }
+dioxus = "0.7"
 jiff = { version = "1.1.1", features = ["serde"] }
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"], optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -18,10 +18,15 @@ tokio = { version = "1.54.1", default-features = false, features = ["fs"], optio
 
 [features]
 default = ["desktop"]
-web = ["dioxus/web"]
-desktop = ["dioxus/desktop"]
-mobile = ["dioxus/mobile"]
-server = ["dioxus/server", "store", "github", "jira"]
+# The desktop app runs its server functions in its own process, so it includes
+# the server code. `dioxus/fullstack` is enabled through `server` rather than
+# named here, which keeps `dx` from building and starting a separate server
+# binary for desktop. See "Architecture" in README.md.
+desktop = ["dioxus/desktop", "server"]
+# The browser and mobile clients reach the server functions over HTTP.
+web = ["dioxus/fullstack", "dioxus/web"]
+mobile = ["dioxus/fullstack", "dioxus/mobile"]
+server = ["dioxus/fullstack", "dioxus/server", "store", "github", "jira"]
 # Server-only modules. Each one turns on its own optional dependencies.
 store = ["dep:serde_json", "dep:sqlx", "dep:thiserror", "dep:tokio"]
 github = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
