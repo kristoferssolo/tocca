@@ -200,11 +200,9 @@
   .pop-b {
     animation: pop-b 260ms ease-out;
   }
-  .swap-a {
-    animation: swap-a 180ms ease-out;
-  }
-  .swap-b {
-    animation: swap-b 180ms ease-out;
+  /* The standup panel fades in when it opens */
+  .fade-in {
+    animation: fade-in 180ms ease-out;
   }
 
   /* `visibility` waits for the slide out, then keeps the hidden toast out of the tab order */
@@ -267,13 +265,7 @@
     color: #fff;
   }
 }
-@keyframes swap-a {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-}
-@keyframes swap-b {
+@keyframes fade-in {
   from {
     opacity: 0;
     transform: translateY(4px);

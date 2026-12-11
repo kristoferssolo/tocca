@@ -8,7 +8,7 @@ use crate::{
         badge::{Badge, BadgeMark},
         icons::{Glyph, Icon},
         sidebar::MarkButtons,
-        time, use_replay,
+        time,
         view::{self, ContextIcon},
     },
 };
@@ -24,12 +24,10 @@ pub fn ThreadPanel() -> Element {
     let selected_thread = use_memo(move || state.selected_thread());
     let thread = selected_thread();
     let target = thread.as_ref().map(|thread| thread.id.clone());
-    // Cross-fades the panel whenever another thread is selected.
-    let swap = use_replay(target.clone()).class("swap-a", "swap-b");
     let standup = state.standup.read().clone();
     if standup != Standup::Closed {
         return rsx! {
-            main { class: "swap-a flex min-w-0 flex-1 flex-col bg-canvas",
+            main { class: "fade-in flex min-w-0 flex-1 flex-col bg-canvas",
                 StandupPanel { standup }
             }
         };
@@ -38,7 +36,7 @@ pub fn ThreadPanel() -> Element {
         main { class: "flex min-w-0 flex-1 flex-col bg-canvas",
             div { class: "min-h-0 flex-1 overflow-y-auto",
                 if let Some(thread) = thread {
-                    div { class: "mx-auto max-w-[720px] space-y-7 px-10 pt-7 pb-6 {swap}",
+                    div { class: "mx-auto max-w-[720px] space-y-7 px-10 pt-7 pb-6",
                         Header { thread: Arc::clone(&thread) }
                         for context in &thread.contexts {
                             ContextBlock {
