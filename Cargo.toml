@@ -9,12 +9,13 @@ edition = "2024"
 [dependencies]
 dioxus = "0.7"
 jiff = { version = "1.1.1", features = ["serde"] }
+regex = { version = "1.13.2", optional = true }
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"], optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", optional = true }
 sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite"], optional = true }
 thiserror = { version = "2.0.21", optional = true }
-tokio = { version = "1.54.1", default-features = false, features = ["fs"], optional = true }
+tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-util", "macros", "process", "time"], optional = true }
 
 [features]
 default = ["desktop"]
@@ -26,11 +27,12 @@ desktop = ["dioxus/desktop", "server"]
 # The browser and mobile clients reach the server functions over HTTP.
 web = ["dioxus/fullstack", "dioxus/web"]
 mobile = ["dioxus/fullstack", "dioxus/mobile"]
-server = ["dioxus/fullstack", "dioxus/server", "store", "github", "jira"]
+server = ["dioxus/fullstack", "dioxus/server", "store", "github", "jira", "standup"]
 # Server-only modules. Each one turns on its own optional dependencies.
 store = ["dep:serde_json", "dep:sqlx", "dep:thiserror", "dep:tokio"]
 github = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 jira = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
+standup = ["dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio"]
 
 [lints.clippy]
 # `asset!` expands to a volatile access of a `&[u8]`, which this lint rejects.

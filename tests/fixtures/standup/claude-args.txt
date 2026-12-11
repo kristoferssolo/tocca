@@ -1,0 +1,10 @@
+--print
+--output-format
+text
+--restricted
+--safe-mode
+--strict-mcp-config
+--tools
+
+--no-session-persistence
+--model=test-model
