@@ -24,6 +24,7 @@ use crate::{
         messages::{self, MessagePage, SlackMessage},
     },
 };
+use dioxus::logger::tracing::warn;
 use jiff::Timestamp;
 
 const REPLIES: &str = "conversations.replies";
@@ -100,7 +101,9 @@ impl SlackClient {
     ///
     /// Any [`SlackError`] from a request, or
     /// [`SlackError::InvalidTimestamp`] for a message whose `ts` cannot be
-    /// read. One failure fails the whole sync rather than hiding a thread.
+    /// read. One failure fails the whole sync rather than hiding a thread,
+    /// except a conversation whose history the token cannot read, which is
+    /// logged and skipped.
     pub async fn threads(&self) -> Result<Vec<SlackThread>, SlackError> {
         self.threads_since(self.oldest()).await
     }
@@ -116,7 +119,14 @@ impl SlackClient {
             .await?;
         let mut threads = Vec::new();
         for conversation in &conversations {
-            let history = self.history(&conversation.id, oldest).await?;
+            let history = match self.history(&conversation.id, oldest).await {
+                Ok(history) => history,
+                Err(error) if unreadable(&error) => {
+                    warn!(channel = %conversation.id, %error, "Skipping unreadable Slack conversation");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if !history.is_empty() {
                 threads.extend(self.conversation_threads(conversation, history).await?);
             }
@@ -223,6 +233,19 @@ impl SlackClient {
     }
 }
 
+/// Conversations the user is listed in but whose history the token cannot
+/// read, such as a Slack Connect channel owned by another organization.
+/// Skipping them keeps one such channel from failing the whole sync.
+fn unreadable(error: &SlackError) -> bool {
+    match error {
+        SlackError::NotInChannel { .. } => true,
+        SlackError::Api { code, .. } => {
+            matches!(code.as_str(), "channel_not_found" | "access_denied")
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,7 +256,7 @@ mod tests {
             tests::{ME, client, fixture_json, ok_json, server},
         },
     };
-    use claims::assert_ok;
+    use claims::{assert_err, assert_ok};
     use rstest::rstest;
     use serde_json::{Value, json};
     use wiremock::{
@@ -397,6 +420,40 @@ mod tests {
             text: text.to_owned(),
             at: at.parse().unwrap(),
             url: None,
+        }
+    }
+
+    #[rstest]
+    #[case::channel_not_found("channel_not_found", true)]
+    #[case::access_denied("access_denied", true)]
+    #[case::not_in_channel("not_in_channel", true)]
+    #[case::rejected_token("invalid_auth", false)]
+    #[tokio::test]
+    async fn unreadable_conversations_are_skipped(
+        #[future(awt)] server: MockServer,
+        #[case] code: &str,
+        #[case] skipped: bool,
+    ) {
+        mount_conversations(&server).await;
+        Mock::given(path("/api/conversations.history"))
+            .and(query_param("channel", "C0BILLING"))
+            .respond_with(ok_json(&json!({ "ok": false, "error": code })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/conversations.history"))
+            .respond_with(ok_json(&fixture_json("history_empty.json")))
+            .mount(&server)
+            .await;
+
+        let oldest = OLDEST.parse::<i64>().unwrap();
+        let oldest = Timestamp::from_second(oldest).unwrap();
+        let result = client(&server).threads_since(oldest).await;
+
+        if skipped {
+            assert_eq!(assert_ok!(result), []);
+        } else {
+            assert_err!(result);
         }
     }
 
