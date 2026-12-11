@@ -32,6 +32,14 @@ lookback_days = 7 # Positive integer, defaults to 7
 [workflow]
 review_status = "In review" # Default
 after_merge_status = "QA" # Default
+# GitHub Actions workflow file that deploys a push on the default branch to
+# staging. When set, the ticket of a merged pull request moves to
+# after_merge_status once a successful run of this workflow starts at or after
+# the merge. Unset by default, which leaves the move as a manual action.
+staging_workflow = "main.yml"
+
+[auto_settle]
+on_merge = true # Settle a thread when its pull request merges. Default
 
 [standup]
 # Defaults shown for weekdays, local time, and time zone.

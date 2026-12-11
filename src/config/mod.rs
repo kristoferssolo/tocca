@@ -28,6 +28,11 @@ pub struct Config {
     pub github: GitHubConfig,
     pub slack: SlackConfig,
     pub workflow: WorkflowConfig,
+    /// GitHub Actions workflow file, such as `main.yml`, whose successful push
+    /// runs on a repository's default branch mark merged code as on staging.
+    /// `None` leaves staging untracked.
+    pub staging_workflow: Option<String>,
+    pub auto_settle: AutoSettleConfig,
     pub poll_interval: Duration,
     pub database_path: PathBuf,
     pub standup: StandupConfig,
@@ -56,6 +61,19 @@ pub struct SlackConfig {
     pub user_id: String,
     pub review_channel_id: String,
     pub lookback_days: u32,
+}
+
+/// When threads settle without the user marking them
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoSettleConfig {
+    /// Settle a thread when its pull request merges
+    pub on_merge: bool,
+}
+
+impl Default for AutoSettleConfig {
+    fn default() -> Self {
+        Self { on_merge: true }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +186,8 @@ mod tests {
         assert_eq!(config.slack.lookback_days, 2);
         assert_eq!(config.workflow.review_status, "Peer review");
         assert_eq!(config.workflow.after_merge_status, "Verify");
+        assert_eq!(config.staging_workflow.as_deref(), Some("main.yml"));
+        assert_eq!(config.auto_settle, AutoSettleConfig { on_merge: false });
         assert_eq!(config.poll_interval, Duration::from_secs(45));
         assert_eq!(
             config.database_path,
@@ -194,6 +214,8 @@ mod tests {
         assert_eq!(config.slack.api_base.as_str(), "https://slack.com/api");
         assert_eq!(config.slack.lookback_days, 7);
         assert_eq!(config.workflow, WorkflowConfig::default());
+        assert_eq!(config.staging_workflow, None);
+        assert_eq!(config.auto_settle, AutoSettleConfig { on_merge: true });
         assert_eq!(config.poll_interval, Duration::from_secs(300));
         assert_eq!(
             config.database_path,
@@ -227,6 +249,7 @@ mod tests {
     #[case::negative_lookback("negative-lookback.toml", "slack.lookback_days")]
     #[case::blank_database_path("blank-path.toml", "database_path")]
     #[case::blank_workflow_status("blank-status.toml", "workflow.review_status")]
+    #[case::blank_staging_workflow("blank-staging-workflow.toml", "workflow.staging_workflow")]
     #[case::unknown_time_zone("bad-time-zone.toml", "standup.time_zone")]
     #[case::invalid_local_time("bad-time.toml", "standup.local_time")]
     #[case::unknown_weekday("bad-weekday.toml", "standup.weekdays[0]")]

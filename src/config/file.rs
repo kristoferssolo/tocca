@@ -1,5 +1,8 @@
 use crate::{
-    config::{Config, ConfigError, GitHubConfig, JiraConfig, SlackConfig, StandupConfig, home_dir},
+    config::{
+        AutoSettleConfig, Config, ConfigError, GitHubConfig, JiraConfig, SlackConfig,
+        StandupConfig, home_dir,
+    },
     domain::TicketKey,
     engine::WorkflowConfig,
 };
@@ -30,6 +33,8 @@ pub(super) struct FileConfig {
     database_path: Option<String>,
     #[serde(default)]
     workflow: Workflow,
+    #[serde(default)]
+    auto_settle: AutoSettle,
     #[serde(default)]
     standup: Standup,
 }
@@ -81,11 +86,17 @@ impl FileConfig {
                 home_dir("database_path")?.join("Library/Application Support/tocca/tocca.sqlite3")
             }
         };
+        let jira = self.jira.validate(path)?;
+        let github = self.github.validate(path)?;
+        let slack = self.slack.validate(path)?;
+        let (workflow, staging_workflow) = self.workflow.validate(path)?;
         Ok(Config {
-            jira: self.jira.validate(path)?,
-            github: self.github.validate(path)?,
-            slack: self.slack.validate(path)?,
-            workflow: self.workflow.validate(path)?,
+            jira,
+            github,
+            slack,
+            workflow,
+            staging_workflow,
+            auto_settle: self.auto_settle.into(),
             poll_interval: Duration::from_secs(poll_seconds),
             database_path,
             standup: self.standup.validate(path)?,
@@ -236,10 +247,12 @@ impl Slack {
 struct Workflow {
     review_status: Option<String>,
     after_merge_status: Option<String>,
+    #[serde(rename = "staging_workflow")]
+    staging: Option<String>,
 }
 
 impl Workflow {
-    fn validate(self, path: &Path) -> Result<WorkflowConfig, ConfigError> {
+    fn validate(self, path: &Path) -> Result<(WorkflowConfig, Option<String>), ConfigError> {
         let defaults = WorkflowConfig::default();
         let review_status = self.review_status.unwrap_or(defaults.review_status);
         let after_merge_status = self
@@ -247,10 +260,29 @@ impl Workflow {
             .unwrap_or(defaults.after_merge_status);
         nonblank(path, "workflow.review_status", &review_status)?;
         nonblank(path, "workflow.after_merge_status", &after_merge_status)?;
-        Ok(WorkflowConfig {
+        if let Some(staging) = &self.staging {
+            nonblank(path, "workflow.staging_workflow", staging)?;
+        }
+        let workflow = WorkflowConfig {
             review_status,
             after_merge_status,
-        })
+        };
+        Ok((workflow, self.staging))
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutoSettle {
+    on_merge: Option<bool>,
+}
+
+impl From<AutoSettle> for AutoSettleConfig {
+    fn from(settings: AutoSettle) -> Self {
+        let defaults = Self::default();
+        Self {
+            on_merge: settings.on_merge.unwrap_or(defaults.on_merge),
+        }
     }
 }
 

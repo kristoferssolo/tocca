@@ -22,6 +22,10 @@ lookback_days = 2
 [workflow]
 review_status = "Peer review"
 after_merge_status = "Verify"
+staging_workflow = "main.yml"
+
+[auto_settle]
+on_merge = false
 
 [standup]
 weekdays = ["monday", "wednesday", "friday"]
