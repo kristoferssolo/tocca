@@ -1,5 +1,7 @@
 # Development tools. The Rust toolchain stays in rust-toolchain.toml.
 [tools]
+"aqua:oxc-project/oxc/oxfmt" = "0.80.0"
+"aqua:oxc-project/oxc/oxlint" = "1.95.0"
 just = "1.59.0"
 cargo-binstall = "1.28.0"
 cargo-nextest = "0.9.152"

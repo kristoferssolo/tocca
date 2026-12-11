@@ -15,22 +15,23 @@ default:
 [group("checks")]
 ci: fmt check
 
-# Run formatting, Clippy, test, and documentation checks
+# Run formatting, lint, Clippy, test, and documentation checks
 [group("checks")]
-check: fmt-check clippy test doc
+check: fmt-check lint clippy test doc
 
 # sleek reads stdin when invoked without arguments
 sqlx_fmt := 'sqrub --quiet --min-hashes 1 --formatter sleek src'
 database_url := env("DATABASE_URL", "sqlite://target/tocca.sqlite3")
 
 # The second SQL pass restores indentation after rustfmt.
-# Format Rust, `rsx!` markup, and inline SQL; if SQL changes, run `just prepare` and commit `.sqlx`
+# Format Rust, `rsx!` markup, inline SQL, and web and config files; if SQL changes, run `just prepare` and commit `.sqlx`
 [group("checks")]
 fmt:
     {{ sqlx_fmt }}
     cargo fmt --all
     dx fmt
     {{ sqlx_fmt }}
+    oxfmt --write
 
 # `dx fmt --check` rewrites the files it reports (dioxus-cli 0.7.11), so each
 # file is compared with what the formatter prints for it instead.
@@ -41,11 +42,18 @@ fmt-check:
     set -euo pipefail
     cargo fmt --all -- --check
     {{ sqlx_fmt }} --check
+    oxfmt --check
     status=0
     while IFS= read -r -d '' file; do
         diff --unified "$file" <(dx fmt --file - < "$file") || status=1
     done < <(git ls-files -z --cached --others --exclude-standard '*.rs')
     exit "$status"
+
+# The app has no JavaScript yet, so an empty file set is not an error.
+# Lint JavaScript and TypeScript
+[group("checks")]
+lint:
+    oxlint --deny-warnings --no-error-on-unmatched-pattern
 
 # A server function compiles to a network call in the client and to its body in
 # the server, so each side is linted with its own features.
