@@ -19,9 +19,10 @@
 //! the user spoke last or it is empty.
 //! Attached notes are informational. Standalone notes are the user's move.
 //!
-//! An open, non-draft authored PR can prompt a ticket transition to the review
-//! status or a share to the review channel. A ticket that is not done and not
-//! in the after-merge status moves there once all its authored PRs have merged.
+//! An open, non-draft authored PR can prompt a share to the review channel and,
+//! unless the ticket is in the after-merge status, a ticket transition to the
+//! review status. A ticket that is not done and not in the after-merge status
+//! moves there once all its authored PRs have merged.
 //! While any of those PRs waits for staging, nothing is offered. Once at least
 //! one has reached staging and no attempt was recorded for the latest merge,
 //! the transition is automatic; otherwise it is a manual action. A recorded
@@ -276,8 +277,10 @@ fn ticket_step(
         key: ticket.key.clone(),
         to_status: to_status.clone(),
     };
+    // A ticket already past review, in the after-merge status, never moves back
     if ticket.category == StatusCategory::InProgress
         && ticket.status != workflow.review_status
+        && ticket.status != workflow.after_merge_status
         && authored_prs.iter().any(|pr| pr.state == PrState::Open)
     {
         return TicketStep::Manual(transition(&workflow.review_status));
@@ -485,6 +488,7 @@ mod tests {
     #[case::draft(StatusCategory::InProgress, "Building", &[Draft], Turn::Theirs, None)]
     #[case::needs_review_status(StatusCategory::InProgress, "Building", &[Open], Turn::Mine, Some("In review"))]
     #[case::already_in_review(StatusCategory::InProgress, "In review", &[Open], Turn::Theirs, None)]
+    #[case::follow_up_in_qa(StatusCategory::InProgress, "QA", &[Merged, Open], Turn::Theirs, None)]
     #[case::backlog_open_pr(StatusCategory::ToDo, "Queued", &[Open], Turn::Theirs, None)]
     #[case::done_open_pr(StatusCategory::Done, "Done", &[Open], Turn::Done, None)]
     #[case::partially_merged(StatusCategory::InProgress, "In review", &[Merged, Open], Turn::Theirs, None)]
