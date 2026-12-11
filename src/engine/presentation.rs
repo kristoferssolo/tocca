@@ -1,0 +1,190 @@
+use jiff::Timestamp;
+
+use crate::domain::{Context, Ticket};
+
+const SLACK_TITLE_CHARS: usize = 80;
+
+pub(super) fn title(contexts: &[&Context], ticket: Option<&Ticket>) -> String {
+    if let Some(ticket) = ticket {
+        return ticket.summary.clone();
+    }
+
+    if let Some(pr_title) = contexts.iter().find_map(|context| match context {
+        Context::PullRequest(pr) => Some(&pr.title),
+        _ => None,
+    }) {
+        return pr_title.clone();
+    }
+
+    if let Some(message) = contexts.iter().find_map(|context| match context {
+        Context::Slack(slack) => slack.messages.first(),
+        _ => None,
+    }) {
+        let mut chars = message.text.chars();
+        let mut title: String = chars.by_ref().take(SLACK_TITLE_CHARS).collect();
+        if chars.next().is_some() {
+            title.pop();
+            title.push('…');
+        }
+        return title;
+    }
+
+    contexts
+        .iter()
+        .find_map(|context| match context {
+            Context::Note(note) => Some(&note.text),
+            _ => None,
+        })
+        .or_else(|| {
+            contexts.iter().find_map(|context| match context {
+                Context::Slack(slack) => Some(&slack.channel_name),
+                _ => None,
+            })
+        })
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub(super) fn project(contexts: &[&Context]) -> Option<String> {
+    contexts
+        .iter()
+        .find_map(|context| match context {
+            Context::PullRequest(pr) => Some(
+                pr.repo
+                    .rsplit_once('/')
+                    .map_or(pr.repo.as_str(), |(_, repo)| repo),
+            ),
+            _ => None,
+        })
+        .or_else(|| {
+            contexts.iter().find_map(|context| match context {
+                Context::Slack(slack) => Some(slack.channel_name.as_str()),
+                _ => None,
+            })
+        })
+        .map(str::to_owned)
+}
+
+pub(super) fn updated_at(contexts: &[&Context]) -> Timestamp {
+    contexts
+        .iter()
+        .filter_map(|context| match context {
+            Context::Ticket(ticket) => Some(ticket.updated_at),
+            Context::PullRequest(pr) => Some(pr.updated_at),
+            Context::Slack(slack) => slack
+                .messages
+                .last()
+                .map(|message| message.at)
+                .or_else(|| slack_timestamp(&slack.thread_ts)),
+            Context::Note(note) => Some(note.created_at),
+        })
+        .max()
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+// Even when no messages were fetched, Slack's thread identifier carries the
+// root message's time. Parse the decimal fraction without losing precision.
+fn slack_timestamp(thread_ts: &str) -> Option<Timestamp> {
+    let (seconds, fraction) = thread_ts.split_once('.')?;
+    if fraction.is_empty()
+        || fraction.len() > 9
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let nanos = format!("{fraction:0<9}").parse().ok()?;
+    Timestamp::new(seconds.parse().ok()?, nanos).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::collections::{HashMap, HashSet};
+
+    use claims::{assert_ok, assert_some_eq};
+    use rstest::rstest;
+
+    use crate::domain::{ChannelKind, Message, Person, SlackThread, Thread, ThreadState, Turn};
+    use crate::engine::{Input, WorkflowConfig, build_threads};
+
+    fn time(second: i64) -> Timestamp {
+        assert_ok!(Timestamp::from_second(second))
+    }
+
+    fn slack_thread(speakers: &[bool], first_message: &str, thread_ts: &str) -> Thread {
+        let messages = (2..)
+            .zip(speakers)
+            .enumerate()
+            .map(|(index, (second, &from_me))| Message {
+                author: Person {
+                    id: "pat".to_owned(),
+                    name: "Pat".to_owned(),
+                },
+                from_me,
+                text: if index == 0 { first_message } else { "A reply" }.to_owned(),
+                at: time(second),
+                url: None,
+            })
+            .collect();
+        let mut threads = build_threads(
+            &Input {
+                contexts: &[Context::Slack(SlackThread {
+                    channel_id: "C-TOWERS".to_owned(),
+                    channel_name: "tower-planning".to_owned(),
+                    kind: ChannelKind::Channel,
+                    thread_ts: thread_ts.to_owned(),
+                    permalink: "https://example.test/slack/towers".to_owned(),
+                    messages,
+                    ticket: None,
+                })],
+                marks: &HashMap::new(),
+                shared_for_review: &HashSet::new(),
+                jira_projects: &[],
+                workflow: &WorkflowConfig::default(),
+            },
+            time(20),
+        );
+        assert_eq!(threads.len(), 1);
+        threads.remove(0)
+    }
+
+    #[rstest]
+    #[case::latest_from_me(&[false, true], Turn::Theirs, ThreadState::Waiting)]
+    #[case::latest_from_someone_else(&[true, false], Turn::Mine, ThreadState::Inbox)]
+    fn follows_last_slack_speaker(
+        #[case] speakers: &[bool],
+        #[case] turn: Turn,
+        #[case] state: ThreadState,
+    ) {
+        let thread = slack_thread(speakers, "How tall is the tower?", "2.000000");
+        assert_eq!(thread.contexts[0].turn, turn);
+        assert_eq!(thread.state, state);
+        assert_eq!(thread.title, "How tall is the tower?");
+        assert_eq!(thread.updated_at, time(3));
+    }
+
+    #[rstest]
+    #[case::root_timestamp("1.000012", assert_ok!(Timestamp::new(1, 12_000)))]
+    #[case::invalid_root_timestamp("invalid", Timestamp::UNIX_EPOCH)]
+    fn empty_slack_thread_is_done(#[case] thread_ts: &str, #[case] expected_time: Timestamp) {
+        let thread = slack_thread(&[], "", thread_ts);
+        assert_eq!(thread.contexts[0].turn, Turn::Done);
+        assert_eq!(thread.state, ThreadState::Settled { at: expected_time });
+        assert_eq!(thread.title, "tower-planning");
+        assert_some_eq!(thread.project.as_deref(), "tower-planning");
+        assert_eq!(thread.id.as_str(), format!("slack:C-TOWERS/{thread_ts}"));
+        assert_eq!(thread.updated_at, expected_time);
+    }
+
+    #[rstest]
+    #[case::fits_exactly(80, "界".repeat(80))]
+    #[case::truncated(81, format!("{}…", "界".repeat(79)))]
+    fn truncates_slack_title_on_character_boundary(
+        #[case] length: usize,
+        #[case] expected: String,
+    ) {
+        let thread = slack_thread(&[false], &"界".repeat(length), "2.000000");
+        assert_eq!(thread.title, expected);
+    }
+}
