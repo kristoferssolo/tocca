@@ -31,6 +31,28 @@ impl TicketKey {
         (project_is_valid && number_is_valid).then(|| Self(text.to_owned()))
     }
 
+    /// Finds the first key of one of `projects` in free text, ignoring case,
+    /// so that branch names such as `feature/ops-4712-login-redirect` match.
+    ///
+    /// Only the given project prefixes count, because text like `utf-8` has
+    /// the same shape as a key.
+    #[must_use]
+    pub fn find_in(text: &str, projects: &[&str]) -> Option<Self> {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .find_map(|word| {
+                let parts: Vec<&str> = word.split('-').collect();
+                parts.windows(2).find_map(|pair| {
+                    let [project, number] = pair else {
+                        return None;
+                    };
+                    let project = projects
+                        .iter()
+                        .find(|candidate| candidate.eq_ignore_ascii_case(project))?;
+                    Self::parse(&format!("{}-{number}", project.to_ascii_uppercase()))
+                })
+            })
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -309,5 +331,26 @@ mod tests {
         ] {
             assert_eq!(TicketKey::parse(invalid), None, "{invalid}");
         }
+    }
+
+    #[test]
+    fn ticket_key_is_found_in_branches_titles_and_messages() {
+        let found = |text| TicketKey::find_in(text, &["OPS"]).map(|key| key.to_string());
+        assert_eq!(
+            found("feature/ops-4712-login-redirect"),
+            Some("OPS-4712".to_owned())
+        );
+        assert_eq!(
+            found("OPS-4491: Fix the login redirect"),
+            Some("OPS-4491".to_owned())
+        );
+        assert_eq!(
+            found("can you look at (OPS-12) today?"),
+            Some("OPS-12".to_owned())
+        );
+        assert_eq!(found("first ops-1 then OPS-2"), Some("OPS-1".to_owned()));
+        assert_eq!(found("build/utf-8 fix"), None);
+        assert_eq!(found("ABC-123 is another project"), None);
+        assert_eq!(found("sef-abc and sef 12"), None);
     }
 }
