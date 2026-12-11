@@ -1,0 +1,42 @@
+{
+  "ok": true,
+  "messages": [
+    {
+      "type": "message",
+      "user": "U0ADA",
+      "text": "Invoice export fails on staging",
+      "ts": "1796979600.000400",
+      "team": "T0NORTHWIND",
+      "thread_ts": "1796979600.000400",
+      "reply_count": 2,
+      "reply_users_count": 2,
+      "latest_reply": "1796980800.000700",
+      "reply_users": ["U0ME", "U0LIN"],
+      "is_locked": false,
+      "subscribed": true,
+      "last_read": "1796980800.000700"
+    },
+    {
+      "type": "message",
+      "user": "U0ME",
+      "text": "Looking, it is DEMO-57",
+      "ts": "1796980200.000600",
+      "team": "T0NORTHWIND",
+      "thread_ts": "1796979600.000400",
+      "parent_user_id": "U0ADA"
+    },
+    {
+      "type": "message",
+      "user": "U0LIN",
+      "text": "Thanks!",
+      "ts": "1796980800.000700",
+      "team": "T0NORTHWIND",
+      "thread_ts": "1796979600.000400",
+      "parent_user_id": "U0ADA"
+    }
+  ],
+  "has_more": false,
+  "response_metadata": {
+    "next_cursor": ""
+  }
+}

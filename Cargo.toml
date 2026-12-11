@@ -38,13 +38,14 @@ desktop = ["dioxus/desktop", "server"]
 # The browser and mobile clients reach the server functions over HTTP.
 web = ["dioxus/fullstack", "dioxus/web"]
 mobile = ["dioxus/fullstack", "dioxus/mobile"]
-server = ["dioxus/fullstack", "dioxus/server", "store", "github", "jira", "standup", "config"]
+server = ["dioxus/fullstack", "dioxus/server", "store", "github", "jira", "standup", "config", "slack"]
 # Server-only modules. Each one turns on its own optional dependencies.
 store = ["dep:serde_json", "dep:sqlx", "dep:thiserror", "dep:tokio"]
 github = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 jira = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 standup = ["dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio"]
 config = ["dep:rpassword", "dep:security-framework", "dep:security-framework-sys", "dep:serde_path_to_error", "dep:thiserror", "dep:toml", "dep:url", "dep:zeroize"]
+slack = ["dep:reqwest", "dep:serde_json", "dep:thiserror", "dep:tokio"]
 
 [lints.clippy]
 # `asset!` expands to a volatile access of a `&[u8]`, which this lint rejects.

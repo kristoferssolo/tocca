@@ -1,0 +1,30 @@
+{
+  "ok": true,
+  "channel": "C0REVIEW",
+  "ts": "1796994000.000100",
+  "message": {
+    "type": "message",
+    "user": "U0ME",
+    "text": "<https://github.com/northwind/billing-api/pull/400|DEMO-60: Map pre-offer status>",
+    "ts": "1796994000.000100",
+    "team": "T0NORTHWIND",
+    "blocks": [
+      {
+        "type": "rich_text",
+        "block_id": "vB2Xz",
+        "elements": [
+          {
+            "type": "rich_text_section",
+            "elements": [
+              {
+                "type": "link",
+                "url": "https://github.com/northwind/billing-api/pull/400",
+                "text": "DEMO-60: Map pre-offer status"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

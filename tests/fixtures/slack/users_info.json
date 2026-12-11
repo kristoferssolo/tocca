@@ -1,0 +1,33 @@
+{
+  "ok": true,
+  "user": {
+    "id": "U0ADA",
+    "team_id": "T0NORTHWIND",
+    "name": "ada.okafor",
+    "deleted": false,
+    "color": "9f69e7",
+    "real_name": "Ada Okafor",
+    "tz": "Europe/Riga",
+    "tz_label": "Eastern European Time",
+    "tz_offset": 7200,
+    "profile": {
+      "avatar_hash": "ge3b51ca72de",
+      "status_text": "",
+      "status_emoji": "",
+      "real_name": "Ada Okafor",
+      "display_name": "ada",
+      "real_name_normalized": "Ada Okafor",
+      "display_name_normalized": "ada",
+      "team": "T0NORTHWIND"
+    },
+    "is_admin": false,
+    "is_owner": false,
+    "is_primary_owner": false,
+    "is_restricted": false,
+    "is_ultra_restricted": false,
+    "is_bot": false,
+    "updated": 1796900000,
+    "is_app_user": false,
+    "has_2fa": true
+  }
+}

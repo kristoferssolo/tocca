@@ -1,0 +1,28 @@
+{
+  "ok": true,
+  "messages": [
+    {
+      "type": "message",
+      "user": "U0ADA",
+      "text": "<https://github.com/Northwind/Billing-API/pull/365|DEMO-42: Export invoices as CSV>",
+      "ts": "1796976000.000400",
+      "team": "T0NORTHWIND"
+    },
+    {
+      "type": "message",
+      "subtype": "bot_message",
+      "text": "Issue <https://github.com/northwind/web/issues/12|#12> opened by lin",
+      "ts": "1796972400.000500",
+      "username": "GitHub",
+      "bot_id": "B0GITHUB",
+      "bot_profile": { "id": "B0GITHUB", "app_id": "A0GITHUB", "name": "GitHub", "deleted": false, "team_id": "T0NORTHWIND" }
+    }
+  ],
+  "has_more": false,
+  "pin_count": 0,
+  "channel_actions_ts": null,
+  "channel_actions_count": 0,
+  "response_metadata": {
+    "next_cursor": ""
+  }
+}

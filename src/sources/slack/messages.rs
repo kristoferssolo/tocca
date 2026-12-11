@@ -1,0 +1,282 @@
+//! Messages as `conversations.history` and `conversations.replies` return
+//! them, and their mapping to [`Message`].
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+
+use crate::{
+    domain::{Message, Person, TicketKey},
+    sources::slack::{Page, ResponseMetadata, SlackError, error},
+};
+
+/// A message with the fields tocca reads.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SlackMessage {
+    pub ts: String,
+    #[serde(default)]
+    pub text: String,
+    /// The author, absent on some bot messages.
+    pub user: Option<String>,
+    bot_id: Option<String>,
+    /// The name a bot or integration posted under.
+    username: Option<String>,
+    bot_profile: Option<BotProfile>,
+    /// Absent on ordinary messages; set on joins, topic changes, deleted
+    /// parents (`tombstone`), and other events.
+    subtype: Option<String>,
+    /// The parent's `ts`, on a thread's parent and on its replies.
+    thread_ts: Option<String>,
+    #[serde(default)]
+    pub reply_count: u32,
+    /// Who replied in the thread. It can be cut short, so
+    /// `reply_users_count` may be larger, and it may hold bot ids.
+    #[serde(default)]
+    reply_users: Vec<String>,
+    #[serde(default)]
+    reply_users_count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct BotProfile {
+    name: String,
+}
+
+impl SlackMessage {
+    /// Whether someone wrote this, as opposed to an event such as a join, a
+    /// topic change, or the placeholder left by a deleted parent.
+    pub fn is_conversation(&self) -> bool {
+        matches!(
+            self.subtype.as_deref(),
+            None | Some("thread_broadcast" | "bot_message" | "me_message" | "file_share")
+        )
+    }
+
+    /// Whether `user_id` wrote this or is mentioned in it. Mentions of a
+    /// user group, `@here`, or `@channel` do not count.
+    pub fn involves(&self, user_id: &str) -> bool {
+        self.user.as_deref() == Some(user_id)
+            || self.text.contains(&format!("<@{user_id}>"))
+            || self.text.contains(&format!("<@{user_id}|"))
+    }
+
+    /// Whether the thread under this parent may involve `user_id`, judging by
+    /// the parent alone. A cut-short `reply_users` list counts as maybe.
+    pub fn may_involve_thread(&self, user_id: &str) -> bool {
+        self.involves(user_id)
+            || self.reply_users.iter().any(|id| id == user_id)
+            || self.reply_users_count > self.reply_users.len()
+    }
+
+    /// The parent's `ts` when this is a reply that was also sent to the
+    /// channel, which is how replies show up in `conversations.history`.
+    pub fn broadcast_parent(&self) -> Option<&str> {
+        self.thread_ts
+            .as_deref()
+            .filter(|parent| *parent != self.ts)
+    }
+}
+
+/// One page of `conversations.history` or `conversations.replies`.
+#[derive(Debug, Deserialize)]
+pub struct MessagePage {
+    #[serde(default)]
+    messages: Vec<SlackMessage>,
+    response_metadata: Option<ResponseMetadata>,
+}
+
+impl Page for MessagePage {
+    type Item = SlackMessage;
+
+    fn into_parts(self) -> (Vec<SlackMessage>, Option<String>) {
+        let cursor = self.response_metadata.map(|metadata| metadata.next_cursor);
+        (self.messages, cursor)
+    }
+}
+
+/// The first key of one of `projects` in `messages`, in order.
+pub fn ticket(messages: &[SlackMessage], projects: &[&str]) -> Option<TicketKey> {
+    messages
+        .iter()
+        .find_map(|message| TicketKey::find_in(&message.text, projects))
+}
+
+/// The last `count` of `messages`.
+pub fn most_recent(mut messages: Vec<SlackMessage>, count: usize) -> Vec<SlackMessage> {
+    messages.split_off(messages.len().saturating_sub(count))
+}
+
+/// Maps a message, naming its author from `names`, which holds the display
+/// names of user ids. A bot without a user id is named as it posted.
+pub fn message(
+    message: SlackMessage,
+    names: &HashMap<String, String>,
+    me: &str,
+) -> Result<Message, SlackError> {
+    let at = error::timestamp(&message.ts)?;
+    let from_me = message.user.as_deref() == Some(me);
+    let author = if let Some(id) = message.user {
+        let name = names.get(&id).cloned().unwrap_or_else(|| id.clone());
+        Person { id, name }
+    } else {
+        let id = message.bot_id.unwrap_or_default();
+        let name = message
+            .bot_profile
+            .map(|profile| profile.name)
+            .or(message.username)
+            .unwrap_or_else(|| id.clone());
+        Person { id, name }
+    };
+    Ok(Message {
+        author,
+        from_me,
+        text: message.text,
+        at,
+        url: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use claims::{assert_none, assert_ok, assert_some_eq};
+    use rstest::rstest;
+    use serde_json::json;
+
+    use super::*;
+
+    fn parse(value: serde_json::Value) -> SlackMessage {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn text(text: &str) -> SlackMessage {
+        parse(
+            json!({ "type": "message", "user": "U0LIN", "text": text, "ts": "1796983200.000100" }),
+        )
+    }
+
+    #[rstest]
+    #[case::author(json!({ "user": "U0ME", "text": "hi" }), true)]
+    #[case::mention(json!({ "user": "U0LIN", "text": "<@U0ME> ping" }), true)]
+    #[case::labelled_mention(json!({ "user": "U0LIN", "text": "<@U0ME|sam> ping" }), true)]
+    #[case::someone_else(json!({ "user": "U0LIN", "text": "<@U0MEX> ping" }), false)]
+    #[case::here(json!({ "user": "U0LIN", "text": "<!here> ping" }), false)]
+    fn involvement_is_authorship_or_a_direct_mention(
+        #[case] mut value: serde_json::Value,
+        #[case] expected: bool,
+    ) {
+        value["ts"] = json!("1796983200.000100");
+        assert_eq!(parse(value).involves("U0ME"), expected);
+    }
+
+    #[rstest]
+    #[case::replied(json!(["U0LIN", "U0ME"]), 2, true)]
+    #[case::cut_short(json!(["U0LIN"]), 6, true)]
+    #[case::not_among_repliers(json!(["U0LIN", "U0ADA"]), 2, false)]
+    fn threads_may_involve_the_user_through_their_replies(
+        #[case] reply_users: serde_json::Value,
+        #[case] reply_users_count: usize,
+        #[case] expected: bool,
+    ) {
+        let parent = parse(json!({
+            "user": "U0ADA",
+            "text": "Release notes?",
+            "ts": "1796983200.000100",
+            "thread_ts": "1796983200.000100",
+            "reply_count": 4,
+            "reply_users": reply_users,
+            "reply_users_count": reply_users_count,
+        }));
+        assert_eq!(parent.may_involve_thread("U0ME"), expected);
+        assert_none!(parent.broadcast_parent());
+    }
+
+    #[rstest]
+    #[case::plain(None, true)]
+    #[case::broadcast(Some("thread_broadcast"), true)]
+    #[case::bot(Some("bot_message"), true)]
+    #[case::join(Some("channel_join"), false)]
+    #[case::deleted_parent(Some("tombstone"), false)]
+    fn events_are_not_conversation(#[case] subtype: Option<&str>, #[case] expected: bool) {
+        let message = parse(json!({ "subtype": subtype, "text": "x", "ts": "1796983200.000100" }));
+        assert_eq!(message.is_conversation(), expected);
+    }
+
+    #[test]
+    fn broadcast_replies_name_their_parent() {
+        let reply = parse(json!({
+            "subtype": "thread_broadcast",
+            "user": "U0LIN",
+            "text": "Fixed, see thread",
+            "ts": "1796986800.000200",
+            "thread_ts": "1796979600.000400",
+        }));
+        assert_some_eq!(reply.broadcast_parent(), "1796979600.000400");
+    }
+
+    #[test]
+    fn the_first_ticket_in_order_wins() {
+        let messages = [
+            text("no key here"),
+            text("see demo-57"),
+            text("and DEMO-42"),
+        ];
+        assert_some_eq!(
+            ticket(&messages, &["DEMO"]).map(|key| key.to_string()),
+            "DEMO-57".to_owned()
+        );
+    }
+
+    #[rstest]
+    #[case::fewer(2, 5, 2)]
+    #[case::more(7, 5, 5)]
+    fn most_recent_keeps_the_newest(
+        #[case] total: usize,
+        #[case] count: usize,
+        #[case] expected: usize,
+    ) {
+        let messages: Vec<SlackMessage> = (0..total).map(|i| text(&i.to_string())).collect();
+        let newest = messages.last().unwrap().text.clone();
+        let kept = most_recent(messages, count);
+        assert_eq!(kept.len(), expected);
+        assert_eq!(kept.last().unwrap().text, newest);
+    }
+
+    #[rstest]
+    #[case::profile(json!({ "bot_id": "B0CI", "bot_profile": { "name": "CI" }, "username": "ci-bot" }), "CI")]
+    #[case::username(json!({ "bot_id": "B0CI", "username": "ci-bot" }), "ci-bot")]
+    #[case::nothing(json!({ "bot_id": "B0CI" }), "B0CI")]
+    fn bots_are_named_as_they_posted(#[case] mut value: serde_json::Value, #[case] name: &str) {
+        value["subtype"] = json!("bot_message");
+        value["text"] = json!("Build passed");
+        value["ts"] = json!("1796983200.000100");
+        let mapped = assert_ok!(message(parse(value), &HashMap::new(), "U0ME"));
+        assert_eq!(
+            mapped.author,
+            Person {
+                id: "B0CI".to_owned(),
+                name: name.to_owned()
+            }
+        );
+        assert!(!mapped.from_me);
+    }
+
+    #[test]
+    fn users_are_named_from_the_resolved_names() {
+        let names = HashMap::from([("U0ME".to_owned(), "sam".to_owned())]);
+        let raw = parse(json!({ "user": "U0ME", "text": "On it", "ts": "1796983200.000100" }));
+        let mapped = assert_ok!(message(raw, &names, "U0ME"));
+        assert_eq!(
+            mapped,
+            Message {
+                author: Person {
+                    id: "U0ME".to_owned(),
+                    name: "sam".to_owned()
+                },
+                from_me: true,
+                text: "On it".to_owned(),
+                at: "2026-12-11T10:00:00.0001Z".parse().unwrap(),
+                url: None,
+            }
+        );
+    }
+}

@@ -1,0 +1,33 @@
+{
+  "ok": true,
+  "messages": [
+    {
+      "type": "message",
+      "user": "U0ME",
+      "text": "<https://github.com/northwind/billing-api/pull/365|DEMO-42: Export invoices as CSV>",
+      "ts": "1796990400.000100",
+      "team": "T0NORTHWIND"
+    },
+    {
+      "type": "message",
+      "user": "U0LIN",
+      "text": "Can someone look at <https://github.com/northwind/web/pull/88/files> and <https://github.com/northwind/web/pull/91>?",
+      "ts": "1796986800.000200",
+      "team": "T0NORTHWIND"
+    },
+    {
+      "type": "message",
+      "subtype": "channel_join",
+      "user": "U0NEW",
+      "text": "<@U0NEW> has joined the channel",
+      "ts": "1796983200.000300"
+    }
+  ],
+  "has_more": true,
+  "pin_count": 0,
+  "channel_actions_ts": null,
+  "channel_actions_count": 0,
+  "response_metadata": {
+    "next_cursor": "bmV4dF90czoxNzk2OTgzMjAw"
+  }
+}
