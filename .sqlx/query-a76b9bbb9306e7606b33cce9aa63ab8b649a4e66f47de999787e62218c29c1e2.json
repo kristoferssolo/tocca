@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO\n                auto_transitions (ticket_key, merged_at, attempted_at)\n            VALUES\n                (?1, ?2, ?3) ON CONFLICT (ticket_key) DO\n            UPDATE\n            SET\n                merged_at = excluded.merged_at,\n                attempted_at = excluded.attempted_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "a76b9bbb9306e7606b33cce9aa63ab8b649a4e66f47de999787e62218c29c1e2"
+}

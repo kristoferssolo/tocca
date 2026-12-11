@@ -1,6 +1,7 @@
 //! Local `SQLite` storage for marks, notes, cached source contexts, shared pull
-//! requests, and sync state.
+//! requests, automatic ticket transition attempts, and sync state.
 
+mod auto_transitions;
 mod contexts;
 mod error;
 mod marks;
@@ -256,6 +257,7 @@ mod tests {
         assert_eq!(
             tables,
             vec![
+                Some("auto_transitions".to_owned()),
                 Some("cached_contexts".to_owned()),
                 Some("notes".to_owned()),
                 Some("shared_prs".to_owned()),

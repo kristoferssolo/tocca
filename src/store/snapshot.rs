@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Context, Mark, Note, ThreadId},
+    domain::{Context, Mark, Note, ThreadId, TicketKey},
     store::{
         Result, Source, Store, SyncState,
         contexts::{replace_contexts_in_tx, serialize_snapshot},
@@ -18,6 +18,8 @@ pub struct StartupSnapshot {
     pub notes: Vec<Note>,
     pub marks: HashMap<ThreadId, Mark>,
     pub shared_prs: HashMap<(String, u64), Timestamp>,
+    /// Latest merge time covered by each ticket's automatic transition attempt
+    pub auto_transitions: HashMap<TicketKey, Timestamp>,
     pub sync_states: HashMap<Source, SyncState>,
 }
 
@@ -62,7 +64,7 @@ struct SharedPrEntry<'a> {
 impl Store {
     /// Load every table needed at startup in one read transaction on a single connection
     ///
-    /// Keeping all five reads on the already-open connection avoids opening extra
+    /// Keeping all six reads on the already-open connection avoids opening extra
     /// pool connections during startup and guarantees a consistent snapshot.
     ///
     /// # Errors
@@ -75,6 +77,7 @@ impl Store {
         let notes = Self::list_notes_with(&mut *tx).await?;
         let marks = Self::load_marks_with(&mut *tx).await?;
         let shared_prs = Self::load_shared_prs_with(&mut *tx).await?;
+        let auto_transitions = Self::load_auto_transitions_with(&mut *tx).await?;
         let sync_states = Self::load_sync_states_with(&mut *tx).await?;
         tx.commit().await?;
 
@@ -83,6 +86,7 @@ impl Store {
             notes,
             marks,
             shared_prs,
+            auto_transitions,
             sync_states,
         })
     }
@@ -429,6 +433,12 @@ mod tests {
                 )
                 .await
         );
+        let key = claims::assert_some!(TicketKey::parse("OPS-1"));
+        assert_ok!(
+            db.store
+                .record_auto_transition(&key, synced_at, synced_at)
+                .await
+        );
 
         let startup = assert_ok!(db.store.load_startup_snapshot().await);
         assert_eq!(startup.contexts, tickets);
@@ -443,6 +453,7 @@ mod tests {
             startup.shared_prs.get(&("acme/api".to_owned(), 7)),
             Some(&synced_at)
         );
+        assert_eq!(startup.auto_transitions, HashMap::from([(key, synced_at)]));
         assert_eq!(
             startup.sync_states.get(&Source::Jira),
             Some(&SyncState {

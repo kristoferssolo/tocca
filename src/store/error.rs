@@ -48,6 +48,10 @@ pub enum StoreError {
     #[error("pull request number {number} exceeds SQLite integer range")]
     PrNumberOutOfRange { number: u64 },
 
+    /// Stored ticket key is not a valid Jira key
+    #[error("invalid stored ticket key: `{raw}`")]
+    InvalidStoredTicketKey { raw: String },
+
     /// Stored pull request number was negative
     #[error("invalid stored pull request number: {number}")]
     InvalidStoredPrNumber { number: i64 },

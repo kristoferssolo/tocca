@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                ticket_key,\n                merged_at\n            FROM\n                auto_transitions\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "ticket_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "auto_transitions",
+            "name": "ticket_key"
+          }
+        }
+      },
+      {
+        "name": "merged_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "auto_transitions",
+            "name": "merged_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "7a4afb20a0785923ef1a17c1b1e90eb22bbe40e8fbb24cab143526c77295a1e5"
+}
