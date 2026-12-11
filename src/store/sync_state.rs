@@ -1,12 +1,10 @@
-use std::collections::HashMap;
-
-use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
-
 use crate::store::{
     Result, Source, Store,
     time::{format_timestamp, parse_timestamp},
 };
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Persisted sync status for one external source
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,12 +137,10 @@ fn decode_sync_state(raw_synced_at: Option<&str>, last_error: Option<String>) ->
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::store::{TempStore, open_temp_store};
     use claims::{assert_none, assert_ok, assert_some_eq};
     use rstest::{fixture, rstest};
-
-    use crate::store::{TempStore, open_temp_store};
-
-    use super::*;
 
     #[fixture]
     async fn db() -> TempStore {

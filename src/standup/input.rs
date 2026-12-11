@@ -1,8 +1,3 @@
-use std::{collections::BTreeSet, time::Duration};
-
-use jiff::Timestamp;
-use serde::Serialize;
-
 use crate::{
     domain::{Context, Thread, ThreadState, Turn},
     standup::{
@@ -11,6 +6,9 @@ use crate::{
         window::MeetingWindow,
     },
 };
+use jiff::Timestamp;
+use serde::Serialize;
+use std::{collections::BTreeSet, time::Duration};
 
 /// Evidence for one reported thread, with source references removed
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -182,11 +180,7 @@ fn fact(thread: &Thread, details: &[String], end: Timestamp, redactor: &mut Reda
 
 #[cfg(test)]
 mod tests {
-    use std::slice;
-
-    use claims::{assert_ok, assert_some};
-    use rstest::{fixture, rstest};
-
+    use super::*;
     use crate::{
         domain::{
             Checks, Note, NoteId, Person, PrRole, PrState, PullRequest, ReviewDecision,
@@ -194,8 +188,9 @@ mod tests {
         },
         standup::{MeetingSchedule, SourceReference, meeting_window},
     };
-
-    use super::*;
+    use claims::{assert_ok, assert_some};
+    use rstest::{fixture, rstest};
+    use std::slice;
 
     const THRESHOLD: Duration = Duration::from_hours(48);
 

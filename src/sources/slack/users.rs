@@ -45,10 +45,9 @@ impl UserInfo {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use rstest::rstest;
     use serde_json::json;
-
-    use super::*;
 
     const USER_INFO: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

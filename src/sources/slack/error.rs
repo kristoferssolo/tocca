@@ -1,8 +1,7 @@
-use std::time::Duration;
-
 use jiff::Timestamp;
 use reqwest::StatusCode;
 use serde::{Deserialize, de::DeserializeOwned};
+use std::time::Duration;
 
 /// Everything that can go wrong while reading Slack or posting to it.
 ///
@@ -145,13 +144,11 @@ pub fn timestamp(ts: &str) -> Result<Timestamp, SlackError> {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
+    use super::*;
     use claims::{assert_err, assert_ok_eq};
     use rstest::rstest;
     use serde_json::Value;
-
-    use super::*;
+    use std::assert_matches;
 
     const MISSING_SCOPE: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

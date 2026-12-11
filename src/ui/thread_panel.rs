@@ -1,8 +1,5 @@
 //! The selected thread: a header, its contexts, and a note composer.
 
-use dioxus::prelude::*;
-use jiff::{Timestamp, tz::TimeZone};
-
 use crate::{
     api::StandupDraft,
     domain::{Action, Context, Message, Note, Thread, ThreadId},
@@ -15,6 +12,8 @@ use crate::{
         view::{self, ContextIcon},
     },
 };
+use dioxus::prelude::*;
+use jiff::{Timestamp, tz::TimeZone};
 
 #[component]
 pub fn ThreadPanel() -> Element {

@@ -1,13 +1,6 @@
 //! What the sidebar and the thread panel show for a thread, kept apart from
 //! the components so it can be tested without rendering.
 
-use std::{
-    cmp::Reverse,
-    mem::{Discriminant, discriminant},
-};
-
-use jiff::{Timestamp, tz::TimeZone};
-
 use crate::{
     api::SourceStatus,
     domain::{
@@ -15,6 +8,11 @@ use crate::{
         ReviewDecision, SlackThread, Thread, ThreadContext, ThreadState, Turn,
     },
     ui::time,
+};
+use jiff::{Timestamp, tz::TimeZone};
+use std::{
+    cmp::Reverse,
+    mem::{Discriminant, discriminant},
 };
 
 /// The kinds of context a sidebar row shows one icon for.
@@ -300,11 +298,10 @@ pub fn group_label(thread: &Thread, now: Timestamp, zone: &TimeZone) -> String {
 
 #[cfg(test)]
 mod tests {
-    use claims::{assert_ok, assert_some};
-    use rstest::rstest;
-
     use super::*;
     use crate::fixtures;
+    use claims::{assert_ok, assert_some};
+    use rstest::rstest;
 
     fn ts(text: &str) -> Timestamp {
         assert_ok!(text.parse())

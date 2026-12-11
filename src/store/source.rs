@@ -1,8 +1,6 @@
-use std::{fmt, str::FromStr};
-
-use serde::{Deserialize, Serialize};
-
 use crate::store::{Result, StoreError};
+use serde::{Deserialize, Serialize};
+use std::{fmt, str::FromStr};
 
 /// External service whose contexts are synced and cached in the local store
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -47,10 +45,9 @@ impl FromStr for Source {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use claims::{assert_err, assert_ok_eq};
     use rstest::rstest;
-
-    use super::*;
 
     #[rstest]
     #[case::jira("jira", Source::Jira)]

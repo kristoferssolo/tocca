@@ -1,14 +1,12 @@
 //! Messages as `conversations.history` and `conversations.replies` return
 //! them, and their mapping to [`Message`].
 
-use std::collections::HashMap;
-
-use serde::Deserialize;
-
 use crate::{
     domain::{Message, Person, TicketKey},
     sources::slack::{Page, ResponseMetadata, SlackError, error},
 };
+use serde::Deserialize;
+use std::collections::HashMap;
 
 /// A message with the fields tocca reads.
 #[derive(Debug, Clone, Deserialize)]
@@ -177,11 +175,10 @@ pub fn message(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use claims::{assert_none, assert_ok, assert_some_eq};
     use rstest::rstest;
     use serde_json::json;
-
-    use super::*;
 
     fn parse(value: serde_json::Value) -> SlackMessage {
         serde_json::from_value(value).unwrap()

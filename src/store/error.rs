@@ -1,6 +1,5 @@
-use thiserror::Error;
-
 use crate::store::Source;
+use thiserror::Error;
 
 /// Errors returned by [`crate::store::Store`] operations
 #[derive(Debug, Error)]

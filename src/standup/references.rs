@@ -1,8 +1,6 @@
-use std::{collections::BTreeSet, sync::LazyLock};
-
-use regex::{Captures, Regex};
-
 use crate::domain::{Context, Thread, ThreadId, TicketKey};
+use regex::{Captures, Regex};
+use std::{collections::BTreeSet, sync::LazyLock};
 
 // Keep the infallible redactor API. The input tests exercise this fixed expression.
 #[expect(clippy::expect_used)]

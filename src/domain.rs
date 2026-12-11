@@ -9,10 +9,9 @@
 //! Every type here crosses the client/server boundary in server functions, so
 //! all of them are serializable.
 
-use std::fmt;
-
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// Jira issue key, such as `OPS-4712`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -317,10 +316,9 @@ pub struct Thread {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use claims::{assert_none, assert_some_eq};
     use rstest::rstest;
-
-    use super::*;
 
     #[rstest]
     #[case::plain("OPS-4712")]

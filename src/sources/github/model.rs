@@ -1,10 +1,9 @@
-use jiff::Timestamp;
-use serde::Deserialize;
-
 use crate::{
     domain::{Checks, Message, Person, PrRole, PrState, PullRequest, ReviewDecision, TicketKey},
     sources::github::GitHubError,
 };
+use jiff::Timestamp;
+use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -215,13 +214,11 @@ struct Comment {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::sources::github::graphql::SearchData;
     use claims::{assert_ok, assert_some, assert_some_eq};
     use rstest::rstest;
     use serde_json::Value;
-
-    use crate::sources::github::graphql::SearchData;
-
-    use super::*;
 
     #[rstest]
     fn maps_an_authored_pr_and_only_its_unanswered_reviews() {

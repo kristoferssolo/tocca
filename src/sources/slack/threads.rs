@@ -16,8 +16,6 @@
 //!   repliers short, in which case the thread is read to check.
 //! - Mentions of a user group, `@here`, or `@channel`.
 
-use jiff::Timestamp;
-
 use crate::{
     domain::SlackThread,
     sources::slack::{
@@ -26,6 +24,7 @@ use crate::{
         messages::{self, MessagePage, SlackMessage},
     },
 };
+use jiff::Timestamp;
 
 const REPLIES: &str = "conversations.replies";
 
@@ -226,14 +225,6 @@ impl SlackClient {
 
 #[cfg(test)]
 mod tests {
-    use claims::assert_ok;
-    use rstest::rstest;
-    use serde_json::{Value, json};
-    use wiremock::{
-        Mock, MockBuilder, MockServer,
-        matchers::{header, method, path, query_param, query_param_is_missing},
-    };
-
     use super::*;
     use crate::{
         domain::{ChannelKind, Message, Person, TicketKey},
@@ -241,6 +232,13 @@ mod tests {
             Page,
             tests::{ME, client, fixture_json, ok_json, server},
         },
+    };
+    use claims::assert_ok;
+    use rstest::rstest;
+    use serde_json::{Value, json};
+    use wiremock::{
+        Mock, MockBuilder, MockServer,
+        matchers::{header, method, path, query_param, query_param_is_missing},
     };
 
     const ME_NAME: &str = "sam";

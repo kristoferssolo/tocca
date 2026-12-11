@@ -50,10 +50,9 @@ pub fn snooze_until(now: Timestamp, zone: &TimeZone) -> Result<Timestamp, jiff::
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use claims::{assert_ok, assert_ok_eq};
     use rstest::rstest;
-
-    use super::*;
 
     fn ts(text: &str) -> Timestamp {
         assert_ok!(text.parse())

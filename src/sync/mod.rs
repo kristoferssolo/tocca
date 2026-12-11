@@ -17,16 +17,6 @@ mod refresh;
 mod source;
 mod state;
 
-use std::{
-    collections::BTreeMap,
-    fmt,
-    sync::{Arc, Mutex as StdMutex, PoisonError},
-    time::Duration,
-};
-
-use jiff::Timestamp;
-use tokio::sync::{Mutex as AsyncMutex, watch};
-
 #[cfg(feature = "github")]
 pub use crate::sync::adapters::{
     DEFAULT_GITHUB_MERGED_WITHIN_DAYS, GitHubSource, GitHubSourceConfig,
@@ -52,6 +42,14 @@ use crate::{
         state::{CachedInputs, RebuildConfig},
     },
 };
+use jiff::Timestamp;
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, Mutex as StdMutex, PoisonError},
+    time::Duration,
+};
+use tokio::sync::{Mutex as AsyncMutex, watch};
 
 /// Default per-source timeout applied to fetches and remote actions
 pub const DEFAULT_SOURCE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -229,19 +227,16 @@ impl fmt::Debug for SyncService {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        future::{Future, ready},
-        sync::atomic::{AtomicUsize, Ordering},
-    };
-
-    use claims::{assert_ok, assert_some, assert_some_eq};
-
+    use super::*;
     use crate::domain::{
         Checks, Context, Mark, Person, PrRole, PrState, PullRequest, ReviewDecision,
         StatusCategory, ThreadId, ThreadState, Ticket, TicketKey,
     };
-
-    use super::*;
+    use claims::{assert_ok, assert_some, assert_some_eq};
+    use std::{
+        future::{Future, ready},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     fn ts(raw: &str) -> Timestamp {
         assert_ok!(raw.parse())

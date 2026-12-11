@@ -11,16 +11,14 @@ mod thread_panel;
 mod time;
 mod view;
 
-use std::future::Future;
-
-use dioxus::{core::spawn_forever, prelude::*};
-use jiff::{Timestamp, tz::TimeZone};
-
 use crate::{
     api::{self, Inbox, StandupDraft},
     domain::{Action, NoteId, Thread, ThreadId},
     ui::{sidebar::Sidebar, thread_panel::ThreadPanel},
 };
+use dioxus::{core::spawn_forever, prelude::*};
+use jiff::{Timestamp, tz::TimeZone};
+use std::future::Future;
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");

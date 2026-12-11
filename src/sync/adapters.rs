@@ -1,6 +1,3 @@
-#[cfg(feature = "github")]
-use std::fmt;
-
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::domain::Context;
 #[cfg(feature = "jira")]
@@ -17,6 +14,8 @@ use crate::sync::error::SourceError;
 use crate::sync::source::TicketTransitioner;
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::sync::source::{ContextSource, SourceFetch};
+#[cfg(feature = "github")]
+use std::fmt;
 
 /// Default lookback window in days for recently completed Jira tickets
 #[cfg(feature = "jira")]
@@ -176,17 +175,15 @@ impl ContextSource for GitHubSource {
 
 #[cfg(all(test, feature = "jira", feature = "github"))]
 mod tests {
-    use std::time::Duration;
-
+    use super::*;
     use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
     use reqwest::Url;
     use serde_json::json;
+    use std::time::Duration;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
     };
-
-    use super::*;
 
     #[tokio::test]
     async fn jira_source_fetches_tickets_and_transitions_issues() {

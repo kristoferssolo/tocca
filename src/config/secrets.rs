@@ -1,5 +1,4 @@
 use std::{fmt, io, str::FromStr};
-
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -178,12 +177,10 @@ fn read_and_store(
 
 #[cfg(test)]
 mod tests {
-    use std::{assert_matches, cell::RefCell, collections::HashMap};
-
+    use super::*;
     use claims::{assert_err, assert_ok};
     use rstest::{fixture, rstest};
-
-    use super::*;
+    use std::{assert_matches, cell::RefCell, collections::HashMap};
 
     #[derive(Default)]
     struct MemoryStore(RefCell<HashMap<TokenKind, SecretToken>>);

@@ -1,9 +1,8 @@
 //! Moving an issue to another status: `GET` lists the transitions the account
 //! can take from the current status, and `POST` takes one by id.
 
-use serde::{Deserialize, Serialize};
-
 use crate::{domain::TicketKey, sources::jira::JiraError};
+use serde::{Deserialize, Serialize};
 
 pub fn transitions_path(key: &TicketKey) -> String {
     format!("/rest/api/3/issue/{key}/transitions")
@@ -82,13 +81,11 @@ pub fn choose<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
+    use super::*;
     use claims::assert_ok;
     use rstest::{fixture, rstest};
     use serde_json::json;
-
-    use super::*;
+    use std::assert_matches;
 
     const TRANSITIONS: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

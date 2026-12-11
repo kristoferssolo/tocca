@@ -1,8 +1,3 @@
-use std::time::Duration;
-
-use jiff::Timestamp;
-use thiserror::Error;
-
 use crate::{
     api::StandupDraft,
     config::StandupConfig,
@@ -12,6 +7,9 @@ use crate::{
         render_prompt,
     },
 };
+use jiff::Timestamp;
+use std::time::Duration;
+use thiserror::Error;
 
 /// Open work without an update for this long is reported as a blocker
 const BLOCKER_AFTER: Duration = Duration::from_hours(48);
@@ -75,17 +73,15 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{assert_matches, future::ready, path::PathBuf};
-
+    use super::*;
+    use crate::fixtures;
     use claims::{assert_err, assert_ok, assert_some};
     use jiff::{
         civil::{Time, Weekday},
         tz::TimeZone,
     };
     use rstest::{fixture, rstest};
-
-    use super::*;
-    use crate::fixtures;
+    use std::{assert_matches, future::ready, path::PathBuf};
 
     #[fixture]
     fn config() -> StandupConfig {

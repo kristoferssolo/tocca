@@ -1,11 +1,10 @@
 //! The user's conversations, as `users.conversations` lists them.
 
-use serde::Deserialize;
-
 use crate::{
     domain::ChannelKind,
     sources::slack::{Page, ResponseMetadata},
 };
+use serde::Deserialize;
 
 pub const METHOD: &str = "users.conversations";
 
@@ -89,9 +88,8 @@ impl Page for ConversationPage {
 
 #[cfg(test)]
 mod tests {
-    use rstest::rstest;
-
     use super::*;
+    use rstest::rstest;
 
     const PAGE_1: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

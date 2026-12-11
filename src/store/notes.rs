@@ -1,5 +1,3 @@
-use jiff::Timestamp;
-
 use crate::{
     domain::{Note, NoteId, ThreadId},
     store::{
@@ -7,6 +5,7 @@ use crate::{
         time::{format_timestamp, parse_timestamp},
     },
 };
+use jiff::Timestamp;
 
 #[derive(Debug)]
 struct NoteRow {
@@ -182,15 +181,13 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use claims::{assert_none, assert_ok, assert_ok_eq, assert_some_eq};
-    use rstest::{fixture, rstest};
-
+    use super::*;
     use crate::{
         domain::TicketKey,
         store::{TempStore, open_temp_store},
     };
-
-    use super::*;
+    use claims::{assert_none, assert_ok, assert_ok_eq, assert_some_eq};
+    use rstest::{fixture, rstest};
 
     #[fixture]
     async fn db() -> TempStore {

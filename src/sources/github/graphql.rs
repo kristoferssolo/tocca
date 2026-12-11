@@ -1,5 +1,7 @@
-use std::time::Duration;
-
+use crate::sources::github::{
+    GitHubError,
+    model::{Page, PullRequestNode, ReviewThread},
+};
 use jiff::Timestamp;
 use reqwest::{
     Client, StatusCode, Url,
@@ -8,11 +10,7 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-
-use crate::sources::github::{
-    GitHubError,
-    model::{Page, PullRequestNode, ReviewThread},
-};
+use std::time::Duration;
 
 const QUERY: &str = include_str!("pull_requests.graphql");
 

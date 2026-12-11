@@ -11,18 +11,16 @@ mod source;
 mod sync_state;
 mod time;
 
-use std::{path::Path, str::FromStr, time::Duration};
-
-use sqlx::{
-    SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
-};
-
 pub use crate::store::{
     error::{Result, StoreError},
     source::Source,
     sync_state::SyncState,
 };
+use sqlx::{
+    SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+};
+use std::{path::Path, str::FromStr, time::Duration};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const FILE_POOL_MAX_CONNECTIONS: u32 = 4;
@@ -154,21 +152,18 @@ async fn open_temp_store() -> TempStore {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::HashMap,
-        time::{Duration, Instant},
-    };
-
-    use claims::{assert_ok, assert_ok_eq, assert_some_eq};
-    use jiff::Timestamp;
-    use rstest::{fixture, rstest};
-
+    use super::*;
     use crate::domain::{
         ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest,
         ReviewDecision, SlackThread, StatusCategory, Ticket, TicketKey,
     };
-
-    use super::*;
+    use claims::{assert_ok, assert_ok_eq, assert_some_eq};
+    use jiff::Timestamp;
+    use rstest::{fixture, rstest};
+    use std::{
+        collections::HashMap,
+        time::{Duration, Instant},
+    };
 
     #[fixture]
     async fn db() -> TempStore {

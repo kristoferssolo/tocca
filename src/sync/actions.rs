@@ -1,5 +1,3 @@
-use std::sync::{Arc, PoisonError};
-
 use crate::{
     domain::Action,
     store::Source,
@@ -10,6 +8,7 @@ use crate::{
         state::InboxSnapshot,
     },
 };
+use std::sync::{Arc, PoisonError};
 
 /// Result of executing a remote [`Action`] and refreshing its source
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,17 +170,7 @@ impl SyncService {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        future::{Future, ready},
-        sync::{
-            Mutex,
-            atomic::{AtomicUsize, Ordering},
-        },
-    };
-
-    use claims::{assert_err, assert_none, assert_ok, assert_some, assert_some_eq};
-    use jiff::Timestamp;
-
+    use super::*;
     use crate::{
         domain::{
             Checks, Context, Person, PrRole, PrState, PullRequest, ReviewDecision, StatusCategory,
@@ -190,8 +179,15 @@ mod tests {
         store::Store,
         sync::{ContextSource, ReviewSharer, SourceFetch, TicketTransitioner},
     };
-
-    use super::*;
+    use claims::{assert_err, assert_none, assert_ok, assert_some, assert_some_eq};
+    use jiff::Timestamp;
+    use std::{
+        future::{Future, ready},
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
     fn ts(raw: &str) -> Timestamp {
         assert_ok!(raw.parse())

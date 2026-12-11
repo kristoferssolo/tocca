@@ -1,6 +1,3 @@
-use jiff::Timestamp;
-use serde::Serialize;
-
 use crate::{
     domain::Context,
     store::{
@@ -10,6 +7,8 @@ use crate::{
         time::format_timestamp,
     },
 };
+use jiff::Timestamp;
+use serde::Serialize;
 
 #[derive(Serialize)]
 struct SharedPrEntry<'a> {
@@ -125,15 +124,13 @@ fn serialize_shared_prs(shared_prs: &[(&str, u64)]) -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
-    use claims::{assert_err, assert_ok, assert_ok_eq, assert_some, assert_some_eq};
-    use rstest::{fixture, rstest};
-
+    use super::*;
     use crate::{
         domain::{StatusCategory, Ticket, TicketKey},
         store::{SyncState, TempStore, open_temp_store},
     };
-
-    use super::*;
+    use claims::{assert_err, assert_ok, assert_ok_eq, assert_some, assert_some_eq};
+    use rstest::{fixture, rstest};
 
     #[fixture]
     async fn db() -> TempStore {

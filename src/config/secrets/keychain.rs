@@ -1,9 +1,7 @@
-use std::{env, str};
-
+use crate::config::secrets::{SecretError, SecretStore, SecretToken, TokenKind};
 use security_framework::{base, os::macos::keychain::SecKeychain};
 use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound};
-
-use crate::config::secrets::{SecretError, SecretStore, SecretToken, TokenKind};
+use std::{env, str};
 
 const SERVICE: &str = "tocca";
 

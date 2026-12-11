@@ -1,15 +1,13 @@
 //! The review channel: which pull requests were posted there, and posting
 //! one.
 
-use std::slice;
-
-use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
-
 use crate::{
     domain::PullRequest,
     sources::slack::{SlackClient, SlackError, error, messages::SlackMessage},
 };
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::slice;
 
 const POST_MESSAGE: &str = "chat.postMessage";
 
@@ -238,16 +236,6 @@ impl SlackClient {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
-    use claims::{assert_none, assert_ok, assert_some, assert_some_eq};
-    use rstest::{fixture, rstest};
-    use serde_json::json;
-    use wiremock::{
-        Mock, MockBuilder, MockServer, ResponseTemplate,
-        matchers::{body_json, header, method, path, query_param, query_param_is_missing},
-    };
-
     use super::*;
     use crate::{
         domain::{Checks, Person, PrRole, PrState, ReviewDecision},
@@ -256,6 +244,14 @@ mod tests {
             messages::MessagePage,
             tests::{client, fixture_json, ok_json, server},
         },
+    };
+    use claims::{assert_none, assert_ok, assert_some, assert_some_eq};
+    use rstest::{fixture, rstest};
+    use serde_json::json;
+    use std::assert_matches;
+    use wiremock::{
+        Mock, MockBuilder, MockServer, ResponseTemplate,
+        matchers::{body_json, header, method, path, query_param, query_param_is_missing},
     };
 
     /// 2026-12-11T00:00:00Z

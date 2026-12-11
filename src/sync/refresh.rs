@@ -1,11 +1,3 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::{Arc, PoisonError},
-    time::Duration,
-};
-
-use tokio::{sync::watch, task::JoinSet};
-
 use crate::{
     store::{Source, StoreError},
     sync::{
@@ -15,6 +7,12 @@ use crate::{
         state::AppliedSourceUpdate,
     },
 };
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, PoisonError},
+    time::Duration,
+};
+use tokio::{sync::watch, task::JoinSet};
 
 pub(super) type RefreshResult = std::result::Result<RefreshReport, Arc<StoreError>>;
 
@@ -221,12 +219,7 @@ async fn wait_for_refresh(mut rx: watch::Receiver<Option<RefreshResult>>) -> Res
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use claims::{assert_ok, assert_some, assert_some_eq};
-    use jiff::Timestamp;
-    use tokio::sync::{Barrier, Notify};
-
+    use super::*;
     use crate::{
         domain::{
             Checks, Context, Person, PrRole, PrState, PullRequest, ReviewDecision, StatusCategory,
@@ -235,8 +228,10 @@ mod tests {
         store::Store,
         sync::{ContextSource, PullRequestRef, SourceFetch, SyncService},
     };
-
-    use super::*;
+    use claims::{assert_ok, assert_some, assert_some_eq};
+    use jiff::Timestamp;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::{Barrier, Notify};
 
     fn ts(raw: &str) -> Timestamp {
         assert_ok!(raw.parse())

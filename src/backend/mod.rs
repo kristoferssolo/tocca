@@ -9,12 +9,6 @@
 mod connect;
 mod standup;
 
-use std::time::Duration;
-
-use jiff::Timestamp;
-use thiserror::Error;
-use tokio::sync::OnceCell;
-
 pub use crate::backend::{
     connect::{Tokens, connect},
     standup::StandupError,
@@ -27,6 +21,10 @@ use crate::{
     store::Source,
     sync::{InboxSnapshot, PollConfig, PollHandle, SyncError, SyncService},
 };
+use jiff::Timestamp;
+use std::time::Duration;
+use thiserror::Error;
+use tokio::sync::OnceCell;
 
 /// Set in a debug build to browse the invented threads in [`crate::fixtures`]
 /// instead of real data, without a config file or tokens
@@ -300,14 +298,12 @@ const fn source_name(source: Source) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::{assert_matches, path::Path};
-
-    use claims::{assert_err, assert_ok, assert_some};
-    use rstest::{fixture, rstest};
-    use tempfile::TempDir;
-
     use super::*;
     use crate::{config::Config, domain::ThreadState};
+    use claims::{assert_err, assert_ok, assert_some};
+    use rstest::{fixture, rstest};
+    use std::{assert_matches, path::Path};
+    use tempfile::TempDir;
 
     struct Fixture {
         backend: Backend,

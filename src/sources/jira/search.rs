@@ -2,15 +2,14 @@
 //! deprecated `/rest/api/3/search`. It pages with an opaque `nextPageToken`
 //! instead of `startAt`, and returns only issue ids unless `fields` names more.
 
-use dioxus::logger::tracing::warn;
-use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
 use crate::{
     domain::{StatusCategory, Ticket, TicketKey},
     sources::jira::JiraError,
 };
+use dioxus::logger::tracing::warn;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const SEARCH_PATH: &str = "/rest/api/3/search/jql";
 
@@ -150,13 +149,11 @@ fn category(key: &str) -> Option<StatusCategory> {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
+    use super::*;
     use claims::assert_some;
     use rstest::rstest;
     use serde_json::json;
-
-    use super::*;
+    use std::assert_matches;
 
     const SITE: &str = "https://your-domain.atlassian.net";
     const PAGE_1: &str = include_str!(concat!(

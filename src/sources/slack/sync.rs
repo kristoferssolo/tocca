@@ -1,5 +1,4 @@
-use std::borrow::Cow;
-
+use super::{SlackClient, SlackError, review::ReviewPost};
 use crate::{
     domain::Context,
     store::Source,
@@ -7,8 +6,7 @@ use crate::{
         ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceError, SourceFetch,
     },
 };
-
-use super::{SlackClient, SlackError, review::ReviewPost};
+use std::borrow::Cow;
 
 /// Adapts a Slack workspace and its review channel to the sync service.
 #[derive(Debug)]
@@ -88,25 +86,22 @@ impl From<SlackError> for SourceError {
 
 #[cfg(test)]
 mod tests {
-    use std::{assert_matches, error::Error as _, time::Duration};
-
-    use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
-    use jiff::Timestamp;
-    use rstest::rstest;
-    use serde_json::json;
-    use wiremock::{
-        Mock, MockBuilder, MockServer, ResponseTemplate,
-        matchers::{body_json, header, method, path, query_param, query_param_is_missing},
-    };
-
+    use super::*;
     use crate::{
         domain::{ChannelKind, ThreadId, ThreadState},
         sources::slack::tests::{ME, client, fixture_json, ok_json, server},
         store::Store,
         sync::SyncServiceBuilder,
     };
-
-    use super::*;
+    use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
+    use jiff::Timestamp;
+    use rstest::rstest;
+    use serde_json::json;
+    use std::{assert_matches, error::Error as _, time::Duration};
+    use wiremock::{
+        Mock, MockBuilder, MockServer, ResponseTemplate,
+        matchers::{body_json, header, method, path, query_param, query_param_is_missing},
+    };
 
     const REVIEW: &str = "C0REVIEW";
 

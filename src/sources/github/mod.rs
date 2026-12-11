@@ -3,12 +3,6 @@
 mod graphql;
 mod model;
 
-use std::{collections::HashSet, time::Duration};
-
-use jiff::{SignedDuration, Timestamp, tz::TimeZone};
-use reqwest::StatusCode;
-use thiserror::Error;
-
 use crate::{
     domain::{PrRole, PullRequest},
     sources::github::{
@@ -16,6 +10,10 @@ use crate::{
         model::{Page, PullRequestNode, ReviewThread, State},
     },
 };
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+use reqwest::StatusCode;
+use std::{collections::HashSet, time::Duration};
+use thiserror::Error;
 
 /// Reusable client for one GitHub account and organization
 pub struct GitHubClient {
@@ -268,19 +266,16 @@ impl Search {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
+    use super::*;
+    use crate::domain::{Checks, PrState, ReviewDecision, TicketKey};
     use claims::{assert_err, assert_ok};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
+    use std::assert_matches;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{body_json, header, method, path},
     };
-
-    use crate::domain::{Checks, PrState, ReviewDecision, TicketKey};
-
-    use super::*;
 
     const AUTHORED: &str = include_str!("../../../tests/fixtures/github/authored.json");
     const AUTHORED_NEXT: &str = include_str!("../../../tests/fixtures/github/authored-next.json");

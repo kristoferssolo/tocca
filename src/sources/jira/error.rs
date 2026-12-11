@@ -1,10 +1,8 @@
-use std::{collections::BTreeMap, fmt, time::Duration};
-
+use crate::domain::TicketKey;
 use jiff::Timestamp;
 use reqwest::StatusCode;
 use serde::Deserialize;
-
-use crate::domain::TicketKey;
+use std::{collections::BTreeMap, fmt, time::Duration};
 
 /// Everything that can go wrong while reading tickets or moving one.
 #[derive(Debug, thiserror::Error)]
@@ -140,12 +138,10 @@ fn parse_retry_after(value: &str, now: Timestamp) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
+    use super::*;
     use claims::{assert_none, assert_some_eq};
     use rstest::rstest;
-
-    use super::*;
+    use std::assert_matches;
 
     const NOT_FOUND_BODY: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

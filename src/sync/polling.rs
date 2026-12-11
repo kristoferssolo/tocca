@@ -1,11 +1,9 @@
-use std::{collections::BTreeMap, time::Duration};
-
-use tokio::{sync::watch, task::JoinHandle, time::Instant};
-
 use crate::{
     store::Source,
     sync::{SourceOutcome, SyncService},
 };
+use std::{collections::BTreeMap, time::Duration};
+use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
 /// Schedule and backoff configuration for background polling
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +236,14 @@ fn add_duration(instant: Instant, duration: Duration) -> Instant {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::{
+        store::Store,
+        sync::{ContextSource, SourceError, SourceFetch},
+    };
+    use claims::{assert_ok, assert_some};
+    use jiff::Timestamp;
+    use rstest::rstest;
     use std::{
         collections::VecDeque,
         future::{Future, ready},
@@ -246,17 +252,6 @@ mod tests {
             atomic::{AtomicI64, AtomicUsize, Ordering},
         },
     };
-
-    use claims::{assert_ok, assert_some};
-    use jiff::Timestamp;
-    use rstest::rstest;
-
-    use crate::{
-        store::Store,
-        sync::{ContextSource, SourceError, SourceFetch},
-    };
-
-    use super::*;
 
     struct ScriptedSource {
         source: Source,

@@ -5,11 +5,10 @@
 //! the `server` feature, so tokens and source clients stay out of client-only
 //! builds. The bodies delegate to [`crate::backend`].
 
+use crate::domain::{Action, Note, NoteId, Thread, ThreadId};
 use dioxus::prelude::*;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-
-use crate::domain::{Action, Note, NoteId, Thread, ThreadId};
 
 /// Everything the main screen shows, at one revision of the inbox
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

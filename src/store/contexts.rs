@@ -1,11 +1,9 @@
-use std::borrow::Cow;
-
-use serde::Serialize;
-
 use crate::{
     domain::Context,
     store::{Result, Source, Store, StoreError},
 };
+use serde::Serialize;
+use std::borrow::Cow;
 
 #[derive(Serialize)]
 struct SnapshotEntry<'a> {
@@ -177,10 +175,7 @@ fn decode_payloads(payloads: &[String]) -> Result<Vec<Context>> {
 
 #[cfg(test)]
 mod tests {
-    use claims::{assert_err, assert_ok, assert_ok_eq, assert_some};
-    use jiff::Timestamp;
-    use rstest::{fixture, rstest};
-
+    use super::*;
     use crate::{
         domain::{
             ChannelKind, Checks, Message, Note, NoteId, Person, PrRole, PrState, PullRequest,
@@ -188,8 +183,9 @@ mod tests {
         },
         store::{TempStore, open_temp_store},
     };
-
-    use super::*;
+    use claims::{assert_err, assert_ok, assert_ok_eq, assert_some};
+    use jiff::Timestamp;
+    use rstest::{fixture, rstest};
 
     #[fixture]
     async fn db() -> TempStore {

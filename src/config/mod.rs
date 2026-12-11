@@ -3,26 +3,23 @@
 mod file;
 mod secrets;
 
-use std::{
-    env, fs, io,
-    path::{Path, PathBuf},
-    time::Duration,
-};
-
-use jiff::{
-    civil::{Time, Weekday},
-    tz::TimeZone,
-};
-use thiserror::Error;
-use url::Url;
-
-use crate::{config::file::FileConfig, engine::WorkflowConfig};
-
 #[cfg(target_os = "macos")]
 pub use crate::config::secrets::LoginKeychain;
 #[cfg(unix)]
 pub use crate::config::secrets::authenticate;
 pub use crate::config::secrets::{SecretError, SecretStore, SecretToken, TokenKind};
+use crate::{config::file::FileConfig, engine::WorkflowConfig};
+use jiff::{
+    civil::{Time, Weekday},
+    tz::TimeZone,
+};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use thiserror::Error;
+use url::Url;
 
 /// Validated settings from a local TOML file
 #[derive(Debug, Clone)]
@@ -126,12 +123,10 @@ fn home_dir(setting: &'static str) -> Result<PathBuf, ConfigError> {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
+    use super::*;
     use claims::{assert_err, assert_ok, assert_some};
     use rstest::{fixture, rstest};
-
-    use super::*;
+    use std::assert_matches;
 
     #[fixture]
     fn fixture_dir() -> PathBuf {

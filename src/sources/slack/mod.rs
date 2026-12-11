@@ -26,20 +26,6 @@ mod sync;
 mod threads;
 mod users;
 
-use std::{
-    collections::HashMap,
-    fmt,
-    sync::{Mutex, MutexGuard, PoisonError},
-    time::Duration,
-};
-
-use jiff::Timestamp;
-use reqwest::{
-    Client, RequestBuilder, Url,
-    header::{CONTENT_TYPE, RETRY_AFTER},
-};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-
 #[cfg(feature = "sync")]
 pub use crate::sources::slack::sync::SlackSource;
 pub use crate::sources::slack::{
@@ -49,6 +35,18 @@ pub use crate::sources::slack::{
 use crate::sources::slack::{
     messages::{MessagePage, SlackMessage},
     users::UserInfo,
+};
+use jiff::Timestamp;
+use reqwest::{
+    Client, RequestBuilder, Url,
+    header::{CONTENT_TYPE, RETRY_AFTER},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 /// The Web API base URL for [`SlackClient::new`].
@@ -327,17 +325,15 @@ struct Permalink {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
+    use super::*;
     use claims::{assert_ok, assert_ok_eq};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
+    use std::assert_matches;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{header, method, path, query_param},
     };
-
-    use super::*;
 
     pub const TOKEN: &str = "xoxp-test-token";
     pub const ME: &str = "U0ME";

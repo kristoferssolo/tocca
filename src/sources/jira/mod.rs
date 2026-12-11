@@ -14,15 +14,6 @@ mod error;
 mod search;
 mod transitions;
 
-use std::{fmt, time::Duration};
-
-use jiff::Timestamp;
-use reqwest::{
-    Client, RequestBuilder, Url,
-    header::{ACCEPT, RETRY_AFTER},
-};
-use serde::de::DeserializeOwned;
-
 pub use crate::sources::jira::error::{JiraError, JiraErrorBody};
 use crate::{
     domain::{Ticket, TicketKey},
@@ -31,6 +22,13 @@ use crate::{
         transitions::{TransitionRequest, Transitions},
     },
 };
+use jiff::Timestamp;
+use reqwest::{
+    Client, RequestBuilder, Url,
+    header::{ACCEPT, RETRY_AFTER},
+};
+use serde::de::DeserializeOwned;
+use std::{fmt, time::Duration};
 
 /// A whole search can take several requests, but no single one should hang.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -158,17 +156,15 @@ impl fmt::Debug for JiraClient {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
+    use super::*;
     use claims::{assert_ok, assert_some};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
+    use std::assert_matches;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{body_json, header, method, path},
     };
-
-    use super::*;
 
     /// `dev@example.com:test-token`, base64-encoded.
     const BASIC_AUTH: &str = "Basic ZGV2QGV4YW1wbGUuY29tOnRlc3QtdG9rZW4=";

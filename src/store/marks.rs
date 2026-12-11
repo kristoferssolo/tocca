@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::{
     domain::{Mark, ThreadId},
     store::{
@@ -7,6 +5,7 @@ use crate::{
         time::{format_timestamp, parse_timestamp},
     },
 };
+use std::collections::HashMap;
 
 const MARK_KIND_SNOOZED: &str = "snoozed";
 const MARK_KIND_SETTLED: &str = "settled";
@@ -112,16 +111,14 @@ fn decode_mark(kind: &str, raw_at: &str) -> Result<Mark> {
 
 #[cfg(test)]
 mod tests {
-    use claims::{assert_err, assert_ok, assert_ok_eq};
-    use jiff::Timestamp;
-    use rstest::{fixture, rstest};
-
+    use super::*;
     use crate::{
         domain::TicketKey,
         store::{TempStore, open_temp_store},
     };
-
-    use super::*;
+    use claims::{assert_err, assert_ok, assert_ok_eq};
+    use jiff::Timestamp;
+    use rstest::{fixture, rstest};
 
     #[fixture]
     async fn db() -> TempStore {

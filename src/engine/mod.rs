@@ -32,10 +32,6 @@
 mod grouping;
 mod presentation;
 
-use std::collections::{HashMap, HashSet};
-
-use jiff::Timestamp;
-
 use crate::{
     domain::{
         Action, Checks, Context, Mark, PrRole, PrState, PullRequest, ReviewDecision,
@@ -46,6 +42,8 @@ use crate::{
         presentation::{project, title, updated_at},
     },
 };
+use jiff::Timestamp;
+use std::collections::{HashMap, HashSet};
 
 /// Jira status names used by the transition actions
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,10 +245,6 @@ fn thread_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use claims::{assert_ok, assert_some};
-    use rstest::rstest;
-
     use crate::domain::{
         Checks::{Failing, Passing},
         Message, Person,
@@ -259,6 +253,8 @@ mod tests {
         ReviewDecision::{Approved, ChangesRequested, Pending},
         TicketKey,
     };
+    use claims::{assert_ok, assert_some};
+    use rstest::rstest;
 
     fn time(second: i64) -> Timestamp {
         assert_ok!(Timestamp::from_second(second))

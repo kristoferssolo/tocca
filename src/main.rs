@@ -1,9 +1,7 @@
+use dioxus::prelude::*;
 use std::process::ExitCode;
-
 #[cfg(feature = "config")]
 use std::{env, ffi::OsStr};
-
-use dioxus::prelude::*;
 #[cfg(feature = "config")]
 use tocca::config::TokenKind;
 #[cfg(all(feature = "config", target_os = "macos"))]
@@ -79,12 +77,10 @@ fn main() -> ExitCode {
 
 #[cfg(all(test, feature = "config"))]
 mod tests {
-    use std::{assert_matches, iter};
-
+    use super::*;
     use claims::{assert_err, assert_ok};
     use rstest::rstest;
-
-    use super::*;
+    use std::{assert_matches, iter};
 
     #[test]
     fn no_arguments_launch_the_ui() {

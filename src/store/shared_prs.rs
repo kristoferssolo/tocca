@@ -1,11 +1,9 @@
-use std::collections::HashMap;
-
-use jiff::Timestamp;
-
 use crate::store::{
     Result, Store, StoreError,
     time::{format_timestamp, parse_timestamp},
 };
+use jiff::Timestamp;
+use std::collections::HashMap;
 
 impl Store {
     /// Record that pull request `(repo, number)` was shared to the review channel at `shared_at`
@@ -114,12 +112,10 @@ fn decode_pr_number(number: i64) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::store::{TempStore, open_temp_store};
     use claims::{assert_err, assert_none, assert_ok, assert_some_eq};
     use rstest::{fixture, rstest};
-
-    use crate::store::{TempStore, open_temp_store};
-
-    use super::*;
 
     #[fixture]
     async fn db() -> TempStore {

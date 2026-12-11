@@ -1,12 +1,11 @@
 //! The mark in front of a thread's project: repository initials, or an
 //! icon for Slack threads and notes.
 
-use dioxus::prelude::*;
-
 use crate::{
     domain::{Context, Thread},
     ui::icons::{Glyph, Icon},
 };
+use dioxus::prelude::*;
 
 /// The mark in front of a thread's project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,11 +122,10 @@ pub fn BadgeMark(badge: Badge) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use claims::{assert_ok, assert_some};
-    use rstest::rstest;
-
     use super::*;
     use crate::fixtures;
+    use claims::{assert_ok, assert_some};
+    use rstest::rstest;
 
     fn fixture(title: &str) -> Thread {
         let threads = assert_some!(fixtures::threads(assert_ok!(

@@ -7,8 +7,6 @@
 
 mod builders;
 
-use jiff::Timestamp;
-
 use crate::{
     domain::{
         Action, ChannelKind, Checks, Context, Note, NoteId, PrRole, PrState, PullRequest,
@@ -20,6 +18,7 @@ use crate::{
         slack_thread, theirs, thread, ticket,
     },
 };
+use jiff::Timestamp;
 
 /// Builds the fixture threads with ages relative to `now`, or `None` when a
 /// ticket key literal in this file is malformed.
@@ -382,11 +381,9 @@ fn qa_environment_note(at: Clock) -> Thread {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
-    use claims::assert_some;
-
     use super::*;
+    use claims::assert_some;
+    use std::collections::HashSet;
 
     fn fixtures() -> Vec<Thread> {
         assert_some!(threads(Timestamp::UNIX_EPOCH))

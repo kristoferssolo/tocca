@@ -1,21 +1,19 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    time::Duration,
-};
-
-use jiff::{
-    civil::{Time, Weekday},
-    tz::TimeZone,
-};
-use serde::Deserialize;
-use url::Url;
-
 use crate::{
     config::{Config, ConfigError, GitHubConfig, JiraConfig, SlackConfig, StandupConfig, home_dir},
     domain::TicketKey,
     engine::WorkflowConfig,
 };
+use jiff::{
+    civil::{Time, Weekday},
+    tz::TimeZone,
+};
+use serde::Deserialize;
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use url::Url;
 
 const JIRA_DONE_DAYS: u32 = 14;
 const GITHUB_MERGED_DAYS: u32 = 14;

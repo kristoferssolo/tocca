@@ -1,6 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
-
 use crate::domain::{Context, ThreadId, TicketKey};
+use std::collections::{BTreeMap, HashMap};
 
 pub(super) fn group_contexts<'a>(
     contexts: &'a [Context],
@@ -70,13 +69,6 @@ pub(super) fn group_contexts<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use std::collections::HashSet;
-
-    use claims::{assert_none, assert_ok, assert_some, assert_some_eq};
-    use jiff::Timestamp;
-    use rstest::rstest;
-
     use crate::{
         domain::{
             ChannelKind, Checks, Mark, Message, Note, NoteId, Person, PrRole, PrState, PullRequest,
@@ -84,6 +76,10 @@ mod tests {
         },
         engine::{Input, WorkflowConfig, build_threads},
     };
+    use claims::{assert_none, assert_ok, assert_some, assert_some_eq};
+    use jiff::Timestamp;
+    use rstest::rstest;
+    use std::collections::HashSet;
 
     fn time(second: i64) -> Timestamp {
         assert_ok!(Timestamp::from_second(second))

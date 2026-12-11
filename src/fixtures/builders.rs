@@ -1,12 +1,11 @@
 //! Constructors that keep the fixture threads short.
 
-use jiff::{SignedDuration, Timestamp};
-
 use crate::domain::{
     ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest, ReviewDecision,
     SlackThread, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket, TicketKey,
     Turn,
 };
+use jiff::{SignedDuration, Timestamp};
 
 pub const ORG: &str = "brightmoor";
 

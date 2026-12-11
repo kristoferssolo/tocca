@@ -1,13 +1,3 @@
-use std::{
-    collections::BTreeMap,
-    fmt,
-    sync::{Arc, Mutex as StdMutex},
-    time::Duration,
-};
-
-use jiff::Timestamp;
-use tokio::sync::{Mutex as AsyncMutex, watch};
-
 #[cfg(feature = "github")]
 use crate::sync::adapters::GitHubSource;
 #[cfg(feature = "jira")]
@@ -26,6 +16,14 @@ use crate::{
         state::{CachedInputs, RebuildConfig},
     },
 };
+use jiff::Timestamp;
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, Mutex as StdMutex},
+    time::Duration,
+};
+use tokio::sync::{Mutex as AsyncMutex, watch};
 
 /// Builder for configuring and initializing a [`SyncService`]
 pub struct SyncServiceBuilder {

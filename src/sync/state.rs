@@ -1,18 +1,16 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
-
-use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
-
 use crate::{
     domain::{Context, Mark, Note, NoteId, PullRequest, Thread, ThreadId},
     engine::{Input, WorkflowConfig, build_threads},
     store::{Source, Store, SyncState},
     sync::{error::Result, source::PullRequestRef},
 };
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+use tokio::sync::watch;
 
 /// Immutable snapshot of derived threads and per-source sync status
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,16 +284,13 @@ const fn context_source(context: &Context) -> Option<Source> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
-    use claims::assert_ok;
-
+    use super::*;
     use crate::domain::{
         ChannelKind, Checks, Message, Person, PrRole, PrState, ReviewDecision, SlackThread,
         StatusCategory, Ticket, TicketKey,
     };
-
-    use super::*;
+    use claims::assert_ok;
+    use std::time::{Duration, Instant};
 
     fn bench_ticket(idx: u32, at: Timestamp) -> Context {
         Context::Ticket(Ticket {

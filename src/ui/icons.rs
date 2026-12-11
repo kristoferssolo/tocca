@@ -1,9 +1,8 @@
 //! Inline SVG icons drawn with lucide's 24-unit shapes. They inherit the text
 //! colour, so a parent decides whether an icon is lit or dim.
 
-use dioxus::prelude::*;
-
 use crate::ui::view::ContextIcon;
+use dioxus::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Glyph {

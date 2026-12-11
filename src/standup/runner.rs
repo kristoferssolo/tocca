@@ -5,7 +5,6 @@ use std::{
     string::FromUtf8Error,
     time::Duration,
 };
-
 use thiserror::Error;
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
@@ -113,13 +112,11 @@ pub enum RunError {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{assert_matches, fs, os::unix::fs::PermissionsExt, path::Path};
-
+    use super::*;
     use claims::{assert_err, assert_ok, assert_ok_eq};
     use rstest::{fixture, rstest};
+    use std::{assert_matches, fs, os::unix::fs::PermissionsExt, path::Path};
     use tempfile::TempDir;
-
-    use super::*;
 
     #[fixture]
     fn temp() -> TempDir {

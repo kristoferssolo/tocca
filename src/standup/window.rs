@@ -123,10 +123,9 @@ pub fn meeting_window(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use claims::{assert_err, assert_ok, assert_ok_eq};
     use rstest::{fixture, rstest};
-
-    use super::*;
 
     #[fixture]
     fn riga() -> MeetingSchedule {

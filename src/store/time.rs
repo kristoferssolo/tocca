@@ -1,6 +1,5 @@
-use jiff::{Timestamp, fmt::temporal::DateTimePrinter};
-
 use crate::store::{Result, StoreError};
+use jiff::{Timestamp, fmt::temporal::DateTimePrinter};
 
 /// Fixed-width UTC RFC 3339 printer with nanosecond precision so stored text
 /// round-trips losslessly and orders chronologically under `SQLite` `TEXT`
@@ -22,10 +21,9 @@ pub fn parse_timestamp(field: &'static str, raw: &str) -> Result<Timestamp> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use claims::{assert_err, assert_ok, assert_ok_eq};
     use rstest::rstest;
-
-    use super::*;
 
     #[rstest]
     #[case::whole_second("2026-04-08T12:34:56Z")]

@@ -1,6 +1,5 @@
-use jiff::Timestamp;
-
 use crate::domain::{Context, Ticket};
+use jiff::Timestamp;
 
 const SLACK_TITLE_CHARS: usize = 80;
 
@@ -99,16 +98,13 @@ fn slack_timestamp(thread_ts: &str) -> Option<Timestamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use std::collections::{HashMap, HashSet};
-
-    use claims::{assert_ok, assert_some_eq};
-    use rstest::rstest;
-
     use crate::{
         domain::{ChannelKind, Message, Person, SlackThread, Thread, ThreadState, Turn},
         engine::{Input, WorkflowConfig, build_threads},
     };
+    use claims::{assert_ok, assert_some_eq};
+    use rstest::rstest;
+    use std::collections::{HashMap, HashSet};
 
     fn time(second: i64) -> Timestamp {
         assert_ok!(Timestamp::from_second(second))

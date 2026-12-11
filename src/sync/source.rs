@@ -1,10 +1,9 @@
-use std::{future::Future, pin::Pin};
-
 use crate::{
     domain::{Context, ThreadId, TicketKey},
     store::Source,
     sync::error::SourceError,
 };
+use std::{future::Future, pin::Pin};
 
 /// Reference to a pull request by repository (`owner/name`) and number
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -170,10 +169,9 @@ impl<T: ReviewSharer> ErasedReviewSharer for T {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use claims::{assert_none, assert_some_eq};
     use rstest::rstest;
-
-    use super::*;
 
     #[test]
     fn round_trips_pull_request_ref_with_thread_id() {

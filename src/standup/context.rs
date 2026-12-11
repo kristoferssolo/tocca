@@ -1,6 +1,5 @@
-use jiff::Timestamp;
-
 use crate::domain::{Context, PrRole, PrState, ReviewDecision, StatusCategory};
+use jiff::Timestamp;
 
 pub fn settled_detail(context: &Context, start: Timestamp, end: Timestamp) -> Option<String> {
     match context {
@@ -99,12 +98,10 @@ pub fn waiting_detail(context: &Context, now: Timestamp) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::domain::{ChannelKind, Message, Person, SlackThread};
     use claims::{assert_none, assert_ok, assert_some_eq};
     use rstest::{fixture, rstest};
-
-    use crate::domain::{ChannelKind, Message, Person, SlackThread};
-
-    use super::*;
 
     fn timestamp(text: &str) -> Timestamp {
         assert_ok!(text.parse())

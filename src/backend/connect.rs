@@ -1,5 +1,3 @@
-use std::{env, io, time::Duration};
-
 use crate::{
     backend::{Backend, FIXTURES_VAR, Live},
     config::{
@@ -14,6 +12,7 @@ use crate::{
     store::Store,
     sync::{GitHubSource, GitHubSourceConfig, JiraSource, PollConfig, SyncService},
 };
+use std::{env, io, time::Duration};
 
 /// Loads the config and Keychain, connects, and starts polling
 pub async fn start() -> Backend {
@@ -213,14 +212,12 @@ fn capitalize(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::{assert_matches, collections::HashMap, path::Path};
-
-    use claims::{assert_err, assert_ok, assert_some};
-    use rstest::{fixture, rstest};
-    use tempfile::TempDir;
-
     use super::*;
     use crate::store::Source;
+    use claims::{assert_err, assert_ok, assert_some};
+    use rstest::{fixture, rstest};
+    use std::{assert_matches, collections::HashMap, path::Path};
+    use tempfile::TempDir;
 
     struct MemorySecrets(HashMap<TokenKind, &'static str>);
 

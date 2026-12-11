@@ -96,10 +96,9 @@ fn list_item(line: &str) -> Option<(&str, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use claims::{assert_err, assert_ok_eq};
     use rstest::rstest;
-
-    use super::*;
 
     #[rstest]
     #[case::plain("1. Resolved the retry issue.\n2. I will check alerts.\n3. Blockers: None.")]

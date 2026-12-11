@@ -1,8 +1,5 @@
 //! The thread list: the user's moves on top, the other states collapsed below.
 
-use dioxus::prelude::*;
-use jiff::{Timestamp, tz::TimeZone};
-
 use crate::{
     domain::{Thread, ThreadId, ThreadState},
     ui::{
@@ -13,6 +10,8 @@ use crate::{
         view::{self, Groups},
     },
 };
+use dioxus::prelude::*;
+use jiff::{Timestamp, tz::TimeZone};
 
 #[component]
 pub fn Sidebar() -> Element {

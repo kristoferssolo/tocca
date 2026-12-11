@@ -1,14 +1,12 @@
-use std::{sync::Arc, time::Duration};
-
-#[cfg(feature = "github")]
-use jiff::Timestamp;
-use thiserror::Error;
-
 #[cfg(feature = "github")]
 use crate::sources::github::GitHubError;
 #[cfg(feature = "jira")]
 use crate::sources::jira::JiraError;
 use crate::store::{Source, StoreError};
+#[cfg(feature = "github")]
+use jiff::Timestamp;
+use std::{sync::Arc, time::Duration};
+use thiserror::Error;
 
 /// Error returned by an external source adapter
 #[derive(Debug, Error)]
@@ -165,10 +163,9 @@ pub type Result<T> = std::result::Result<T, SyncError>;
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use claims::{assert_none, assert_ok, assert_some_eq};
     use rstest::rstest;
-
-    use super::*;
 
     #[cfg(feature = "jira")]
     #[test]
