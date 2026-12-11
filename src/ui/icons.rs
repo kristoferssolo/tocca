@@ -1,0 +1,115 @@
+//! Inline SVG icons drawn with lucide's 24-unit shapes. They inherit the text
+//! colour, so a parent decides whether an icon is lit or dim.
+
+use dioxus::prelude::*;
+
+use crate::ui::view::ContextIcon;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Ticket,
+    PullRequest,
+    Review,
+    Merged,
+    Hash,
+    Pencil,
+    Clock,
+    Check,
+    Hourglass,
+    Plus,
+    ArrowUp,
+}
+
+impl From<ContextIcon> for Glyph {
+    fn from(icon: ContextIcon) -> Self {
+        match icon {
+            ContextIcon::Ticket => Self::Ticket,
+            ContextIcon::PullRequest => Self::PullRequest,
+            ContextIcon::Review => Self::Review,
+            ContextIcon::Merged => Self::Merged,
+            ContextIcon::Slack => Self::Hash,
+            ContextIcon::Note => Self::Pencil,
+        }
+    }
+}
+
+/// A 14px icon, hidden from assistive technology; label its button instead.
+#[component]
+pub fn Icon(glyph: Glyph) -> Element {
+    rsx! {
+        svg {
+            class: "shrink-0",
+            width: "14",
+            height: "14",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            {shape(glyph)}
+        }
+    }
+}
+
+fn shape(glyph: Glyph) -> Element {
+    match glyph {
+        Glyph::Ticket => rsx! {
+            rect {
+                x: "3",
+                y: "3",
+                width: "18",
+                height: "18",
+                rx: "2",
+            }
+            path { d: "m9 12 2 2 4-4" }
+        },
+        Glyph::PullRequest => rsx! {
+            circle { cx: "18", cy: "18", r: "3" }
+            circle { cx: "6", cy: "6", r: "3" }
+            path { d: "M13 6h3a2 2 0 0 1 2 2v7" }
+            path { d: "M6 9v12" }
+        },
+        Glyph::Review => rsx! {
+            path { d: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" }
+            circle { cx: "12", cy: "12", r: "3" }
+        },
+        Glyph::Merged => rsx! {
+            circle { cx: "18", cy: "18", r: "3" }
+            circle { cx: "6", cy: "6", r: "3" }
+            path { d: "M6 21V9a9 9 0 0 0 9 9" }
+        },
+        Glyph::Hash => rsx! {
+            path { d: "M4 9h16" }
+            path { d: "M4 15h16" }
+            path { d: "M10 3 8 21" }
+            path { d: "M16 3l-2 18" }
+        },
+        Glyph::Pencil => rsx! {
+            path { d: "M12 20h9" }
+            path { d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" }
+        },
+        Glyph::Clock => rsx! {
+            circle { cx: "12", cy: "12", r: "9" }
+            path { d: "M12 7v5l3 2" }
+        },
+        Glyph::Check => rsx! {
+            path { d: "M20 6 9 17l-5-5" }
+        },
+        Glyph::Hourglass => rsx! {
+            path { d: "M5 22h14" }
+            path { d: "M5 2h14" }
+            path { d: "M17 22v-4.2a2 2 0 0 0-.6-1.4L12 12l-4.4 4.4a2 2 0 0 0-.6 1.4V22" }
+            path { d: "M7 2v4.2a2 2 0 0 0 .6 1.4L12 12l4.4-4.4a2 2 0 0 0 .6-1.4V2" }
+        },
+        Glyph::Plus => rsx! {
+            path { d: "M5 12h14" }
+            path { d: "M12 5v14" }
+        },
+        Glyph::ArrowUp => rsx! {
+            path { d: "M12 19V5" }
+            path { d: "m5 12 7-7 7 7" }
+        },
+    }
+}

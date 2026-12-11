@@ -1,0 +1,220 @@
+//! Constructors that keep the fixture threads short.
+
+use jiff::{SignedDuration, Timestamp};
+
+use crate::domain::{
+    ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest, ReviewDecision,
+    SlackThread, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket, TicketKey,
+    Turn,
+};
+
+pub const ORG: &str = "brightmoor";
+
+/// Turns "this long ago" into timestamps. Out-of-range results clamp to
+/// `now`, which only a clock near `Timestamp::MIN` or `MAX` could produce.
+#[derive(Clone, Copy)]
+pub struct Clock(pub Timestamp);
+
+impl Clock {
+    pub fn mins_ago(self, minutes: i64) -> Timestamp {
+        self.0
+            .checked_sub(SignedDuration::from_mins(minutes))
+            .unwrap_or(self.0)
+    }
+
+    pub fn hours_ago(self, hours: i64) -> Timestamp {
+        self.0
+            .checked_sub(SignedDuration::from_hours(hours))
+            .unwrap_or(self.0)
+    }
+
+    pub fn hours_ahead(self, hours: i64) -> Timestamp {
+        self.0
+            .checked_add(SignedDuration::from_hours(hours))
+            .unwrap_or(self.0)
+    }
+}
+
+pub fn person(id: &str, name: &str) -> Person {
+    Person {
+        id: id.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+pub fn me() -> Person {
+    person("me", "Me")
+}
+
+pub fn rihards() -> Person {
+    person("rihards", "Rihards")
+}
+
+pub fn elza() -> Person {
+    person("elza", "Elza")
+}
+
+pub fn dace() -> Person {
+    person("dace", "Dace")
+}
+
+pub fn edgars() -> Person {
+    person("edgars", "Edgars")
+}
+
+pub fn anete() -> Person {
+    person("anete", "Anete")
+}
+
+pub fn message(author: &Person, text: &str, at: Timestamp) -> Message {
+    Message {
+        author: author.clone(),
+        from_me: author.id == "me",
+        text: text.to_owned(),
+        at,
+        url: None,
+    }
+}
+
+pub const fn mine(context: Context) -> ThreadContext {
+    ThreadContext {
+        context,
+        turn: Turn::Mine,
+    }
+}
+
+pub const fn theirs(context: Context) -> ThreadContext {
+    ThreadContext {
+        context,
+        turn: Turn::Theirs,
+    }
+}
+
+pub fn thread(
+    id: ThreadId,
+    title: &str,
+    project: Option<&str>,
+    contexts: Vec<ThreadContext>,
+    state: ThreadState,
+) -> Thread {
+    let updated_at = contexts
+        .iter()
+        .filter_map(|context| updated_at(&context.context))
+        .max()
+        .unwrap_or(Timestamp::UNIX_EPOCH);
+    Thread {
+        id,
+        title: title.to_owned(),
+        project: project.map(str::to_owned),
+        contexts,
+        state,
+        actions: Vec::new(),
+        updated_at,
+    }
+}
+
+/// When a context last changed, as the sidebar sorts and ages threads.
+pub fn updated_at(context: &Context) -> Option<Timestamp> {
+    match context {
+        Context::Ticket(ticket) => Some(ticket.updated_at),
+        Context::PullRequest(pr) => Some(pr.updated_at),
+        Context::Slack(slack) => slack.messages.last().map(|message| message.at),
+        Context::Note(note) => Some(note.created_at),
+    }
+}
+
+pub fn ticket(
+    key: &TicketKey,
+    summary: &str,
+    (status, category): (&str, StatusCategory),
+    updated_at: Timestamp,
+) -> Context {
+    Context::Ticket(Ticket {
+        key: key.clone(),
+        summary: summary.to_owned(),
+        status: status.to_owned(),
+        category,
+        url: format!("https://brightmoor.jira.example/browse/{key}"),
+        updated_at,
+    })
+}
+
+/// An open pull request by `author` with passing checks and no review yet;
+/// fixtures override the fields they care about.
+pub fn pull_request(
+    (repo, number): (&str, u64),
+    title: &str,
+    author: Person,
+    updated_at: Timestamp,
+) -> PullRequest {
+    PullRequest {
+        repo: format!("{ORG}/{repo}"),
+        number,
+        title: title.to_owned(),
+        url: format!("https://github.com/{ORG}/{repo}/pull/{number}"),
+        role: if author.id == "me" {
+            PrRole::Author
+        } else {
+            PrRole::Reviewer { requested: true }
+        },
+        author,
+        state: PrState::Open,
+        checks: Checks::Passing,
+        review: ReviewDecision::Pending,
+        unanswered: Vec::new(),
+        ticket: None,
+        updated_at,
+    }
+}
+
+/// A standalone Slack thread titled after its first message.
+pub fn slack_thread(
+    channel: &str,
+    kind: ChannelKind,
+    messages: Vec<Message>,
+    turn: Turn,
+    state: ThreadState,
+) -> Thread {
+    let slack = slack(channel, kind, messages, None);
+    let title = slack
+        .messages
+        .first()
+        .map_or_else(String::new, |first| first.text.clone());
+    let project = match kind {
+        ChannelKind::Channel => channel,
+        ChannelKind::DirectMessage => "DM",
+        ChannelKind::Group => "Group",
+    };
+    thread(
+        ThreadId::for_slack_thread(&slack.channel_id, &slack.thread_ts),
+        &title,
+        Some(project),
+        vec![ThreadContext {
+            context: Context::Slack(slack),
+            turn,
+        }],
+        state,
+    )
+}
+
+pub fn slack(
+    channel: &str,
+    kind: ChannelKind,
+    messages: Vec<Message>,
+    ticket: Option<TicketKey>,
+) -> SlackThread {
+    let channel_id = format!("C{}", channel.replace([' ', ','], ""));
+    let thread_ts = messages
+        .first()
+        .map_or(0, |first| first.at.as_second())
+        .to_string();
+    SlackThread {
+        permalink: format!("https://brightmoor.slack.example/archives/{channel_id}/p{thread_ts}"),
+        channel_id,
+        channel_name: channel.to_owned(),
+        kind,
+        thread_ts,
+        messages,
+        ticket,
+    }
+}

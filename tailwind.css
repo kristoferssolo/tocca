@@ -1,1 +1,57 @@
 @import "tailwindcss";
+
+@source "./src";
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
+  --font-mono: ui-monospace, Menlo, monospace;
+
+  /* Surfaces, darkest first */
+  --color-canvas: #0a0a0a;
+  --color-panel: #0f0f0f;
+  --color-raised: #141414;
+  --color-field: #161616;
+  --color-selected: #1a1a1a;
+  --color-control: #1f1f1f;
+  --color-control-hover: #2b2b2b;
+
+  /* Text */
+  --color-text: #ededed;
+  --color-muted: #8a8a8a;
+  --color-faint: #4d4d4d;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    margin: 0;
+    background: var(--color-canvas);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+  }
+
+  :focus-visible {
+    outline: 2px solid #d4d4d4;
+    outline-offset: 1px;
+  }
+}
+
+@layer components {
+  /* Filled button for a context's one-click fix */
+  .btn {
+    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-control px-[9px] py-[3px] whitespace-nowrap text-[#d4d4d4] hover:bg-control-hover hover:text-white;
+  }
+
+  /* Bare icon button */
+  .btn-icon {
+    @apply inline-flex cursor-pointer items-center rounded-md p-1 text-muted hover:bg-control hover:text-white;
+  }
+
+  /* Bare text button with an optional leading icon */
+  .btn-text {
+    @apply inline-flex cursor-pointer items-center gap-1.5 px-1 py-0.5 whitespace-nowrap text-muted hover:text-white;
+  }
+}
