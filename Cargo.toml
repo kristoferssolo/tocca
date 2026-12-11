@@ -22,7 +22,7 @@ mobile = ["dioxus/mobile"]
 server = ["dioxus/server", "store", "github", "jira"]
 # Server-only modules. Each one turns on its own optional dependencies.
 store = []
-github = []
+github = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 jira = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 
 [lints.clippy]

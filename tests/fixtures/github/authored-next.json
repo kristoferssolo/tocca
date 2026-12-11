@@ -1,0 +1,42 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 2,
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "search-page-2"
+      },
+      "nodes": [
+        {
+          "id": "PR_relay42",
+          "repository": {
+            "nameWithOwner": "paper-grove/relay"
+          },
+          "number": 42,
+          "title": "app-215 Normalize retries",
+          "url": "https://github.com/paper-grove/relay/pull/42",
+          "author": {
+            "login": "fern-owl",
+            "name": "Fern Owl"
+          },
+          "state": "OPEN",
+          "isDraft": false,
+          "headRefName": "fix/retries",
+          "updatedAt": "2026-07-26T14:00:00Z",
+          "mergedAt": null,
+          "reviewDecision": "CHANGES_REQUESTED",
+          "statusCheckRollup": {
+            "state": "FAILURE"
+          },
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": null
+            },
+            "nodes": []
+          }
+        }
+      ]
+    }
+  }
+}

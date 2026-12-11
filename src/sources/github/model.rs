@@ -1,0 +1,261 @@
+use jiff::Timestamp;
+use serde::Deserialize;
+
+use crate::domain::{
+    Checks, Message, Person, PrRole, PrState, PullRequest, ReviewDecision, TicketKey,
+};
+use crate::sources::github::GitHubError;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestNode {
+    pub id: String,
+    pub author: Option<Actor>,
+    pub state: State,
+    pub merged_at: Option<Timestamp>,
+    pub review_threads: Option<Page<ReviewThread>>,
+    repository: Repository,
+    number: u64,
+    title: String,
+    url: String,
+    is_draft: bool,
+    head_ref_name: String,
+    updated_at: Timestamp,
+    review_decision: Option<Decision>,
+    status_check_rollup: Option<StatusCheckRollup>,
+}
+
+impl PullRequestNode {
+    pub fn into_pull_request(
+        self,
+        role: PrRole,
+        login: &str,
+        ticket_projects: &[&str],
+        threads: Vec<ReviewThread>,
+    ) -> PullRequest {
+        let state = match self.state {
+            State::Open if self.is_draft => PrState::Draft,
+            State::Open => PrState::Open,
+            State::Merged => PrState::Merged,
+            State::Closed => PrState::Closed,
+        };
+        let checks = match self.status_check_rollup.map(|rollup| rollup.state) {
+            Some(Status::Success) => Checks::Passing,
+            Some(Status::Pending | Status::Expected) => Checks::Pending,
+            Some(Status::Error | Status::Failure) => Checks::Failing,
+            None => Checks::None,
+        };
+        let review = match self.review_decision {
+            Some(Decision::Approved) => ReviewDecision::Approved,
+            Some(Decision::ChangesRequested) => ReviewDecision::ChangesRequested,
+            Some(Decision::ReviewRequired) | None => ReviewDecision::Pending,
+        };
+        let ticket = TicketKey::find_in(&self.head_ref_name, ticket_projects)
+            .or_else(|| TicketKey::find_in(&self.title, ticket_projects));
+        let unanswered = if role == PrRole::Author {
+            threads
+                .into_iter()
+                .filter_map(|thread| thread.unanswered(login))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        PullRequest {
+            repo: self.repository.name_with_owner,
+            number: self.number,
+            title: self.title,
+            url: self.url,
+            author: Actor::person(self.author),
+            role,
+            state,
+            checks,
+            review,
+            unanswered,
+            ticket,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Repository {
+    name_with_owner: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum State {
+    Open,
+    Merged,
+    Closed,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum Decision {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+}
+
+#[derive(Deserialize)]
+struct StatusCheckRollup {
+    state: Status,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum Status {
+    Error,
+    Expected,
+    Failure,
+    Pending,
+    Success,
+}
+
+#[derive(Deserialize)]
+pub struct Actor {
+    login: String,
+    name: Option<String>,
+}
+
+impl Actor {
+    pub fn is(&self, login: &str) -> bool {
+        self.login.eq_ignore_ascii_case(login)
+    }
+
+    fn person(actor: Option<Self>) -> Person {
+        actor.map_or_else(
+            || Person {
+                id: "ghost".to_owned(),
+                name: "Deleted GitHub user".to_owned(),
+            },
+            |actor| Person {
+                name: actor
+                    .name
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| actor.login.clone()),
+                id: actor.login,
+            },
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page<T> {
+    pub nodes: Option<Vec<Option<T>>>,
+    pub page_info: PageInfo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+impl PageInfo {
+    pub fn next_cursor(self, current: Option<&str>) -> Result<Option<String>, GitHubError> {
+        if !self.has_next_page {
+            return Ok(None);
+        }
+        self.end_cursor
+            .filter(|cursor| !cursor.is_empty() && Some(cursor.as_str()) != current)
+            .map(Some)
+            .ok_or(GitHubError::InvalidCursor)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewThread {
+    is_resolved: bool,
+    comments: CommentConnection,
+}
+
+impl ReviewThread {
+    fn unanswered(self, login: &str) -> Option<Message> {
+        if self.is_resolved {
+            return None;
+        }
+        let comment = self.comments.nodes?.into_iter().flatten().next()?;
+        if comment
+            .author
+            .as_ref()
+            .is_some_and(|author| author.is(login))
+        {
+            return None;
+        }
+        Some(Message {
+            author: Actor::person(comment.author),
+            from_me: false,
+            text: comment.body_text,
+            at: comment.created_at,
+            url: Some(comment.url),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct CommentConnection {
+    nodes: Option<Vec<Option<Comment>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Comment {
+    author: Option<Actor>,
+    body_text: String,
+    created_at: Timestamp,
+    url: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use claims::{assert_ok, assert_some, assert_some_eq};
+    use rstest::rstest;
+    use serde_json::Value;
+
+    use crate::sources::github::graphql::SearchData;
+
+    use super::*;
+
+    #[rstest]
+    fn maps_an_authored_pr_and_only_its_unanswered_reviews() {
+        let fixture = include_str!("../../../tests/fixtures/github/authored.json");
+        let envelope: Value = assert_ok!(serde_json::from_str(fixture));
+        let data: SearchData = assert_ok!(serde_json::from_value(envelope["data"].clone()));
+        let mut node = assert_some!(
+            assert_some!(data.search.page.nodes)
+                .into_iter()
+                .flatten()
+                .next()
+        );
+        let threads = assert_some!(assert_some!(node.review_threads.take()).nodes)
+            .into_iter()
+            .flatten()
+            .collect();
+
+        let pr = node.into_pull_request(PrRole::Author, "fern-owl", &["APP"], threads);
+        assert_eq!(pr.author.name, "Fern Owl");
+        assert_some_eq!(pr.ticket.as_ref().map(TicketKey::as_str), "APP-214");
+        assert_eq!(
+            pr.unanswered,
+            [Message {
+                author: Person {
+                    id: "moss-tern".to_owned(),
+                    name: "moss-tern".to_owned()
+                },
+                from_me: false,
+                text: "Can we retry after a timeout?".to_owned(),
+                at: assert_ok!("2026-07-26T10:30:00Z".parse()),
+                url: Some(
+                    "https://github.com/paper-grove/relay/pull/41#discussion_r811".to_owned()
+                ),
+            }],
+        );
+    }
+}

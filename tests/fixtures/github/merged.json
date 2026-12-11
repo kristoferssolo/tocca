@@ -1,0 +1,67 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 2,
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "merged-page-1"
+      },
+      "nodes": [
+        {
+          "id": "PR_relay39",
+          "repository": {
+            "nameWithOwner": "paper-grove/relay"
+          },
+          "number": 39,
+          "title": "APP-209 Record delivery",
+          "url": "https://github.com/paper-grove/relay/pull/39",
+          "author": {
+            "login": "fern-owl",
+            "name": "Fern Owl"
+          },
+          "state": "MERGED",
+          "isDraft": false,
+          "headRefName": "fix/delivery",
+          "updatedAt": "2026-07-26T14:00:00Z",
+          "mergedAt": "2026-07-20T12:00:00Z",
+          "reviewDecision": "APPROVED",
+          "statusCheckRollup": null,
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": null
+            },
+            "nodes": []
+          }
+        },
+        {
+          "id": "PR_relay38",
+          "repository": {
+            "nameWithOwner": "paper-grove/relay"
+          },
+          "number": 38,
+          "title": "APP-208 Prepare delivery",
+          "url": "https://github.com/paper-grove/relay/pull/38",
+          "author": {
+            "login": "fern-owl",
+            "name": "Fern Owl"
+          },
+          "state": "MERGED",
+          "isDraft": false,
+          "headRefName": "feat/prepare",
+          "updatedAt": "2026-07-26T14:00:00Z",
+          "mergedAt": "2026-07-20T11:59:59Z",
+          "reviewDecision": "APPROVED",
+          "statusCheckRollup": null,
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": null
+            },
+            "nodes": []
+          }
+        }
+      ]
+    }
+  }
+}

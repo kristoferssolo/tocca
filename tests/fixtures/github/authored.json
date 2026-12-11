@@ -1,0 +1,97 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 2,
+      "pageInfo": {
+        "hasNextPage": true,
+        "endCursor": "search-page-1"
+      },
+      "nodes": [
+        {
+          "id": "PR_relay41",
+          "repository": {
+            "nameWithOwner": "paper-grove/relay"
+          },
+          "number": 41,
+          "title": "APP-999 Clean up delivery",
+          "url": "https://github.com/paper-grove/relay/pull/41",
+          "author": {
+            "login": "fern-owl",
+            "name": "Fern Owl"
+          },
+          "state": "OPEN",
+          "isDraft": true,
+          "headRefName": "feature/app-214-delivery",
+          "updatedAt": "2026-07-26T14:00:00Z",
+          "mergedAt": null,
+          "reviewDecision": null,
+          "statusCheckRollup": {
+            "state": "EXPECTED"
+          },
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": true,
+              "endCursor": "thread-page-1"
+            },
+            "nodes": [
+              {
+                "isResolved": false,
+                "comments": {
+                  "nodes": [
+                    {
+                      "author": {
+                        "login": "moss-tern",
+                        "name": null
+                      },
+                      "bodyText": "Can we retry after a timeout?",
+                      "createdAt": "2026-07-26T10:30:00Z",
+                      "url": "https://github.com/paper-grove/relay/pull/41#discussion_r811"
+                    }
+                  ]
+                }
+              },
+              {
+                "isResolved": true,
+                "comments": {
+                  "nodes": [
+                    {
+                      "author": {
+                        "login": "moss-tern",
+                        "name": null
+                      },
+                      "bodyText": "Resolved in the next commit.",
+                      "createdAt": "2026-07-26T10:30:00Z",
+                      "url": "https://github.com/paper-grove/relay/pull/41#discussion_r812"
+                    }
+                  ]
+                }
+              },
+              {
+                "isResolved": false,
+                "comments": {
+                  "nodes": [
+                    {
+                      "author": {
+                        "login": "Fern-Owl",
+                        "name": "Fern Owl"
+                      },
+                      "bodyText": "I pushed the fix.",
+                      "createdAt": "2026-07-26T10:30:00Z",
+                      "url": "https://github.com/paper-grove/relay/pull/41#discussion_r813"
+                    }
+                  ]
+                }
+              },
+              {
+                "isResolved": false,
+                "comments": {
+                  "nodes": []
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

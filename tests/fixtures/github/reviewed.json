@@ -1,0 +1,54 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 2,
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "reviewed-page-1"
+      },
+      "nodes": [
+        {
+          "id": "PR_loom42",
+          "repository": {
+            "nameWithOwner": "paper-grove/loom"
+          },
+          "number": 42,
+          "title": "Update routing",
+          "url": "https://github.com/paper-grove/loom/pull/42",
+          "author": {
+            "login": "moss-tern",
+            "name": null
+          },
+          "state": "OPEN",
+          "isDraft": false,
+          "headRefName": "routing",
+          "updatedAt": "2026-07-26T14:00:00Z",
+          "mergedAt": null,
+          "reviewDecision": "REVIEW_REQUIRED",
+          "statusCheckRollup": {
+            "state": "PENDING"
+          }
+        },
+        {
+          "id": "PR_loom43",
+          "repository": {
+            "nameWithOwner": "paper-grove/loom"
+          },
+          "number": 43,
+          "title": "Simplify the status page",
+          "url": "https://github.com/paper-grove/loom/pull/43",
+          "author": null,
+          "state": "OPEN",
+          "isDraft": false,
+          "headRefName": "fix/status",
+          "updatedAt": "2026-07-26T14:00:00Z",
+          "mergedAt": null,
+          "reviewDecision": "APPROVED",
+          "statusCheckRollup": {
+            "state": "SUCCESS"
+          }
+        }
+      ]
+    }
+  }
+}

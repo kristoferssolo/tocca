@@ -1,0 +1,72 @@
+query SearchPullRequests($query: String!, $cursor: String, $includeThreads: Boolean!) {
+  search(type: ISSUE, query: $query, first: 50, after: $cursor) {
+    issueCount
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      ... on PullRequest {
+        id
+        repository {
+          nameWithOwner
+        }
+        number
+        title
+        url
+        author {
+          ...ActorIdentity
+        }
+        state
+        isDraft
+        headRefName
+        updatedAt
+        mergedAt
+        reviewDecision
+        statusCheckRollup {
+          state
+        }
+        reviewThreads(first: 20) @include(if: $includeThreads) {
+          ...ReviewThreadPage
+        }
+      }
+    }
+  }
+}
+
+query MoreReviewThreads($id: ID!, $cursor: String!) {
+  node(id: $id) {
+    ... on PullRequest {
+      reviewThreads(first: 20, after: $cursor) {
+        ...ReviewThreadPage
+      }
+    }
+  }
+}
+
+fragment ReviewThreadPage on PullRequestReviewThreadConnection {
+  pageInfo {
+    hasNextPage
+    endCursor
+  }
+  nodes {
+    isResolved
+    comments(last: 1) {
+      nodes {
+        author {
+          ...ActorIdentity
+        }
+        bodyText
+        createdAt
+        url
+      }
+    }
+  }
+}
+
+fragment ActorIdentity on Actor {
+  login
+  ... on User {
+    name
+  }
+}

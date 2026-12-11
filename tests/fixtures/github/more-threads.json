@@ -1,0 +1,27 @@
+{
+  "data": {
+    "node": {
+      "reviewThreads": {
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "thread-page-2"
+        },
+        "nodes": [
+          {
+            "isResolved": false,
+            "comments": {
+              "nodes": [
+                {
+                  "author": null,
+                  "bodyText": "Please keep the original error.",
+                  "createdAt": "2026-07-26T10:30:00Z",
+                  "url": "https://github.com/paper-grove/relay/pull/41#discussion_r814"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
