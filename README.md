@@ -4,6 +4,13 @@ One inbox for the Jira tickets, GitHub pull requests, and Slack threads that
 are waiting on you. A ticket and everything that mentions its key form one
 thread; the sidebar shows only the threads where it is your move.
 
+## Usage
+
+Run `tocca` without arguments to open the desktop app. On macOS, run
+`tocca auth jira`, `tocca auth github`, or `tocca auth slack` to enter a
+source token and store it in your login Keychain. The prompt hides the token
+as you type.
+
 ## Architecture
 
 ### How Dioxus fullstack runs on desktop
