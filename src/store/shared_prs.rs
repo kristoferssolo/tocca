@@ -79,6 +79,15 @@ impl Store {
     ///
     /// Returns an error if the query fails or any stored row is malformed.
     pub async fn load_shared_prs(&self) -> Result<HashMap<(String, u64), Timestamp>> {
+        Self::load_shared_prs_with(&self.pool).await
+    }
+
+    pub(super) async fn load_shared_prs_with<'e, E>(
+        executor: E,
+    ) -> Result<HashMap<(String, u64), Timestamp>>
+    where
+        E: sqlx::SqliteExecutor<'e>,
+    {
         let rows = sqlx::query!(
             r#"
             SELECT
@@ -89,7 +98,7 @@ impl Store {
                 shared_prs
             "#
         )
-        .fetch_all(&self.pool)
+        .fetch_all(executor)
         .await?;
 
         let mut shared = HashMap::with_capacity(rows.len());

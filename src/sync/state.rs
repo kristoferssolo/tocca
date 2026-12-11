@@ -17,8 +17,8 @@ use tokio::sync::watch;
 pub struct InboxSnapshot {
     /// Monotonically increasing revision number, starting at 0 at startup
     pub revision: u64,
-    /// Derived threads sorted newest-first
-    pub threads: Vec<Thread>,
+    /// Derived threads sorted newest-first, shared via [`Arc`] so API and UI reads avoid deep clones
+    pub threads: Arc<[Arc<Thread>]>,
     /// Persisted sync status for each source that has synced or failed
     pub sync_states: HashMap<Source, SyncState>,
 }
@@ -74,7 +74,8 @@ pub(super) struct RebuildConfig {
 pub(super) enum AppliedSourceUpdate {
     Succeeded {
         source: Source,
-        contexts: Vec<Context>,
+        /// `None` when fetched contexts are identical to the already-cached ones
+        contexts: Option<Vec<Context>>,
         shared_prs: Vec<PullRequestRef>,
         synced_at: Timestamp,
     },
@@ -94,30 +95,26 @@ pub(super) struct CachedInputs {
 }
 
 impl CachedInputs {
-    /// Load all startup inputs from SQLite concurrently without any network call
+    /// Load all startup inputs from SQLite on one connection without any network call
     pub(super) async fn load_from_store(store: &Store) -> Result<Self> {
-        let (cached_contexts, notes, marks, shared_prs, sync_states) = tokio::try_join!(
-            store.load_contexts(),
-            store.list_notes(),
-            store.load_marks(),
-            store.load_shared_prs(),
-            store.load_sync_states(),
-        )?;
+        let loaded = store.load_startup_snapshot().await?;
 
-        let mut contexts = Vec::with_capacity(cached_contexts.len().saturating_add(notes.len()));
-        contexts.extend(cached_contexts);
-        contexts.extend(notes.into_iter().map(Context::Note));
+        let mut contexts =
+            Vec::with_capacity(loaded.contexts.len().saturating_add(loaded.notes.len()));
+        contexts.extend(loaded.contexts);
+        contexts.extend(loaded.notes.into_iter().map(Context::Note));
 
-        let shared_for_review = shared_prs
+        let shared_for_review = loaded
+            .shared_prs
             .into_keys()
             .map(|(repo, number)| ThreadId::for_pull_request(&repo, number))
             .collect();
 
         Ok(Self {
             contexts,
-            marks,
+            marks: loaded.marks,
             shared_for_review,
-            sync_states,
+            sync_states: loaded.sync_states,
         })
     }
 
@@ -144,23 +141,52 @@ impl CachedInputs {
     ) -> Arc<InboxSnapshot> {
         Arc::new(InboxSnapshot {
             revision: 0,
-            threads: self.build_threads(config, now),
+            threads: self
+                .build_threads(config, now)
+                .into_iter()
+                .map(Arc::new)
+                .collect(),
             sync_states: self.sync_states.clone(),
         })
     }
 
     /// Rebuild and publish a new snapshot only if observable state changed
+    ///
+    /// Unchanged threads reuse their prior [`Arc<Thread>`] so downstream UI
+    /// diffs can short-circuit via pointer equality.
     pub(super) fn rebuild_and_publish(
         &self,
         config: &RebuildConfig,
         now: Timestamp,
         watch_tx: &watch::Sender<Arc<InboxSnapshot>>,
     ) -> Arc<InboxSnapshot> {
-        let threads = self.build_threads(config, now);
+        let built = self.build_threads(config, now);
         let previous = Arc::clone(&watch_tx.borrow());
-        if previous.sync_states == self.sync_states && previous.threads == threads {
+        let threads_unchanged = previous.threads.len() == built.len()
+            && previous
+                .threads
+                .iter()
+                .zip(&built)
+                .all(|(prev, next)| **prev == *next);
+        if previous.sync_states == self.sync_states && threads_unchanged {
             return previous;
         }
+        let threads: Arc<[Arc<Thread>]> = if threads_unchanged {
+            Arc::clone(&previous.threads)
+        } else {
+            let prev_by_id: HashMap<&ThreadId, &Arc<Thread>> = previous
+                .threads
+                .iter()
+                .map(|thread| (&thread.id, thread))
+                .collect();
+            built
+                .into_iter()
+                .map(|thread| match prev_by_id.get(&thread.id) {
+                    Some(existing) if ***existing == thread => Arc::clone(existing),
+                    _ => Arc::new(thread),
+                })
+                .collect()
+        };
         let next = Arc::new(InboxSnapshot {
             revision: previous.revision.saturating_add(1),
             threads,
@@ -170,6 +196,20 @@ impl CachedInputs {
         next
     }
 
+    /// Return true when cached contexts for `source` already equal `incoming`
+    pub(super) fn contexts_match(&self, source: Source, incoming: &[Context]) -> bool {
+        self.contexts
+            .iter()
+            .filter(|context| context_source(context) == Some(source))
+            .eq(incoming.iter())
+    }
+
+    /// Return true when `(repo, number)` is already recorded in `shared_for_review`
+    pub(super) fn is_pr_shared(&self, repo: &str, number: u64) -> bool {
+        self.shared_for_review
+            .contains(&ThreadId::for_pull_request(repo, number))
+    }
+
     /// Apply a batch of per-source refresh outcomes in one pass without cloning unchanged sources
     pub(super) fn apply_refresh_updates(&mut self, updates: Vec<AppliedSourceUpdate>) {
         let mut replaced_sources = HashSet::new();
@@ -177,7 +217,9 @@ impl CachedInputs {
 
         for update in &updates {
             if let AppliedSourceUpdate::Succeeded {
-                source, contexts, ..
+                source,
+                contexts: Some(contexts),
+                ..
             } = update
             {
                 replaced_sources.insert(*source);
@@ -200,7 +242,9 @@ impl CachedInputs {
                     shared_prs,
                     synced_at,
                 } => {
-                    self.contexts.extend(contexts);
+                    if let Some(contexts) = contexts {
+                        self.contexts.extend(contexts);
+                    }
                     for pr in shared_prs {
                         self.shared_for_review.insert(pr.to_thread_id());
                     }
@@ -450,5 +494,57 @@ mod tests {
         print_bench_stats("rebuild_only_ms", rebuild_only);
         print_bench_stats("rebuild_and_publish_ms", rebuild_and_publish);
         println!("snapshot_arc_read_ns: mean={read_ns:.1}");
+    }
+
+    #[test]
+    fn rebuild_reuses_arc_pointers_for_unchanged_threads() {
+        let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
+        let mut inputs = CachedInputs {
+            contexts: vec![bench_ticket(1, now), bench_ticket(2, now)],
+            marks: HashMap::new(),
+            shared_for_review: HashSet::new(),
+            sync_states: HashMap::new(),
+        };
+        let config = RebuildConfig {
+            jira_projects: vec!["OPS".to_owned()],
+            workflow: WorkflowConfig::default(),
+        };
+        let initial = inputs.initial_snapshot(&config, now);
+        let (watch_tx, _rx) = watch::channel(Arc::clone(&initial));
+
+        // Updating only sync_states reuses the entire Arc<[Arc<Thread>]> slice.
+        inputs.sync_states.insert(
+            Source::Jira,
+            SyncState {
+                last_synced_at: Some(now),
+                last_error: None,
+            },
+        );
+        let after_sync_state = inputs.rebuild_and_publish(&config, now, &watch_tx);
+        assert_eq!(after_sync_state.revision, 1);
+        assert!(Arc::ptr_eq(&initial.threads, &after_sync_state.threads));
+
+        // Snoozing thread 1 replaces thread 1's Arc while keeping thread 2's Arc identical.
+        let id_1 = ThreadId::for_ticket(&TicketKey::parse("OPS-1").expect("valid key"));
+        let id_2 = ThreadId::for_ticket(&TicketKey::parse("OPS-2").expect("valid key"));
+        let until: Timestamp = assert_ok!("2026-12-12T09:00:00Z".parse());
+        inputs.set_mark(id_1.clone(), Mark::Snoozed { until });
+        let after_mark = inputs.rebuild_and_publish(&config, now, &watch_tx);
+        assert_eq!(after_mark.revision, 2);
+
+        let before_1 = initial.threads.iter().find(|t| t.id == id_1).expect("t1");
+        let before_2 = initial.threads.iter().find(|t| t.id == id_2).expect("t2");
+        let after_1 = after_mark
+            .threads
+            .iter()
+            .find(|t| t.id == id_1)
+            .expect("t1");
+        let after_2 = after_mark
+            .threads
+            .iter()
+            .find(|t| t.id == id_2)
+            .expect("t2");
+        assert!(!Arc::ptr_eq(before_1, after_1));
+        assert!(Arc::ptr_eq(before_2, after_2));
     }
 }

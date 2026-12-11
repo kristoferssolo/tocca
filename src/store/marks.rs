@@ -69,6 +69,13 @@ impl Store {
     ///
     /// Returns an error if the query fails or a stored mark row is malformed.
     pub async fn load_marks(&self) -> Result<HashMap<ThreadId, Mark>> {
+        Self::load_marks_with(&self.pool).await
+    }
+
+    pub(super) async fn load_marks_with<'e, E>(executor: E) -> Result<HashMap<ThreadId, Mark>>
+    where
+        E: sqlx::SqliteExecutor<'e>,
+    {
         let rows = sqlx::query!(
             r#"
             SELECT
@@ -79,7 +86,7 @@ impl Store {
                 thread_marks
             "#
         )
-        .fetch_all(&self.pool)
+        .fetch_all(executor)
         .await?;
 
         let mut marks = HashMap::with_capacity(rows.len());

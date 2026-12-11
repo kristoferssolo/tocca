@@ -22,7 +22,7 @@ use crate::{
     sync::{InboxSnapshot, PollConfig, PollHandle, SyncError, SyncService},
 };
 use jiff::Timestamp;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 use tokio::sync::OnceCell;
 
@@ -109,24 +109,43 @@ impl Backend {
                 ..Inbox::default()
             },
             Self::Fixtures => Inbox {
-                threads: fixtures::threads(Timestamp::now()).unwrap_or_default(),
+                threads: fixtures::threads(Timestamp::now())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Arc::new)
+                    .collect(),
                 fixtures: true,
                 ..Inbox::default()
             },
         }
     }
 
-    /// Waits up to 25 seconds for an inbox newer than `since`, then returns
-    /// the current one
-    pub async fn wait_for_change(&self, since: u64) -> Inbox {
+    /// Waits up to 25 seconds for an inbox newer than `since`, returning `None`
+    /// when nothing changed before the timeout
+    pub async fn wait_for_change(&self, since: u64) -> Option<Inbox> {
         let Self::Live(live) = self else {
             tokio::time::sleep(LONG_POLL).await;
-            return self.inbox();
+            return None;
         };
         match tokio::time::timeout(LONG_POLL, live.service.wait_for_change(since)).await {
-            Ok(Some(snapshot)) => live.inbox(&snapshot),
-            Ok(None) | Err(_) => self.inbox(),
+            Ok(Some(snapshot)) => Some(live.inbox(&snapshot)),
+            Ok(None) | Err(_) => None,
         }
+    }
+
+    /// Waits without a long-poll timeout for an inbox newer than `since`
+    ///
+    /// Used by the in-process desktop UI so an idle app wakes only on actual
+    /// state changes instead of every 25 seconds. Returns `None` for non-live
+    /// backends or when the sync service shuts down.
+    pub async fn wait_for_next_change(&self, since: u64) -> Option<Inbox> {
+        let Self::Live(live) = self else {
+            return None;
+        };
+        live.service
+            .wait_for_change(since)
+            .await
+            .map(|snapshot| live.inbox(&snapshot))
     }
 
     /// Fetches every configured source now
@@ -265,14 +284,13 @@ fn note_text(text: &str) -> Result<&str, ApiError> {
 
 impl Live {
     fn inbox(&self, snapshot: &InboxSnapshot) -> Inbox {
-        let configured = self.service.configured_sources();
         let sources = SOURCES
             .into_iter()
             .map(|source| {
                 let state = snapshot.sync_states.get(&source);
                 SourceStatus {
                     name: source_name(source).to_owned(),
-                    configured: configured.contains(&source),
+                    configured: self.service.is_source_configured(source),
                     last_synced_at: state.and_then(|state| state.last_synced_at),
                     last_error: state.and_then(|state| state.last_error.clone()),
                 }
@@ -280,7 +298,7 @@ impl Live {
             .collect();
         Inbox {
             revision: snapshot.revision,
-            threads: snapshot.threads.clone(),
+            threads: Arc::clone(&snapshot.threads),
             sources,
             setup: self.setup.clone(),
             fixtures: false,
@@ -360,7 +378,7 @@ mod tests {
         assert_eq!(assert_some!(edited.threads.first()).title, "Second");
 
         let deleted = assert_ok!(backend.delete_note(&added.note.id).await);
-        assert_eq!(deleted.threads, []);
+        assert!(deleted.threads.is_empty());
         assert_matches!(
             assert_err!(backend.delete_note(&added.note.id).await),
             ApiError::NoteNotFound
@@ -387,9 +405,19 @@ mod tests {
     async fn waiting_returns_at_once_when_the_caller_is_behind(#[future(awt)] live: Fixture) {
         let backend = &live.backend;
         let added = assert_ok!(backend.add_note(None, "Note").await);
-        let inbox = backend.wait_for_change(0).await;
+        let inbox = assert_some!(backend.wait_for_change(0).await);
         assert_eq!(inbox.revision, added.inbox.revision);
         assert_eq!(inbox.threads.len(), 1);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn waiting_returns_none_after_idle_timeout(#[future(awt)] live: Fixture) {
+        let backend = &live.backend;
+        let rev = backend.inbox().revision;
+        tokio::time::pause();
+        let outcome = backend.wait_for_change(rev).await;
+        assert_eq!(outcome, None);
     }
 
     #[rstest]
@@ -444,5 +472,159 @@ mod tests {
             assert_err!(backend.draft_standup().await),
             ApiError::Fixtures
         );
+        assert_eq!(backend.wait_for_next_change(0).await, None);
+    }
+
+    fn bench_contexts_500() -> (
+        Vec<crate::domain::Context>,
+        Vec<crate::domain::Context>,
+        Vec<crate::domain::Context>,
+        Timestamp,
+    ) {
+        use crate::domain::{
+            ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest,
+            ReviewDecision, SlackThread, StatusCategory, Ticket, TicketKey,
+        };
+        let at: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
+        let jira = (1_u32..=150)
+            .map(|idx| {
+                Context::Ticket(Ticket {
+                    key: TicketKey::parse(&format!("OPS-{idx}")).expect("valid key"),
+                    summary: format!("Harden background sync retry queue batch #{idx}"),
+                    status: "In Progress".to_owned(),
+                    category: StatusCategory::InProgress,
+                    url: format!("https://jira.example.test/browse/OPS-{idx}"),
+                    updated_at: at,
+                })
+            })
+            .collect();
+        let github = (1_u64..=150)
+            .map(|idx| {
+                Context::PullRequest(PullRequest {
+                    repo: "acme/backend-service".to_owned(),
+                    number: idx,
+                    title: format!("OPS-{idx}: Tighten idempotency checks for webhook ingest"),
+                    url: format!("https://github.example.test/acme/backend-service/pull/{idx}"),
+                    author: Person {
+                        id: format!("dev-{idx}"),
+                        name: format!("Developer {idx}"),
+                    },
+                    role: if idx.is_multiple_of(2) {
+                        PrRole::Author
+                    } else {
+                        PrRole::Reviewer { requested: true }
+                    },
+                    state: PrState::Open,
+                    checks: Checks::Passing,
+                    review: ReviewDecision::Pending,
+                    unanswered: vec![Message {
+                        author: Person {
+                            id: "rev-1".to_owned(),
+                            name: "Reviewer 1".to_owned(),
+                        },
+                        from_me: false,
+                        text: "Should we cap retries when upstream returns 429?".to_owned(),
+                        at,
+                        url: Some(format!(
+                            "https://github.example.test/acme/backend-service/pull/{idx}#r1"
+                        )),
+                    }],
+                    ticket: TicketKey::parse(&format!("OPS-{idx}")),
+                    updated_at: at,
+                })
+            })
+            .collect();
+        let slack = (1_u32..=200)
+            .map(|idx| {
+                Context::Slack(SlackThread {
+                    channel_id: format!("C01OPS{idx:03}"),
+                    channel_name: "backend-ops".to_owned(),
+                    kind: ChannelKind::Channel,
+                    thread_ts: format!("171257{idx:04}.000100"),
+                    permalink: format!(
+                        "https://slack.example.test/archives/C01OPS{idx:03}/p171257{idx:04}000100"
+                    ),
+                    messages: (1_u32..=3)
+                        .map(|msg| Message {
+                            author: Person {
+                                id: format!("U{msg:04}"),
+                                name: format!("Teammate {msg}"),
+                            },
+                            from_me: msg == 2,
+                            text: format!("Rollout status for OPS-{idx} message {msg}"),
+                            at,
+                            url: None,
+                        })
+                        .collect(),
+                    ticket: TicketKey::parse(&format!("OPS-{idx}")),
+                })
+            })
+            .collect();
+        (jira, github, slack, at)
+    }
+
+    #[tokio::test]
+    #[ignore = "manual performance benchmark"]
+    async fn benchmark_inbox_reads_500_contexts() {
+        use crate::store::Store;
+        use std::time::Instant;
+
+        const ITERATIONS: usize = 500;
+
+        let temp = assert_ok!(tempfile::tempdir());
+        let db_path = temp.path().join("tocca.sqlite3");
+        let (jira, github, slack, at) = bench_contexts_500();
+
+        {
+            let store = assert_ok!(Store::open(&db_path).await);
+            assert_ok!(store.save_sync_snapshot(Source::Jira, &jira, at).await);
+            assert_ok!(store.save_sync_snapshot(Source::GitHub, &github, at).await);
+            assert_ok!(store.save_sync_snapshot(Source::Slack, &slack, at).await);
+            store.close().await;
+        }
+
+        let example =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config/minimal.toml");
+        let mut config = assert_ok!(Config::load(Some(&example)));
+        config.database_path = db_path;
+        let backend = connect(config, Tokens::default()).await;
+
+        let mut inbox_reads = Vec::with_capacity(ITERATIONS);
+        let mut json_roundtrip = Vec::with_capacity(100);
+        let mut json_bytes = 0_usize;
+
+        for _ in 0..20 {
+            std::hint::black_box(backend.inbox());
+        }
+        for _ in 0..ITERATIONS {
+            let start = Instant::now();
+            let inbox = backend.inbox();
+            inbox_reads.push(start.elapsed());
+            assert_eq!(inbox.threads.len(), 200);
+            std::hint::black_box(inbox);
+        }
+        let sample = backend.inbox();
+        for _ in 0..100 {
+            let start = Instant::now();
+            let encoded = assert_ok!(serde_json::to_vec(&sample));
+            json_bytes = encoded.len();
+            let decoded: Inbox = assert_ok!(serde_json::from_slice(&encoded));
+            json_roundtrip.push(start.elapsed());
+            assert_eq!(decoded.threads.len(), 200);
+        }
+
+        let print = |label: &str, mut samples: Vec<Duration>| {
+            samples.sort_unstable();
+            let count = u32::try_from(samples.len()).expect("fits u32");
+            let total_ms: f64 = samples.iter().map(|d| d.as_secs_f64() * 1000.0).sum();
+            let min_ms = samples[0].as_secs_f64() * 1000.0;
+            let p50_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
+            let p95_ms = samples[samples.len().saturating_mul(95) / 100].as_secs_f64() * 1000.0;
+            let mean_ms = total_ms / f64::from(count);
+            println!("{label}: min={min_ms:.4} p50={p50_ms:.4} p95={p95_ms:.4} mean={mean_ms:.4}");
+        };
+        println!("BENCHMARK_BACKEND_INBOX_500_CONTEXTS threads=200 json_bytes={json_bytes}");
+        print("backend_inbox_ms", inbox_reads);
+        print("inbox_json_roundtrip_ms", json_roundtrip);
     }
 }

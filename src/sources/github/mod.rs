@@ -87,17 +87,28 @@ impl GitHubClient {
         login: String,
         ticket_projects: Vec<String>,
     ) -> Result<Self, GitHubError> {
-        if ![&organization, &login].into_iter().all(|identifier| {
-            !identifier.is_empty()
-                && identifier
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        }) {
-            return Err(GitHubError::InvalidSearchIdentity);
-        }
+        validate_search_identities(&organization, &login)?;
 
         Ok(Self {
             graphql: GraphQlClient::new(token, api_base)?,
+            organization,
+            login,
+            ticket_projects,
+        })
+    }
+
+    pub(crate) fn from_owned_config_with_http_client(
+        http: reqwest::Client,
+        token: &str,
+        api_base: &str,
+        organization: String,
+        login: String,
+        ticket_projects: Vec<String>,
+    ) -> Result<Self, GitHubError> {
+        validate_search_identities(&organization, &login)?;
+
+        Ok(Self {
+            graphql: GraphQlClient::with_http_client(http, token, api_base)?,
             organization,
             login,
             ticket_projects,
@@ -219,6 +230,18 @@ impl GitHubClient {
             cursor = Some(next);
         }
     }
+}
+
+fn validate_search_identities(organization: &str, login: &str) -> Result<(), GitHubError> {
+    if ![organization, login].into_iter().all(|identifier| {
+        !identifier.is_empty()
+            && identifier
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    }) {
+        return Err(GitHubError::InvalidSearchIdentity);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

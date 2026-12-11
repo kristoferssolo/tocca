@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use jiff::Timestamp;
-use std::time::Duration;
+use std::{borrow::Borrow, time::Duration};
 use thiserror::Error;
 
 /// Open work without an update for this long is reported as a blocker
@@ -40,15 +40,16 @@ pub fn claude(config: &StandupConfig) -> Claude {
 ///
 /// A reply without the three expected items is returned as
 /// [`StandupDraft::Unparsed`] so the user can still copy and edit it.
-pub async fn draft<F, Fut>(
-    threads: &[Thread],
+pub async fn draft<T, F, Fut>(
+    threads: &[T],
     config: &StandupConfig,
     now: Timestamp,
     run: F,
 ) -> Result<StandupDraft, StandupError>
 where
-    F: FnOnce(String) -> Fut,
-    Fut: Future<Output = Result<String, RunError>>,
+    T: Borrow<Thread> + Sync,
+    F: FnOnce(String) -> Fut + Send,
+    Fut: Future<Output = Result<String, RunError>> + Send,
 {
     let schedule = MeetingSchedule::new(
         &config.weekdays,
@@ -135,8 +136,9 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn runner_failures_are_reported(config: StandupConfig) {
-        let error =
-            assert_err!(draft(&[], &config, now(), |_| ready(Err(RunError::EmptyOutput))).await);
+        let error = assert_err!(
+            draft::<Thread, _, _>(&[], &config, now(), |_| ready(Err(RunError::EmptyOutput))).await
+        );
         assert_matches!(error, StandupError::Run(RunError::EmptyOutput));
     }
 }

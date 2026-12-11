@@ -1,7 +1,7 @@
 use crate::{
-    domain::Context,
+    domain::{Context, Mark, Note, ThreadId},
     store::{
-        Result, Source, Store,
+        Result, Source, Store, SyncState,
         contexts::{replace_contexts_in_tx, serialize_snapshot},
         shared_prs::encode_pr_number,
         time::format_timestamp,
@@ -9,6 +9,49 @@ use crate::{
 };
 use jiff::Timestamp;
 use serde::Serialize;
+use std::collections::HashMap;
+
+/// All persisted tables needed to build the initial inbox snapshot
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupSnapshot {
+    pub contexts: Vec<Context>,
+    pub notes: Vec<Note>,
+    pub marks: HashMap<ThreadId, Mark>,
+    pub shared_prs: HashMap<(String, u64), Timestamp>,
+    pub sync_states: HashMap<Source, SyncState>,
+}
+
+/// Per-source persistence operation batched inside [`Store::save_refresh_batch`]
+#[derive(Debug)]
+pub enum SourceSyncWrite<'a> {
+    /// Source fetch succeeded; pass `contexts: None` when cached rows did not change
+    Succeeded {
+        source: Source,
+        contexts: Option<&'a [Context]>,
+        shared_prs: &'a [(&'a str, u64)],
+        synced_at: Timestamp,
+    },
+    /// Source fetch failed; records `error` while preserving any prior `last_synced_at`
+    Failed { source: Source, error: &'a str },
+}
+
+enum ContextsWrite {
+    Unchanged,
+    Replace(Option<String>),
+}
+
+enum PreparedWrite<'a> {
+    Succeeded {
+        source_name: &'static str,
+        contexts: ContextsWrite,
+        shared_json: Option<String>,
+        stored_at: String,
+    },
+    Failed {
+        source: Source,
+        error: &'a str,
+    },
+}
 
 #[derive(Serialize)]
 struct SharedPrEntry<'a> {
@@ -17,6 +60,32 @@ struct SharedPrEntry<'a> {
 }
 
 impl Store {
+    /// Load every table needed at startup in one read transaction on a single connection
+    ///
+    /// Keeping all five reads on the already-open connection avoids opening extra
+    /// pool connections during startup and guarantees a consistent snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the transaction or any query fails, or if a stored row
+    /// cannot be decoded.
+    pub async fn load_startup_snapshot(&self) -> Result<StartupSnapshot> {
+        let mut tx = self.pool.begin().await?;
+        let contexts = Self::load_contexts_with(&mut *tx).await?;
+        let notes = Self::list_notes_with(&mut *tx).await?;
+        let marks = Self::load_marks_with(&mut *tx).await?;
+        let shared_prs = Self::load_shared_prs_with(&mut *tx).await?;
+        let sync_states = Self::load_sync_states_with(&mut *tx).await?;
+        tx.commit().await?;
+
+        Ok(StartupSnapshot {
+            contexts,
+            notes,
+            marks,
+            shared_prs,
+            sync_states,
+        })
+    }
     /// Atomically replace cached contexts for `source` and record sync success at `synced_at`
     ///
     /// Validation and JSON serialization happen before opening the write
@@ -56,15 +125,89 @@ impl Store {
         shared_prs: &[(&str, u64)],
         synced_at: Timestamp,
     ) -> Result<()> {
-        let batch_json = serialize_snapshot(source, contexts)?;
-        let shared_json = serialize_shared_prs(shared_prs)?;
-        let source_name = source.as_str();
-        let stored_at = format_timestamp(synced_at);
+        self.save_refresh_batch(&[SourceSyncWrite::Succeeded {
+            source,
+            contexts: Some(contexts),
+            shared_prs,
+            synced_at,
+        }])
+        .await
+    }
+
+    /// Persist a batch of per-source refresh outcomes in one `SQLite` transaction
+    ///
+    /// All validation and JSON serialization happen before opening the write
+    /// transaction. Sources whose `contexts` is `None` skip rewriting
+    /// `cached_contexts` and only update `sync_state` (and any new `shared_prs`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any context does not belong to its source, if a pull
+    /// request number exceeds `SQLite`'s signed 64-bit integer range, if JSON
+    /// serialization fails, or if the transaction fails (rolling back the batch).
+    pub async fn save_refresh_batch(&self, writes: &[SourceSyncWrite<'_>]) -> Result<()> {
+        if writes.is_empty() {
+            return Ok(());
+        }
+
+        let mut prepared = Vec::with_capacity(writes.len());
+        for write in writes {
+            match *write {
+                SourceSyncWrite::Succeeded {
+                    source,
+                    contexts,
+                    shared_prs,
+                    synced_at,
+                } => {
+                    let contexts = match contexts {
+                        Some(slice) => ContextsWrite::Replace(serialize_snapshot(source, slice)?),
+                        None => ContextsWrite::Unchanged,
+                    };
+                    let shared_json = serialize_shared_prs(shared_prs)?;
+                    prepared.push(PreparedWrite::Succeeded {
+                        source_name: source.as_str(),
+                        contexts,
+                        shared_json,
+                        stored_at: format_timestamp(synced_at),
+                    });
+                }
+                SourceSyncWrite::Failed { source, error } => {
+                    prepared.push(PreparedWrite::Failed { source, error });
+                }
+            }
+        }
 
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for write in prepared {
+            match write {
+                PreparedWrite::Succeeded {
+                    source_name,
+                    contexts,
+                    shared_json,
+                    stored_at,
+                } => {
+                    if let ContextsWrite::Replace(batch_json) = contexts {
+                        replace_contexts_in_tx(&mut tx, source_name, batch_json.as_deref()).await?;
+                    }
+                    Self::upsert_sync_success_in_tx(&mut tx, source_name, &stored_at).await?;
+                    Self::insert_shared_prs_in_tx(&mut tx, &stored_at, shared_json.as_deref())
+                        .await?;
+                }
+                PreparedWrite::Failed { source, error } => {
+                    Self::record_sync_error_with(&mut *tx, source, error).await?;
+                }
+            }
+        }
 
-        replace_contexts_in_tx(&mut tx, source_name, batch_json.as_deref()).await?;
+        tx.commit().await?;
+        Ok(())
+    }
 
+    async fn upsert_sync_success_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        source_name: &str,
+        stored_at: &str,
+    ) -> Result<()> {
         sqlx::query!(
             r#"
             INSERT INTO
@@ -79,9 +222,16 @@ impl Store {
             source_name,
             stored_at,
         )
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
+        Ok(())
+    }
 
+    async fn insert_shared_prs_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        stored_at: &str,
+        shared_json: Option<&str>,
+    ) -> Result<()> {
         if let Some(shared_json) = shared_json {
             sqlx::query!(
                 r#"
@@ -97,11 +247,9 @@ impl Store {
                 stored_at,
                 shared_json,
             )
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
-
-        tx.commit().await?;
         Ok(())
     }
 }
@@ -244,6 +392,146 @@ mod tests {
         assert_some_eq!(
             assert_ok!(db.store.shared_pr_at("acme/api", 11).await),
             synced_at
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn loads_all_startup_tables_in_one_snapshot(#[future] db: TempStore) {
+        let db = db.await;
+        let synced_at = ts("2026-04-08T12:00:00Z");
+        let snooze_until = ts("2026-04-09T09:00:00Z");
+        let tickets = vec![ticket("OPS-7", "Load everything at once")];
+        let thread_id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("OPS-7")));
+
+        assert_ok!(
+            db.store
+                .save_sync_snapshot_with_shared_prs(
+                    Source::Jira,
+                    &tickets,
+                    &[("acme/api", 7)],
+                    synced_at,
+                )
+                .await
+        );
+        let note = assert_ok!(
+            db.store
+                .create_note(Some(&thread_id), "Keep an eye on this", synced_at)
+                .await
+        );
+        assert_ok!(
+            db.store
+                .set_mark(
+                    &thread_id,
+                    Mark::Snoozed {
+                        until: snooze_until,
+                    },
+                )
+                .await
+        );
+
+        let startup = assert_ok!(db.store.load_startup_snapshot().await);
+        assert_eq!(startup.contexts, tickets);
+        assert_eq!(startup.notes, vec![note]);
+        assert_eq!(
+            startup.marks.get(&thread_id),
+            Some(&Mark::Snoozed {
+                until: snooze_until,
+            })
+        );
+        assert_eq!(
+            startup.shared_prs.get(&("acme/api".to_owned(), 7)),
+            Some(&synced_at)
+        );
+        assert_eq!(
+            startup.sync_states.get(&Source::Jira),
+            Some(&SyncState {
+                last_synced_at: Some(synced_at),
+                last_error: None,
+            })
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn refresh_batch_skips_unchanged_contexts_and_rolls_back_atomically(
+        #[future] db: TempStore,
+    ) {
+        let db = db.await;
+        let first_at = ts("2026-04-08T09:00:00Z");
+        let second_at = ts("2026-04-08T10:00:00Z");
+        let original = vec![ticket("OPS-1", "Original")];
+
+        assert_ok!(
+            db.store
+                .save_sync_snapshot(Source::Jira, &original, first_at)
+                .await
+        );
+
+        // Passing contexts: None updates sync_state without touching cached_contexts.
+        assert_ok!(
+            db.store
+                .save_refresh_batch(&[
+                    SourceSyncWrite::Succeeded {
+                        source: Source::Jira,
+                        contexts: None,
+                        shared_prs: &[],
+                        synced_at: second_at,
+                    },
+                    SourceSyncWrite::Failed {
+                        source: Source::GitHub,
+                        error: "503",
+                    },
+                ])
+                .await
+        );
+        assert_ok_eq!(
+            db.store.load_contexts_for_source(Source::Jira).await,
+            original
+        );
+        assert_some_eq!(
+            assert_ok!(db.store.sync_state(Source::Jira).await),
+            SyncState {
+                last_synced_at: Some(second_at),
+                last_error: None,
+            }
+        );
+        assert_some_eq!(
+            assert_ok!(db.store.sync_state(Source::GitHub).await),
+            SyncState {
+                last_synced_at: None,
+                last_error: Some("503".to_owned()),
+            }
+        );
+
+        // A failure in one source rolls back the entire batch.
+        let duplicate = vec![ticket("OPS-2", "First"), ticket("OPS-2", "Duplicate")];
+        let third_at = ts("2026-04-08T11:00:00Z");
+        assert_err!(
+            db.store
+                .save_refresh_batch(&[
+                    SourceSyncWrite::Succeeded {
+                        source: Source::Slack,
+                        contexts: Some(&[]),
+                        shared_prs: &[("acme/api", 99)],
+                        synced_at: third_at,
+                    },
+                    SourceSyncWrite::Succeeded {
+                        source: Source::Jira,
+                        contexts: Some(&duplicate),
+                        shared_prs: &[],
+                        synced_at: third_at,
+                    },
+                ])
+                .await
+        );
+        assert_eq!(
+            assert_ok!(db.store.shared_pr_at("acme/api", 99).await),
+            None
+        );
+        assert_ok_eq!(
+            db.store.load_contexts_for_source(Source::Jira).await,
+            original
         );
     }
 }

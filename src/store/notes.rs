@@ -157,6 +157,13 @@ impl Store {
     ///
     /// Returns an error if the query fails or any stored note row is malformed.
     pub async fn list_notes(&self) -> Result<Vec<Note>> {
+        Self::list_notes_with(&self.pool).await
+    }
+
+    pub(super) async fn list_notes_with<'e, E>(executor: E) -> Result<Vec<Note>>
+    where
+        E: sqlx::SqliteExecutor<'e>,
+    {
         let rows = sqlx::query_as!(
             NoteRow,
             r#"
@@ -172,7 +179,7 @@ impl Store {
                 id ASC
             "#
         )
-        .fetch_all(&self.pool)
+        .fetch_all(executor)
         .await?;
 
         rows.into_iter().map(Note::try_from).collect()

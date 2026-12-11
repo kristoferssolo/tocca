@@ -43,6 +43,13 @@ impl Store {
     /// Returns an error if the query fails or a stored JSON payload cannot be
     /// deserialized.
     pub async fn load_contexts(&self) -> Result<Vec<Context>> {
+        Self::load_contexts_with(&self.pool).await
+    }
+
+    pub(super) async fn load_contexts_with<'e, E>(executor: E) -> Result<Vec<Context>>
+    where
+        E: sqlx::SqliteExecutor<'e>,
+    {
         let payloads = sqlx::query_scalar!(
             r#"
             SELECT
@@ -51,7 +58,7 @@ impl Store {
                 cached_contexts
             "#
         )
-        .fetch_all(&self.pool)
+        .fetch_all(executor)
         .await?;
 
         decode_payloads(&payloads)

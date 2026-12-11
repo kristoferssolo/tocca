@@ -13,6 +13,7 @@ mod time;
 
 pub use crate::store::{
     error::{Result, StoreError},
+    snapshot::{SourceSyncWrite, StartupSnapshot},
     source::Source,
     sync_state::SyncState,
 };

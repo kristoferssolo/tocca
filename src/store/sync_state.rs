@@ -49,6 +49,17 @@ impl Store {
     ///
     /// Returns an error if the database write fails.
     pub async fn record_sync_error(&self, source: Source, error: &str) -> Result<()> {
+        Self::record_sync_error_with(&self.pool, source, error).await
+    }
+
+    pub(super) async fn record_sync_error_with<'e, E>(
+        executor: E,
+        source: Source,
+        error: &str,
+    ) -> Result<()>
+    where
+        E: sqlx::SqliteExecutor<'e>,
+    {
         let source_name = source.as_str();
 
         sqlx::query!(
@@ -64,7 +75,7 @@ impl Store {
             source_name,
             error,
         )
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
 
         Ok(())
@@ -102,6 +113,15 @@ impl Store {
     ///
     /// Returns an error if the query fails or any stored row is malformed.
     pub async fn load_sync_states(&self) -> Result<HashMap<Source, SyncState>> {
+        Self::load_sync_states_with(&self.pool).await
+    }
+
+    pub(super) async fn load_sync_states_with<'e, E>(
+        executor: E,
+    ) -> Result<HashMap<Source, SyncState>>
+    where
+        E: sqlx::SqliteExecutor<'e>,
+    {
         let rows = sqlx::query!(
             r#"
             SELECT
@@ -112,7 +132,7 @@ impl Store {
                 sync_state
             "#
         )
-        .fetch_all(&self.pool)
+        .fetch_all(executor)
         .await?;
 
         let mut states = HashMap::with_capacity(rows.len());

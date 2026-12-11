@@ -14,6 +14,7 @@ mod error;
 mod local;
 mod polling;
 mod refresh;
+mod snooze;
 mod source;
 mod state;
 
@@ -208,6 +209,12 @@ impl SyncService {
     #[must_use]
     pub fn configured_sources(&self) -> Vec<Source> {
         self.inner.sources.keys().copied().collect()
+    }
+
+    /// Return whether `source` is registered with this service
+    #[must_use]
+    pub fn is_source_configured(&self, source: Source) -> bool {
+        self.inner.sources.contains_key(&source)
     }
 
     async fn refresh_sources(&self, sources: &[Source]) -> Result<RefreshReport> {

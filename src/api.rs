@@ -9,13 +9,15 @@ use crate::domain::{Action, Note, NoteId, Thread, ThreadId};
 use dioxus::prelude::*;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Everything the main screen shows, at one revision of the inbox
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inbox {
     /// Increases with every change, so a client can ask for newer data only
     pub revision: u64,
-    pub threads: Vec<Thread>,
+    /// Derived threads shared via [`Arc`] so in-process desktop reads avoid deep clones
+    pub threads: Arc<[Arc<Thread>]>,
     /// Jira, GitHub, and Slack, in that order
     pub sources: Vec<SourceStatus>,
     /// Why some or all sources cannot sync, such as a missing token
@@ -81,14 +83,15 @@ pub async fn inbox() -> Result<Inbox, ServerFnError> {
 
 /// Waits for an inbox newer than `since` and returns it
 ///
-/// After a while without changes it returns the current inbox, so callers
-/// loop and a client never holds one request open indefinitely.
+/// After a while without changes it returns `Ok(None)`, so callers loop
+/// without transferring or cloning an unchanged inbox and a client never holds
+/// one request open indefinitely.
 ///
 /// # Errors
 ///
 /// Fails when the server cannot be reached from a client-only build.
 #[post("/api/inbox/wait")]
-pub async fn wait_for_change(since: u64) -> Result<Inbox, ServerFnError> {
+pub async fn wait_for_change(since: u64) -> Result<Option<Inbox>, ServerFnError> {
     Ok(crate::backend::shared().await.wait_for_change(since).await)
 }
 

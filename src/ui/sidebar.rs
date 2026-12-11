@@ -1,6 +1,7 @@
 //! The thread list: the user's moves on top, the other states collapsed below.
 
 use crate::{
+    api::SourceStatus,
     domain::{Thread, ThreadId, ThreadState},
     ui::{
         AppState, Standup,
@@ -12,11 +13,23 @@ use crate::{
 };
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
+use std::sync::Arc;
+
+#[derive(Clone, PartialEq, Eq)]
+struct StatusSnapshot {
+    sources: Vec<SourceStatus>,
+    setup: Vec<String>,
+    fixtures: bool,
+}
 
 #[component]
 pub fn Sidebar() -> Element {
     let state = use_context::<AppState>();
-    let groups = Groups::of(&state.inbox.read().threads);
+    // Two-stage memo: a refresh that only updates sync_states reuses the same
+    // Arc<[Arc<Thread>]> pointer, skipping Groups::of and Sidebar re-renders.
+    let threads = use_memo(move || Arc::clone(&state.inbox.read().threads));
+    let groups = use_memo(move || Groups::of(&threads.read()));
+    let groups = groups.read();
     rsx! {
         nav {
             aria_label: "Threads",
@@ -34,25 +47,25 @@ pub fn Sidebar() -> Element {
                 }
             }
             ul { class: "min-h-0 flex-1 overflow-y-auto",
-                for thread in groups.inbox {
-                    ThreadRow { key: "{thread.id}", thread }
+                for thread in &groups.inbox {
+                    ThreadRow { key: "{thread.id}", thread: Arc::clone(thread) }
                 }
             }
             div { class: "max-h-[45%] shrink-0 overflow-y-auto",
                 Group {
                     name: "Waiting",
                     glyph: Glyph::Hourglass,
-                    threads: groups.waiting,
+                    threads: groups.waiting.clone(),
                 }
                 Group {
                     name: "Snoozed",
                     glyph: Glyph::Clock,
-                    threads: groups.snoozed,
+                    threads: groups.snoozed.clone(),
                 }
                 Group {
                     name: "Settled",
                     glyph: Glyph::Check,
-                    threads: groups.settled,
+                    threads: groups.settled.clone(),
                 }
             }
             Status {}
@@ -64,9 +77,17 @@ pub fn Sidebar() -> Element {
 #[component]
 fn Status() -> Element {
     let state = use_context::<AppState>();
-    let inbox = state.inbox.read();
-    let sync = view::sync_label(&inbox.sources, (state.syncing)(), Timestamp::now());
-    let sync_errors = view::sync_errors(&inbox.sources);
+    let status = use_memo(move || {
+        let inbox = state.inbox.read();
+        StatusSnapshot {
+            sources: inbox.sources.clone(),
+            setup: inbox.setup.clone(),
+            fixtures: inbox.fixtures,
+        }
+    });
+    let info = status.read();
+    let sync = view::sync_label(&info.sources, (state.syncing)(), Timestamp::now());
+    let sync_errors = view::sync_errors(&info.sources);
     let sync_title = if sync_errors.is_empty() {
         "Refresh now".to_owned()
     } else {
@@ -75,10 +96,10 @@ fn Status() -> Element {
     let drafting = *state.standup.read() == Standup::Drafting;
     rsx! {
         div { class: "px-2.5 pt-2 text-muted",
-            if inbox.fixtures {
+            if info.fixtures {
                 p { "Fixture data. Changes are disabled." }
             }
-            for line in inbox.setup.iter() {
+            for line in info.setup.iter() {
                 p { key: "{line}", "{line}" }
             }
             if let Some(notice) = state.notice.read().as_ref() {
@@ -114,9 +135,13 @@ fn Status() -> Element {
 /// A three-line inbox row. Hovering or focusing it swaps the age for the
 /// Snooze and Settle buttons.
 #[component]
-fn ThreadRow(thread: Thread) -> Element {
+fn ThreadRow(thread: Arc<Thread>) -> Element {
     let state = use_context::<AppState>();
-    let selected = state.selected.read().as_ref() == Some(&thread.id);
+    let selected_id = thread.id.clone();
+    // Each row is keyed by thread.id, so isolating selection in a memo means
+    // switching threads re-renders only the old and new selected rows.
+    let selected = use_memo(move || state.selected.read().as_ref() == Some(&selected_id));
+    let selected = selected();
     let subject = view::subject(&thread);
     let icons = view::row_icons(&thread);
     let age = time::age(thread.updated_at, Timestamp::now());
@@ -170,31 +195,34 @@ fn ThreadRow(thread: Thread) -> Element {
 
 /// A collapsed section with its count; open, it lists titles and times.
 #[component]
-fn Group(name: &'static str, glyph: Glyph, threads: Vec<Thread>) -> Element {
-    let state = use_context::<AppState>();
+fn Group(name: &'static str, glyph: Glyph, threads: Vec<Arc<Thread>>) -> Element {
     let mut open = use_signal(|| false);
-    let now = Timestamp::now();
-    let zone = TimeZone::system();
+    let is_open = open();
     let count = threads.len();
     rsx! {
         button {
             r#type: "button",
             class: "flex w-full items-center gap-2 rounded-lg px-2.5 py-[5px] hover:text-text",
-            class: if open() { "text-text" } else { "text-muted" },
-            aria_expanded: open(),
+            class: if is_open { "text-text" } else { "text-muted" },
+            aria_expanded: is_open,
             onclick: move |_| open.toggle(),
             Icon { glyph }
             "{name}"
             span { class: "ml-auto", "{count}" }
         }
-        if open() {
-            ul {
-                for thread in threads {
-                    GroupRow {
-                        key: "{thread.id}",
-                        label: view::group_label(&thread, now, &zone),
-                        selected: state.selected.read().as_ref() == Some(&thread.id),
-                        thread,
+        if is_open {
+            {
+                let now = Timestamp::now();
+                let zone = TimeZone::system();
+                rsx! {
+                    ul {
+                        for thread in threads {
+                            GroupRow {
+                                key: "{thread.id}",
+                                label: view::group_label(&thread, now, &zone),
+                                thread,
+                            }
+                        }
                     }
                 }
             }
@@ -203,8 +231,11 @@ fn Group(name: &'static str, glyph: Glyph, threads: Vec<Thread>) -> Element {
 }
 
 #[component]
-fn GroupRow(thread: Thread, label: String, selected: bool) -> Element {
+fn GroupRow(thread: Arc<Thread>, label: String) -> Element {
     let state = use_context::<AppState>();
+    let selected_id = thread.id.clone();
+    let selected = use_memo(move || state.selected.read().as_ref() == Some(&selected_id));
+    let selected = selected();
     let id = thread.id.clone();
     let key_id = thread.id.clone();
     rsx! {

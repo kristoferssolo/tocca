@@ -1,6 +1,6 @@
 use crate::domain::{Context, Thread, ThreadId, TicketKey};
 use regex::{Captures, Regex};
-use std::{collections::BTreeSet, sync::LazyLock};
+use std::{borrow::Borrow, collections::BTreeSet, sync::LazyLock};
 
 // Keep the infallible redactor API. The input tests exercise this fixed expression.
 #[expect(clippy::expect_used)]
@@ -40,10 +40,10 @@ pub struct ThreadReference {
     pub sources: Vec<SourceReference>,
 }
 
-pub fn ticket_projects(threads: &[Thread]) -> BTreeSet<&str> {
+pub fn ticket_projects<T: Borrow<Thread>>(threads: &[T]) -> BTreeSet<&str> {
     threads
         .iter()
-        .flat_map(|thread| &thread.contexts)
+        .flat_map(|thread| &thread.borrow().contexts)
         .filter_map(|context| match &context.context {
             Context::Ticket(ticket) => Some(&ticket.key),
             Context::PullRequest(pr) => pr.ticket.as_ref(),

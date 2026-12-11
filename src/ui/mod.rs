@@ -13,12 +13,12 @@ mod view;
 
 use crate::{
     api::{self, Inbox, StandupDraft},
-    domain::{Action, NoteId, Thread, ThreadId},
+    domain::{Action, NoteId, Thread, ThreadId, ThreadState},
     ui::{sidebar::Sidebar, thread_panel::ThreadPanel},
 };
 use dioxus::{core::spawn_forever, prelude::*};
 use jiff::{Timestamp, tz::TimeZone};
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
@@ -75,7 +75,7 @@ impl AppState {
         self.standup.set(Standup::Closed);
     }
 
-    fn selected_thread(self) -> Option<Thread> {
+    fn selected_thread(self) -> Option<Arc<Thread>> {
         let selected = self.selected.read();
         let id = selected.as_ref()?;
         self.inbox
@@ -83,12 +83,12 @@ impl AppState {
             .threads
             .iter()
             .find(|thread| &thread.id == id)
-            .cloned()
+            .map(Arc::clone)
     }
 
-    /// Shows `inbox` unless a newer one already arrived
+    /// Shows `inbox` only when its revision is strictly newer than the current one
     fn receive(mut self, inbox: Inbox) {
-        if inbox.revision >= self.inbox.peek().revision {
+        if inbox.revision > self.inbox.peek().revision {
             self.inbox.set(inbox);
         }
     }
@@ -221,9 +221,11 @@ fn error_message(error: &ServerFnError) -> String {
 #[component]
 fn Shell(inbox: Inbox) -> Element {
     let selected = use_signal(|| {
-        view::Groups::of(&inbox.threads)
-            .inbox
-            .first()
+        inbox
+            .threads
+            .iter()
+            .filter(|thread| thread.state == ThreadState::Inbox)
+            .max_by_key(|thread| thread.updated_at)
             .map(|thread| thread.id.clone())
     });
     let inbox = use_signal(|| inbox);
@@ -239,13 +241,26 @@ fn Shell(inbox: Inbox) -> Element {
         pending_action,
         standup,
     });
-    // Live updates: each call returns when the inbox changes, or unchanged
-    // after a while, and the loop asks again.
+    // Live updates: in-process desktop waits directly on the sync service
+    // watch channel with no 25-second timeout; remote clients long-poll.
     use_future(move || async move {
+        #[cfg(feature = "server")]
+        {
+            let backend = crate::backend::shared().await;
+            loop {
+                let since = state.inbox.peek().revision;
+                let Some(inbox) = backend.wait_for_next_change(since).await else {
+                    break;
+                };
+                state.receive(inbox);
+            }
+        }
+        #[cfg(not(feature = "server"))]
         loop {
             let since = state.inbox.peek().revision;
             match api::wait_for_change(since).await {
-                Ok(inbox) => state.receive(inbox),
+                Ok(Some(inbox)) => state.receive(inbox),
+                Ok(None) => {}
                 Err(error) => {
                     let mut notice = state.notice;
                     notice.set(Some(format!(
@@ -262,5 +277,328 @@ fn Shell(inbox: Inbox) -> Element {
             Sidebar {}
             ThreadPanel {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        api::SourceStatus,
+        domain::{
+            Checks, Context, Message, Person, PrRole, PrState, PullRequest, ReviewDecision,
+            StatusCategory, ThreadContext, Ticket, TicketKey, Turn,
+        },
+    };
+    use claims::assert_ok;
+    use dioxus::core::Mutations;
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+
+    fn bench_threads(title_suffix: &str) -> Vec<Arc<Thread>> {
+        let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
+        (1_u32..=200)
+            .map(|idx| {
+                let key = TicketKey::parse(&format!("OPS-{idx}")).expect("valid key");
+                let at = assert_ok!(Timestamp::from_second(
+                    now.as_second()
+                        .saturating_sub(i64::from(idx).saturating_mul(60))
+                ));
+                let state = match idx % 4 {
+                    0 => ThreadState::Inbox,
+                    1 => ThreadState::Waiting,
+                    2 => ThreadState::Snoozed {
+                        until: assert_ok!(Timestamp::from_second(
+                            now.as_second()
+                                .saturating_add(i64::from(idx).saturating_mul(60))
+                        )),
+                    },
+                    _ => ThreadState::Settled { at },
+                };
+                let title = if idx == 4 {
+                    format!("Harden background sync retry queue {title_suffix} #{idx}")
+                } else {
+                    format!("Harden background sync retry queue #{idx}")
+                };
+                Arc::new(Thread {
+                    id: ThreadId::for_ticket(&key),
+                    title,
+                    project: Some("backend-service".to_owned()),
+                    contexts: vec![
+                        ThreadContext {
+                            context: Context::Ticket(Ticket {
+                                key: key.clone(),
+                                summary: format!("Summary #{idx}"),
+                                status: "In Progress".to_owned(),
+                                category: StatusCategory::InProgress,
+                                url: format!("https://jira.example.test/browse/OPS-{idx}"),
+                                updated_at: at,
+                            }),
+                            turn: Turn::Mine,
+                        },
+                        ThreadContext {
+                            context: Context::PullRequest(PullRequest {
+                                repo: "acme/backend-service".to_owned(),
+                                number: u64::from(idx),
+                                title: format!("OPS-{idx}: Fix retry"),
+                                url: format!(
+                                    "https://github.example.test/acme/backend-service/pull/{idx}"
+                                ),
+                                author: Person {
+                                    id: format!("dev-{idx}"),
+                                    name: format!("Developer {idx}"),
+                                },
+                                role: PrRole::Author,
+                                state: PrState::Open,
+                                checks: Checks::Passing,
+                                review: ReviewDecision::Pending,
+                                unanswered: vec![Message {
+                                    author: Person {
+                                        id: "rev-1".to_owned(),
+                                        name: "Reviewer".to_owned(),
+                                    },
+                                    from_me: false,
+                                    text: "Looks good, one question on retry budget.".to_owned(),
+                                    at,
+                                    url: None,
+                                }],
+                                ticket: Some(key.clone()),
+                                updated_at: at,
+                            }),
+                            turn: Turn::Mine,
+                        },
+                    ],
+                    state,
+                    actions: vec![Action::TransitionTicket {
+                        key,
+                        to_status: "In review".to_owned(),
+                    }],
+                    updated_at: at,
+                })
+            })
+            .collect()
+    }
+
+    fn bench_inbox(revision: u64, threads: Arc<[Arc<Thread>]>) -> Inbox {
+        let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
+        Inbox {
+            revision,
+            threads,
+            sources: vec![SourceStatus {
+                name: "Jira".to_owned(),
+                configured: true,
+                last_synced_at: Some(now),
+                last_error: None,
+            }],
+            setup: Vec::new(),
+            fixtures: false,
+        }
+    }
+
+    /// Replace only `OPS-4` while reusing the existing `Arc<Thread>` pointers for
+    /// the other 199 threads, matching `SyncService::rebuild_and_publish`.
+    fn update_single_thread(base: &[Arc<Thread>], title_suffix: &str) -> Arc<[Arc<Thread>]> {
+        base.iter()
+            .map(|thread| {
+                if thread.id.as_str() == "ticket:OPS-4" {
+                    let mut updated = (**thread).clone();
+                    updated.title = format!("Harden background sync retry queue {title_suffix} #4");
+                    Arc::new(updated)
+                } else {
+                    Arc::clone(thread)
+                }
+            })
+            .collect()
+    }
+
+    #[derive(Clone)]
+    struct HarnessProps {
+        initial: Inbox,
+        handle: Rc<RefCell<Option<AppState>>>,
+    }
+
+    impl PartialEq for HarnessProps {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.handle, &other.handle)
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn TestHarness(props: HarnessProps) -> Element {
+        let HarnessProps { initial, handle } = props;
+        let selected = use_signal(|| {
+            initial
+                .threads
+                .iter()
+                .find(|t| t.state == ThreadState::Inbox)
+                .map(|t| t.id.clone())
+        });
+        let inbox = use_signal(|| initial);
+        let notice = use_signal(|| None);
+        let syncing = use_signal(|| false);
+        let pending_action = use_signal(|| None);
+        let standup = use_signal(|| Standup::Closed);
+        let state = use_context_provider(|| AppState {
+            inbox,
+            selected,
+            notice,
+            syncing,
+            pending_action,
+            standup,
+        });
+        *handle.borrow_mut() = Some(state);
+        rsx! {
+            div {
+                Sidebar {}
+                ThreadPanel {}
+            }
+        }
+    }
+
+    #[test]
+    fn receive_ignores_same_or_older_revisions_and_updates_newer() {
+        let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
+        let base_threads: Arc<[Arc<Thread>]> = bench_threads("v1").into();
+        let initial = bench_inbox(2, Arc::clone(&base_threads));
+        let mut vdom = VirtualDom::new_with_props(
+            TestHarness,
+            HarnessProps {
+                initial,
+                handle: Rc::clone(&handle),
+            },
+        );
+        vdom.rebuild(&mut Mutations::default());
+        let state = handle.borrow().expect("state initialized");
+
+        // Same revision or older revision causes zero mutations.
+        for rev in [1, 2] {
+            let older = bench_inbox(rev, Arc::clone(&base_threads));
+            vdom.in_runtime(|| state.receive(older));
+            let mut m = Mutations::default();
+            vdom.render_immediate(&mut m);
+            assert_eq!(m.edits.len(), 0);
+        }
+
+        // Newer revision with one changed thread updates the DOM.
+        let updated = bench_inbox(3, update_single_thread(&base_threads, "v2"));
+        vdom.in_runtime(|| state.receive(updated));
+        let mut m = Mutations::default();
+        vdom.render_immediate(&mut m);
+        assert_ne!(m.edits.len(), 0);
+    }
+
+    #[test]
+    #[ignore = "manual performance benchmark"]
+    fn benchmark_ui_vdom_renders_200_threads() {
+        const ITERATIONS: usize = 50;
+
+        let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
+        let base_threads: Arc<[Arc<Thread>]> = bench_threads("v1").into();
+        let initial = bench_inbox(1, Arc::clone(&base_threads));
+        let id_a = initial
+            .threads
+            .iter()
+            .find(|t| t.state == ThreadState::Inbox)
+            .expect("inbox thread a")
+            .id
+            .clone();
+        let id_b = initial
+            .threads
+            .iter()
+            .filter(|t| t.state == ThreadState::Inbox)
+            .nth(1)
+            .expect("inbox thread b")
+            .id
+            .clone();
+
+        let mut vdom = VirtualDom::new_with_props(
+            TestHarness,
+            HarnessProps {
+                initial: initial.clone(),
+                handle: Rc::clone(&handle),
+            },
+        );
+        let mut mutations = Mutations::default();
+        let mount_start = Instant::now();
+        vdom.rebuild(&mut mutations);
+        let mount_ms = mount_start.elapsed().as_secs_f64() * 1000.0;
+        let mount_edits = mutations.edits.len();
+
+        let state = handle.borrow().expect("state initialized");
+
+        // 1. Selection switch between two inbox threads
+        let mut select_times = Vec::with_capacity(ITERATIONS);
+        let mut select_edits = 0_usize;
+        for step in 0..ITERATIONS {
+            let target = if step.is_multiple_of(2) {
+                id_b.clone()
+            } else {
+                id_a.clone()
+            };
+            let t = Instant::now();
+            vdom.in_runtime(|| state.select(Some(target)));
+            let mut m = Mutations::default();
+            vdom.render_immediate(&mut m);
+            select_times.push(t.elapsed());
+            select_edits = m.edits.len();
+        }
+
+        // 2. Receiving an unchanged revision (e.g. duplicate/stale payload)
+        let mut same_rev_times = Vec::with_capacity(ITERATIONS);
+        let mut same_rev_edits = 0_usize;
+        for _ in 0..ITERATIONS {
+            let copy = initial.clone();
+            let t = Instant::now();
+            vdom.in_runtime(|| state.receive(copy));
+            let mut m = Mutations::default();
+            vdom.render_immediate(&mut m);
+            same_rev_times.push(t.elapsed());
+            same_rev_edits = m.edits.len();
+        }
+
+        // 3. Updating a non-selected thread (id OPS-4 while OPS-8 is selected)
+        vdom.in_runtime(|| state.select(Some(id_b.clone())));
+        vdom.render_immediate(&mut Mutations::default());
+        let variant_a = update_single_thread(&base_threads, "v1");
+        let variant_b = update_single_thread(&base_threads, "v2");
+        let mut unrelated_update_times = Vec::with_capacity(ITERATIONS);
+        let mut unrelated_edits = 0_usize;
+        let end_rev = u64::try_from(ITERATIONS)
+            .expect("iterations fit u64")
+            .saturating_add(1);
+        for step in 2..=end_rev {
+            let threads = if step.is_multiple_of(2) {
+                Arc::clone(&variant_b)
+            } else {
+                Arc::clone(&variant_a)
+            };
+            let updated = bench_inbox(step, threads);
+            let t = Instant::now();
+            vdom.in_runtime(|| state.receive(updated));
+            let mut m = Mutations::default();
+            vdom.render_immediate(&mut m);
+            unrelated_update_times.push(t.elapsed());
+            unrelated_edits = m.edits.len();
+        }
+
+        let print = |label: &str, mut samples: Vec<Duration>, edits: usize| {
+            samples.sort_unstable();
+            let count = u32::try_from(samples.len()).expect("fits u32");
+            let total_ms: f64 = samples.iter().map(|d| d.as_secs_f64() * 1000.0).sum();
+            let p50_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
+            let mean_ms = total_ms / f64::from(count);
+            println!("{label}: p50={p50_ms:.4} mean={mean_ms:.4} edits={edits}");
+        };
+        println!("BENCHMARK_UI_VDOM_200_THREADS mount_ms={mount_ms:.3} mount_edits={mount_edits}");
+        print("select_switch_ms", select_times, select_edits);
+        print("same_revision_receive_ms", same_rev_times, same_rev_edits);
+        print(
+            "unrelated_thread_update_ms",
+            unrelated_update_times,
+            unrelated_edits,
+        );
     }
 }

@@ -8,7 +8,7 @@ use crate::{
 };
 use jiff::Timestamp;
 use serde::Serialize;
-use std::{collections::BTreeSet, time::Duration};
+use std::{borrow::Borrow, collections::BTreeSet, time::Duration};
 
 /// Evidence for one reported thread, with source references removed
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -60,12 +60,12 @@ impl StandupInput {
 /// the working and waiting sections.
 #[must_use]
 pub fn build_input(
-    threads: &[Thread],
+    threads: &[impl Borrow<Thread>],
     window: &MeetingWindow,
     blocker_after: Duration,
 ) -> StandupInput {
     let projects = ticket_projects(threads);
-    let mut sorted: Vec<_> = threads.iter().collect();
+    let mut sorted: Vec<&Thread> = threads.iter().map(Borrow::borrow).collect();
     sorted.sort_unstable_by_key(|thread| &thread.id);
     let mut facts = StandupFacts::default();
     let mut references = Vec::new();

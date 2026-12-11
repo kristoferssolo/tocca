@@ -9,6 +9,7 @@ use crate::{
         ClockFn, DEFAULT_SOURCE_TIMEOUT, SyncService, SyncServiceInner,
         error::Result,
         refresh::RefreshSlot,
+        snooze,
         source::{
             ContextSource, ErasedContextSource, ErasedReviewSharer, ErasedTicketTransitioner,
             ReviewSharer, TicketTransitioner,
@@ -173,22 +174,23 @@ impl SyncServiceBuilder {
         let initial = inputs.initial_snapshot(&rebuild_config, (self.clock)());
         let (watch_tx, _watch_rx) = watch::channel(initial);
 
-        Ok(SyncService {
-            inner: Arc::new(SyncServiceInner {
-                store: self.store,
-                rebuild_config,
-                source_timeout: self.source_timeout,
-                sources: self.sources,
-                ticket_transitioner: self.ticket_transitioner,
-                review_sharer: self.review_sharer,
-                clock: self.clock,
-                state: StdMutex::new(inputs),
-                watch_tx,
-                mutation_lock: AsyncMutex::new(()),
-                refresh_lock: AsyncMutex::new(()),
-                refresh_slot: StdMutex::new(RefreshSlot::Idle),
-            }),
-        })
+        let inner = Arc::new(SyncServiceInner {
+            store: self.store,
+            rebuild_config,
+            source_timeout: self.source_timeout,
+            sources: self.sources,
+            ticket_transitioner: self.ticket_transitioner,
+            review_sharer: self.review_sharer,
+            clock: self.clock,
+            state: StdMutex::new(inputs),
+            watch_tx,
+            mutation_lock: AsyncMutex::new(()),
+            refresh_lock: AsyncMutex::new(()),
+            refresh_slot: StdMutex::new(RefreshSlot::Idle),
+        });
+        snooze::spawn_expiry_task(&inner);
+
+        Ok(SyncService { inner })
     }
 }
 

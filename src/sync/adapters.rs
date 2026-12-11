@@ -134,6 +134,27 @@ impl GitHubSource {
         Ok(Self::from_client(client, config.merged_within_days))
     }
 
+    /// Validate `config` and build an owned GitHub source adapter reusing `http`
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHubError`] if the API base URL, token, organization, or
+    /// login is invalid.
+    pub fn with_http_client(
+        http: reqwest::Client,
+        config: GitHubSourceConfig,
+    ) -> std::result::Result<Self, GitHubError> {
+        let client = GitHubClient::from_owned_config_with_http_client(
+            http,
+            &config.token,
+            &config.api_base,
+            config.organization,
+            config.login,
+            config.ticket_projects,
+        )?;
+        Ok(Self::from_client(client, config.merged_within_days))
+    }
+
     /// Wrap an existing [`GitHubClient`] with a lookback window for merged pull requests
     #[must_use]
     pub const fn from_client(client: GitHubClient, merged_within_days: u32) -> Self {

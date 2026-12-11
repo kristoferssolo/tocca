@@ -13,6 +13,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use std::{
     cmp::Reverse,
     mem::{Discriminant, discriminant},
+    sync::Arc,
 };
 
 /// The kinds of context a sidebar row shows one icon for.
@@ -169,21 +170,21 @@ pub fn unanswered(slack: &SlackThread) -> &[Message] {
 }
 
 /// Threads sorted into the sidebar's sections.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Groups {
     /// Most recently updated first.
-    pub inbox: Vec<Thread>,
+    pub inbox: Vec<Arc<Thread>>,
     /// Most recently updated first.
-    pub waiting: Vec<Thread>,
+    pub waiting: Vec<Arc<Thread>>,
     /// Soonest to wake first.
-    pub snoozed: Vec<Thread>,
+    pub snoozed: Vec<Arc<Thread>>,
     /// Most recently settled first.
-    pub settled: Vec<Thread>,
+    pub settled: Vec<Arc<Thread>>,
 }
 
 impl Groups {
     #[must_use]
-    pub fn of(threads: &[Thread]) -> Self {
+    pub fn of(threads: &[Arc<Thread>]) -> Self {
         let mut groups = Self::default();
         for thread in threads {
             let group = match thread.state {
@@ -192,7 +193,7 @@ impl Groups {
                 ThreadState::Snoozed { .. } => &mut groups.snoozed,
                 ThreadState::Settled { .. } => &mut groups.settled,
             };
-            group.push(thread.clone());
+            group.push(Arc::clone(thread));
         }
         groups
             .inbox
@@ -212,6 +213,17 @@ const fn mark_time(state: ThreadState) -> Option<Timestamp> {
     match state {
         ThreadState::Snoozed { until: at } | ThreadState::Settled { at } => Some(at),
         ThreadState::Inbox | ThreadState::Waiting => None,
+    }
+}
+
+/// Stable key for a context block inside the thread panel.
+#[must_use]
+pub fn context_key(context: &Context) -> String {
+    match context {
+        Context::Ticket(ticket) => format!("ticket:{}", ticket.key),
+        Context::PullRequest(pr) => format!("pr:{}#{}", pr.repo, pr.number),
+        Context::Slack(slack) => format!("slack:{}/{}", slack.channel_id, slack.thread_ts),
+        Context::Note(note) => format!("note:{}", note.id.0),
     }
 }
 
@@ -362,9 +374,12 @@ mod tests {
 
     #[test]
     fn groups_sort_each_section() {
-        let threads = assert_some!(fixtures::threads(ts("2026-12-10T12:00:00Z")));
+        let threads: Vec<Arc<Thread>> = assert_some!(fixtures::threads(ts("2026-12-10T12:00:00Z")))
+            .into_iter()
+            .map(Arc::new)
+            .collect();
         let groups = Groups::of(&threads);
-        let titles = |group: &[Thread]| -> Vec<String> {
+        let titles = |group: &[Arc<Thread>]| -> Vec<String> {
             group.iter().map(|thread| thread.title.clone()).collect()
         };
         assert_eq!(
@@ -410,6 +425,22 @@ mod tests {
         let other = fixture("Invoice PDF footer");
         let foreign = assert_some!(other.contexts.first());
         assert_eq!(context_action(&foreign.context, &thread.actions), None);
+    }
+
+    #[test]
+    fn context_keys_identify_every_context_in_a_thread_uniquely() {
+        let thread = fixture("Payment holds API");
+        let keys: Vec<String> = thread
+            .contexts
+            .iter()
+            .map(|context| context_key(&context.context))
+            .collect();
+        let unique: std::collections::HashSet<&str> = keys.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), keys.len());
+        assert!(keys.iter().any(|key| key.starts_with("ticket:")));
+        assert!(keys.iter().any(|key| key.starts_with("pr:")));
+        assert!(keys.iter().any(|key| key.starts_with("slack:")));
+        assert!(keys.iter().any(|key| key.starts_with("note:")));
     }
 
     fn source(
@@ -466,5 +497,133 @@ mod tests {
             sync_label(&sources, syncing, ts("2026-12-10T12:00:00Z")).as_deref(),
             expected
         );
+    }
+
+    fn bench_threads_200() -> Vec<Arc<Thread>> {
+        use crate::domain::{Person, StatusCategory, ThreadId, Ticket, TicketKey, Turn};
+
+        let now = ts("2026-12-11T10:00:00Z");
+        (1_u32..=200)
+            .map(|idx| {
+                let key = TicketKey::parse(&format!("OPS-{idx}")).expect("valid key");
+                let at = assert_ok!(Timestamp::from_second(
+                    now.as_second()
+                        .saturating_sub(i64::from(idx).saturating_mul(60))
+                ));
+                let state = match idx % 4 {
+                    0 => ThreadState::Inbox,
+                    1 => ThreadState::Waiting,
+                    2 => ThreadState::Snoozed {
+                        until: assert_ok!(Timestamp::from_second(
+                            now.as_second()
+                                .saturating_add(i64::from(idx).saturating_mul(60))
+                        )),
+                    },
+                    _ => ThreadState::Settled { at },
+                };
+                Arc::new(Thread {
+                    id: ThreadId::for_ticket(&key),
+                    title: format!("Harden background sync retry queue batch #{idx}"),
+                    project: Some("backend-service".to_owned()),
+                    contexts: vec![
+                        ThreadContext {
+                            context: Context::Ticket(Ticket {
+                                key: key.clone(),
+                                summary: format!("Summary #{idx}"),
+                                status: "In Progress".to_owned(),
+                                category: StatusCategory::InProgress,
+                                url: format!("https://jira.example.test/browse/OPS-{idx}"),
+                                updated_at: at,
+                            }),
+                            turn: Turn::Mine,
+                        },
+                        ThreadContext {
+                            context: Context::PullRequest(PullRequest {
+                                repo: "acme/backend-service".to_owned(),
+                                number: u64::from(idx),
+                                title: format!("OPS-{idx}: Fix retry"),
+                                url: format!(
+                                    "https://github.example.test/acme/backend-service/pull/{idx}"
+                                ),
+                                author: Person {
+                                    id: format!("dev-{idx}"),
+                                    name: format!("Developer {idx}"),
+                                },
+                                role: PrRole::Author,
+                                state: PrState::Open,
+                                checks: Checks::Passing,
+                                review: ReviewDecision::Pending,
+                                unanswered: vec![Message {
+                                    author: Person {
+                                        id: "rev-1".to_owned(),
+                                        name: "Reviewer".to_owned(),
+                                    },
+                                    from_me: false,
+                                    text: "Looks good, one question on retry budget.".to_owned(),
+                                    at,
+                                    url: None,
+                                }],
+                                ticket: Some(key.clone()),
+                                updated_at: at,
+                            }),
+                            turn: Turn::Mine,
+                        },
+                    ],
+                    state,
+                    actions: vec![Action::TransitionTicket {
+                        key,
+                        to_status: "In review".to_owned(),
+                    }],
+                    updated_at: at,
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "manual performance benchmark"]
+    fn benchmark_ui_view_200_threads() {
+        use std::time::{Duration, Instant};
+
+        const ITERATIONS: usize = 500;
+        let threads = bench_threads_200();
+
+        for _ in 0..20 {
+            std::hint::black_box(Groups::of(&threads));
+        }
+
+        let mut groups_of = Vec::with_capacity(ITERATIONS);
+        for _ in 0..ITERATIONS {
+            let start = Instant::now();
+            let g = Groups::of(&threads);
+            groups_of.push(start.elapsed());
+            assert_eq!(g.inbox.len(), 50);
+            std::hint::black_box(g);
+        }
+
+        let mut row_prep_50 = Vec::with_capacity(ITERATIONS);
+        for _ in 0..ITERATIONS {
+            let start = Instant::now();
+            for thread in threads.iter().take(50) {
+                std::hint::black_box(subject(thread));
+                std::hint::black_box(row_icons(thread));
+                std::hint::black_box(crate::ui::badge::Badge::for_thread(thread));
+            }
+            row_prep_50.push(start.elapsed());
+        }
+
+        let print = |label: &str, mut samples: Vec<Duration>| {
+            samples.sort_unstable();
+            let count = u32::try_from(samples.len()).expect("fits u32");
+            let total_ms: f64 = samples.iter().map(|d| d.as_secs_f64() * 1000.0).sum();
+            let min_ms = samples[0].as_secs_f64() * 1000.0;
+            let p50_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
+            let p95_ms = samples[samples.len().saturating_mul(95) / 100].as_secs_f64() * 1000.0;
+            let mean_ms = total_ms / f64::from(count);
+            println!("{label}: min={min_ms:.4} p50={p50_ms:.4} p95={p95_ms:.4} mean={mean_ms:.4}");
+        };
+        println!("BENCHMARK_UI_VIEW_200_THREADS threads=200 inbox=50");
+        print("groups_of_200_ms", groups_of);
+        print("row_prep_50_ms", row_prep_50);
     }
 }

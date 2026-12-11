@@ -104,7 +104,23 @@ impl SlackClient {
         lookback: Duration,
     ) -> Result<Self, SlackError> {
         let http = Client::builder().timeout(REQUEST_TIMEOUT).build()?;
-        Ok(Self {
+        Ok(Self::with_http_client(
+            http, api_base, token, user_id, projects, lookback,
+        ))
+    }
+
+    /// Creates a client reusing a caller-supplied `http` client so connection
+    /// pools and TLS configuration are shared across sources.
+    #[must_use]
+    pub fn with_http_client(
+        http: Client,
+        api_base: &Url,
+        token: impl Into<String>,
+        user_id: impl Into<String>,
+        projects: Vec<String>,
+        lookback: Duration,
+    ) -> Self {
+        Self {
             http,
             api_base: api_base.as_str().trim_end_matches('/').to_owned(),
             token: token.into(),
@@ -113,7 +129,7 @@ impl SlackClient {
             lookback,
             names: Mutex::default(),
             permalinks: Mutex::default(),
-        })
+        }
     }
 
     /// The start of the lookback window.

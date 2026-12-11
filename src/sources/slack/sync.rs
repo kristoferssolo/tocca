@@ -178,7 +178,7 @@ mod tests {
                 .await
         );
         let report = assert_ok!(service.refresh_source(Source::Slack).await);
-        let [thread] = report.snapshot.threads.as_slice() else {
+        let [thread] = report.snapshot.threads.as_ref() else {
             panic!("expected one standalone DM");
         };
         assert_eq!(thread.id.as_str(), "slack:D0ADA/");

@@ -1,5 +1,5 @@
 use crate::{
-    store::{Source, StoreError},
+    store::{Source, SourceSyncWrite, StoreError},
     sync::{
         RefreshReport, SourceOutcome, SyncServiceInner,
         error::{Result, SourceError, SyncError},
@@ -100,49 +100,91 @@ impl SyncServiceInner {
         }
 
         let fetched = fetch_sources_concurrently(adapters, self.source_timeout).await;
+        let (outcomes, updates) = self.plan_refresh_updates(fetched);
+
+        let shared_pairs_per_update: Vec<Vec<(&str, u64)>> = updates
+            .iter()
+            .map(|update| match update {
+                AppliedSourceUpdate::Succeeded { shared_prs, .. } => shared_prs
+                    .iter()
+                    .map(|pr| (pr.repo.as_str(), pr.number))
+                    .collect(),
+                AppliedSourceUpdate::Failed { .. } => Vec::new(),
+            })
+            .collect();
+        let writes: Vec<SourceSyncWrite<'_>> = updates
+            .iter()
+            .zip(&shared_pairs_per_update)
+            .map(|(update, shared_pairs)| match update {
+                AppliedSourceUpdate::Succeeded {
+                    source,
+                    contexts,
+                    synced_at,
+                    ..
+                } => SourceSyncWrite::Succeeded {
+                    source: *source,
+                    contexts: contexts.as_deref(),
+                    shared_prs: shared_pairs,
+                    synced_at: *synced_at,
+                },
+                AppliedSourceUpdate::Failed { source, error } => SourceSyncWrite::Failed {
+                    source: *source,
+                    error: error.as_str(),
+                },
+            })
+            .collect();
+
+        self.store
+            .save_refresh_batch(&writes)
+            .await
+            .map_err(Arc::new)?;
+
+        let snapshot = self.mutate_and_rebuild(|inputs| {
+            inputs.apply_refresh_updates(updates);
+        });
+
+        Ok(RefreshReport { outcomes, snapshot })
+    }
+
+    /// Compare incoming batches against the in-memory cache so unchanged
+    /// sources skip JSON serialization and `DELETE`+`INSERT` in `SQLite`.
+    fn plan_refresh_updates(
+        &self,
+        fetched: Vec<(Source, std::result::Result<SourceFetch, SourceError>)>,
+    ) -> (BTreeMap<Source, SourceOutcome>, Vec<AppliedSourceUpdate>) {
         let mut outcomes = BTreeMap::new();
         let mut updates = Vec::with_capacity(fetched.len());
-
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         for (source, result) in fetched {
             match result {
                 Ok(fetch) => {
                     let synced_at = (self.clock)();
-                    let shared_pairs: Vec<(&str, u64)> = fetch
+                    let context_count = fetch.contexts.len();
+                    let shared_pr_count = fetch.shared_prs.len();
+                    let changed_contexts =
+                        (!state.contexts_match(source, &fetch.contexts)).then_some(fetch.contexts);
+                    let new_shared_prs = fetch
                         .shared_prs
-                        .iter()
-                        .map(|pr| (pr.repo.as_str(), pr.number))
+                        .into_iter()
+                        .filter(|pr| !state.is_pr_shared(&pr.repo, pr.number))
                         .collect();
-                    self.store
-                        .save_sync_snapshot_with_shared_prs(
-                            source,
-                            &fetch.contexts,
-                            &shared_pairs,
-                            synced_at,
-                        )
-                        .await
-                        .map_err(Arc::new)?;
 
                     outcomes.insert(
                         source,
                         SourceOutcome::Succeeded {
-                            context_count: fetch.contexts.len(),
-                            shared_pr_count: fetch.shared_prs.len(),
+                            context_count,
+                            shared_pr_count,
                         },
                     );
                     updates.push(AppliedSourceUpdate::Succeeded {
                         source,
-                        contexts: fetch.contexts,
-                        shared_prs: fetch.shared_prs,
+                        contexts: changed_contexts,
+                        shared_prs: new_shared_prs,
                         synced_at,
                     });
                 }
                 Err(error) => {
                     let message = error.message().to_owned();
-                    self.store
-                        .record_sync_error(source, &message)
-                        .await
-                        .map_err(Arc::new)?;
-
                     outcomes.insert(
                         source,
                         SourceOutcome::Failed {
@@ -157,12 +199,8 @@ impl SyncServiceInner {
                 }
             }
         }
-
-        let snapshot = self.mutate_and_rebuild(|inputs| {
-            inputs.apply_refresh_updates(updates);
-        });
-
-        Ok(RefreshReport { outcomes, snapshot })
+        drop(state);
+        (outcomes, updates)
     }
 }
 
@@ -480,5 +518,199 @@ mod tests {
         release.notify_one();
         assert_ok!(assert_ok!(fourth.await));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    struct FlippingSource {
+        source: Source,
+        changed: Arc<std::sync::atomic::AtomicBool>,
+        a: SourceFetch,
+        b: SourceFetch,
+        toggle: std::sync::atomic::AtomicBool,
+    }
+
+    impl ContextSource for FlippingSource {
+        fn source(&self) -> Source {
+            self.source
+        }
+
+        fn fetch(
+            &self,
+        ) -> impl std::future::Future<Output = std::result::Result<SourceFetch, SourceError>>
+        {
+            let fetch = if self.changed.load(Ordering::SeqCst) {
+                if self.toggle.fetch_xor(true, Ordering::SeqCst) {
+                    self.a.clone()
+                } else {
+                    self.b.clone()
+                }
+            } else {
+                self.a.clone()
+            };
+            std::future::ready(Ok(fetch))
+        }
+    }
+
+    fn bench_jira(summary_suffix: &str, base_ts: Timestamp) -> Vec<Context> {
+        (1_u32..=150)
+            .map(|idx| {
+                ticket(
+                    &format!("OPS-{idx}"),
+                    &format!("Harden background sync retry queue {summary_suffix} #{idx}"),
+                    base_ts,
+                )
+            })
+            .collect()
+    }
+
+    fn bench_github(title_suffix: &str, base_ts: Timestamp) -> Vec<Context> {
+        use crate::domain::Message;
+        (1_u64..=150)
+            .map(|idx| {
+                let Context::PullRequest(mut p) = pr(
+                    "acme/backend-service",
+                    idx,
+                    &format!("OPS-{idx}: Tighten idempotency {title_suffix}"),
+                    base_ts,
+                ) else {
+                    panic!("expected pull request");
+                };
+                p.ticket = TicketKey::parse(&format!("OPS-{idx}"));
+                p.unanswered = vec![Message {
+                    author: Person {
+                        id: "rev-1".to_owned(),
+                        name: "Reviewer 1".to_owned(),
+                    },
+                    from_me: false,
+                    text: "Should we cap retries on 429?".to_owned(),
+                    at: base_ts,
+                    url: None,
+                }];
+                Context::PullRequest(p)
+            })
+            .collect()
+    }
+
+    fn bench_slack(base_ts: Timestamp) -> SourceFetch {
+        use crate::domain::{ChannelKind, Message, SlackThread};
+        let contexts = (1_u32..=200)
+            .map(|idx| {
+                Context::Slack(SlackThread {
+                    channel_id: format!("C01OPS{idx:03}"),
+                    channel_name: "backend-ops".to_owned(),
+                    kind: ChannelKind::Channel,
+                    thread_ts: format!("171257{idx:04}.000100"),
+                    permalink: format!(
+                        "https://slack.example.test/archives/C01OPS{idx:03}/p171257{idx:04}000100"
+                    ),
+                    messages: (1_u32..=3)
+                        .map(|msg| Message {
+                            author: Person {
+                                id: format!("U{msg:04}"),
+                                name: format!("Teammate {msg}"),
+                            },
+                            from_me: msg == 2,
+                            text: format!("Rollout status OPS-{idx} msg {msg}"),
+                            at: base_ts,
+                            url: None,
+                        })
+                        .collect(),
+                    ticket: TicketKey::parse(&format!("OPS-{idx}")),
+                })
+            })
+            .collect();
+        let shared_prs = (1_u64..=30)
+            .map(|idx| PullRequestRef::new("acme/backend-service", idx))
+            .collect();
+        SourceFetch::with_shared_prs(contexts, shared_prs)
+    }
+
+    fn print_refresh_stats(label: &str, mut samples: Vec<Duration>) {
+        samples.sort_unstable();
+        let count = u32::try_from(samples.len()).expect("fits u32");
+        let total_ms: f64 = samples.iter().map(|d| d.as_secs_f64() * 1000.0).sum();
+        let min_ms = samples[0].as_secs_f64() * 1000.0;
+        let p50_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
+        let p95_ms = samples[samples.len().saturating_mul(95) / 100].as_secs_f64() * 1000.0;
+        let mean_ms = total_ms / f64::from(count);
+        println!("{label}: min={min_ms:.3} p50={p50_ms:.3} p95={p95_ms:.3} mean={mean_ms:.3}");
+    }
+
+    #[tokio::test]
+    #[ignore = "manual performance benchmark"]
+    async fn benchmark_refresh_3_sources_500_contexts() {
+        use std::{sync::atomic::AtomicI64, time::Instant};
+
+        const WARMUP: usize = 5;
+        const ITERATIONS: usize = 40;
+
+        let (_dir, store) = temp_store().await;
+        let base_ts = ts("2026-12-11T10:00:00Z");
+
+        let changed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let tick = Arc::new(AtomicI64::new(base_ts.as_second()));
+        let service = assert_ok!(
+            SyncService::builder(store)
+                .jira_projects(["OPS"])
+                .with_clock({
+                    let tick = Arc::clone(&tick);
+                    move || {
+                        let sec = tick.fetch_add(1, Ordering::SeqCst);
+                        assert_ok!(Timestamp::from_second(sec))
+                    }
+                })
+                .with_source(FlippingSource {
+                    source: Source::Jira,
+                    changed: Arc::clone(&changed),
+                    a: SourceFetch::contexts(bench_jira("v1", base_ts)),
+                    b: SourceFetch::contexts(bench_jira("v2", base_ts)),
+                    toggle: std::sync::atomic::AtomicBool::new(false),
+                })
+                .with_source(FlippingSource {
+                    source: Source::GitHub,
+                    changed: Arc::clone(&changed),
+                    a: SourceFetch::contexts(bench_github("v1", base_ts)),
+                    b: SourceFetch::contexts(bench_github("v2", base_ts)),
+                    toggle: std::sync::atomic::AtomicBool::new(false),
+                })
+                .with_source(FlippingSource {
+                    source: Source::Slack,
+                    changed: Arc::clone(&changed),
+                    a: bench_slack(base_ts),
+                    b: bench_slack(base_ts),
+                    toggle: std::sync::atomic::AtomicBool::new(false),
+                })
+                .build()
+                .await
+        );
+
+        for _ in 0..WARMUP {
+            assert_ok!(service.refresh().await);
+        }
+
+        let mut changed_samples = Vec::with_capacity(ITERATIONS);
+        for _ in 0..ITERATIONS {
+            let start = Instant::now();
+            let report = assert_ok!(service.refresh().await);
+            changed_samples.push(start.elapsed());
+            assert!(report.all_succeeded());
+            assert_eq!(report.snapshot.threads.len(), 200);
+        }
+
+        changed.store(false, Ordering::SeqCst);
+        // Prime steady-state once so the next iterations are truly unchanged.
+        assert_ok!(service.refresh().await);
+
+        let mut unchanged_samples = Vec::with_capacity(ITERATIONS);
+        for _ in 0..ITERATIONS {
+            let start = Instant::now();
+            let report = assert_ok!(service.refresh().await);
+            unchanged_samples.push(start.elapsed());
+            assert!(report.all_succeeded());
+            assert_eq!(report.snapshot.threads.len(), 200);
+        }
+
+        println!("BENCHMARK_REFRESH_3_SOURCES_500_CONTEXTS contexts=500 shared_prs=30");
+        print_refresh_stats("refresh_changed_ms", changed_samples);
+        print_refresh_stats("refresh_unchanged_ms", unchanged_samples);
     }
 }

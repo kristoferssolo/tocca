@@ -6,13 +6,16 @@ use crate::{
     },
     sources::{
         github::GitHubError,
-        jira::{JiraClient, JiraError},
-        slack::{SlackClient, SlackError, SlackSource},
+        jira::JiraClient,
+        slack::{SlackClient, SlackSource},
     },
     store::Store,
     sync::{GitHubSource, GitHubSourceConfig, JiraSource, PollConfig, SyncService},
 };
 use std::{env, io, time::Duration};
+
+/// Per-request timeout shared by every external source client
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Loads the config and Keychain, connects, and starts polling
 pub async fn start() -> Backend {
@@ -127,22 +130,25 @@ pub async fn connect(config: Config, tokens: Tokens) -> Backend {
     let mut builder = SyncService::builder(store)
         .jira_projects(config.jira.project_prefixes.iter().cloned())
         .workflow(config.workflow.clone());
-    if let Some(token) = jira {
-        match jira_source(&config.jira, &token) {
-            Ok(source) => builder = builder.with_jira(source),
-            Err(error) => problems.push(format!("Could not set up Jira: {error}")),
-        }
-    }
-    if let Some(token) = github {
-        match github_source(&config, &token) {
-            Ok(source) => builder = builder.with_github(source),
-            Err(error) => problems.push(format!("Could not set up GitHub: {error}")),
-        }
-    }
-    if let Some(token) = slack {
-        match slack_source(&config, &token) {
-            Ok(source) => builder = builder.with_slack_action_source(source),
-            Err(error) => problems.push(format!("Could not set up Slack: {error}")),
+    if jira.is_some() || github.is_some() || slack.is_some() {
+        match shared_http_client() {
+            Ok(http) => {
+                if let Some(token) = jira {
+                    builder = builder.with_jira(jira_source(http.clone(), &config.jira, &token));
+                }
+                if let Some(token) = github {
+                    match github_source(http.clone(), &config, &token) {
+                        Ok(source) => builder = builder.with_github(source),
+                        Err(error) => problems.push(format!("Could not set up GitHub: {error}")),
+                    }
+                }
+                if let Some(token) = slack {
+                    builder = builder.with_slack_action_source(slack_source(http, &config, &token));
+                }
+            }
+            Err(error) => {
+                problems.push(format!("Could not set up the HTTP client: {error}"));
+            }
         }
     }
     match builder.build().await {
@@ -159,33 +165,49 @@ pub async fn connect(config: Config, tokens: Tokens) -> Backend {
     }
 }
 
-fn jira_source(config: &JiraConfig, token: &SecretToken) -> Result<JiraSource, JiraError> {
-    let client = JiraClient::new(
+fn shared_http_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .user_agent("tocca")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(HTTP_TIMEOUT)
+        .build()
+}
+
+fn jira_source(http: reqwest::Client, config: &JiraConfig, token: &SecretToken) -> JiraSource {
+    let client = JiraClient::with_http_client(
+        http,
         &config.site_url,
         &config.account_email,
         token.expose_secret(),
-    )?;
-    Ok(JiraSource::new(client, config.done_within_days))
+    );
+    JiraSource::new(client, config.done_within_days)
 }
 
-fn github_source(config: &Config, token: &SecretToken) -> Result<GitHubSource, GitHubError> {
+fn github_source(
+    http: reqwest::Client,
+    config: &Config,
+    token: &SecretToken,
+) -> Result<GitHubSource, GitHubError> {
     let GitHubConfig {
         api_base,
         organization,
         login,
         merged_within_days,
     } = &config.github;
-    GitHubSource::new(GitHubSourceConfig {
-        token: token.expose_secret().to_owned(),
-        api_base: api_base.to_string(),
-        organization: organization.clone(),
-        login: login.clone(),
-        ticket_projects: config.jira.project_prefixes.clone(),
-        merged_within_days: *merged_within_days,
-    })
+    GitHubSource::with_http_client(
+        http,
+        GitHubSourceConfig {
+            token: token.expose_secret().to_owned(),
+            api_base: api_base.to_string(),
+            organization: organization.clone(),
+            login: login.clone(),
+            ticket_projects: config.jira.project_prefixes.clone(),
+            merged_within_days: *merged_within_days,
+        },
+    )
 }
 
-fn slack_source(config: &Config, token: &SecretToken) -> Result<SlackSource, SlackError> {
+fn slack_source(http: reqwest::Client, config: &Config, token: &SecretToken) -> SlackSource {
     let SlackConfig {
         api_base,
         user_id,
@@ -193,14 +215,15 @@ fn slack_source(config: &Config, token: &SecretToken) -> Result<SlackSource, Sla
         lookback_days,
     } = &config.slack;
     let lookback = Duration::from_hours(u64::from(*lookback_days).saturating_mul(24));
-    let client = SlackClient::new(
+    let client = SlackClient::with_http_client(
+        http,
         api_base,
         token.expose_secret(),
         user_id.clone(),
         config.jira.project_prefixes.clone(),
         lookback,
-    )?;
-    Ok(SlackSource::new(client, review_channel_id.clone()))
+    );
+    SlackSource::new(client, review_channel_id.clone())
 }
 
 fn capitalize(text: &str) -> String {
@@ -320,5 +343,280 @@ mod tests {
             config_problem(&error),
             "No config file at /nonexistent/tocca/config.toml. Copy config.example.toml there and fill it in"
         );
+    }
+
+    fn bench_contexts_500() -> (
+        Vec<crate::domain::Context>,
+        Vec<crate::domain::Context>,
+        Vec<crate::domain::Context>,
+        jiff::Timestamp,
+    ) {
+        use crate::domain::{
+            ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest,
+            ReviewDecision, SlackThread, StatusCategory, Ticket, TicketKey,
+        };
+        let at: jiff::Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
+        let jira = (1_u32..=150)
+            .map(|idx| {
+                Context::Ticket(Ticket {
+                    key: TicketKey::parse(&format!("OPS-{idx}")).expect("valid key"),
+                    summary: format!("Harden background sync retry queue batch #{idx}"),
+                    status: "In Progress".to_owned(),
+                    category: StatusCategory::InProgress,
+                    url: format!("https://jira.example.test/browse/OPS-{idx}"),
+                    updated_at: at,
+                })
+            })
+            .collect();
+        let github = (1_u64..=150)
+            .map(|idx| {
+                Context::PullRequest(PullRequest {
+                    repo: "acme/backend-service".to_owned(),
+                    number: idx,
+                    title: format!("OPS-{idx}: Tighten idempotency checks for webhook ingest"),
+                    url: format!("https://github.example.test/acme/backend-service/pull/{idx}"),
+                    author: Person {
+                        id: format!("dev-{idx}"),
+                        name: format!("Developer {idx}"),
+                    },
+                    role: if idx.is_multiple_of(2) {
+                        PrRole::Author
+                    } else {
+                        PrRole::Reviewer { requested: true }
+                    },
+                    state: PrState::Open,
+                    checks: Checks::Passing,
+                    review: ReviewDecision::Pending,
+                    unanswered: vec![Message {
+                        author: Person {
+                            id: "rev-1".to_owned(),
+                            name: "Reviewer 1".to_owned(),
+                        },
+                        from_me: false,
+                        text: "Should we cap retries when upstream returns 429?".to_owned(),
+                        at,
+                        url: Some(format!(
+                            "https://github.example.test/acme/backend-service/pull/{idx}#r1"
+                        )),
+                    }],
+                    ticket: TicketKey::parse(&format!("OPS-{idx}")),
+                    updated_at: at,
+                })
+            })
+            .collect();
+        let slack = (1_u32..=200)
+            .map(|idx| {
+                Context::Slack(SlackThread {
+                    channel_id: format!("C01OPS{idx:03}"),
+                    channel_name: "backend-ops".to_owned(),
+                    kind: ChannelKind::Channel,
+                    thread_ts: format!("171257{idx:04}.000100"),
+                    permalink: format!(
+                        "https://slack.example.test/archives/C01OPS{idx:03}/p171257{idx:04}000100"
+                    ),
+                    messages: (1_u32..=3)
+                        .map(|msg| Message {
+                            author: Person {
+                                id: format!("U{msg:04}"),
+                                name: format!("Teammate {msg}"),
+                            },
+                            from_me: msg == 2,
+                            text: format!("Rollout status for OPS-{idx} message {msg}"),
+                            at,
+                            url: None,
+                        })
+                        .collect(),
+                    ticket: TicketKey::parse(&format!("OPS-{idx}")),
+                })
+            })
+            .collect();
+        (jira, github, slack, at)
+    }
+
+    fn print_stats(label: &str, mut samples: Vec<Duration>) {
+        samples.sort_unstable();
+        let count = u32::try_from(samples.len()).expect("sample count fits u32");
+        let total_ms: f64 = samples.iter().map(|d| d.as_secs_f64() * 1000.0).sum();
+        let min_ms = samples[0].as_secs_f64() * 1000.0;
+        let p50_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
+        let p95_ms = samples[samples.len().saturating_mul(95) / 100].as_secs_f64() * 1000.0;
+        let mean_ms = total_ms / f64::from(count);
+        println!("{label}: min={min_ms:.3} p50={p50_ms:.3} p95={p95_ms:.3} mean={mean_ms:.3}");
+    }
+
+    #[tokio::test]
+    #[ignore = "manual performance benchmark"]
+    async fn benchmark_startup_500_contexts() {
+        use std::time::Instant;
+
+        const ITERATIONS: usize = 25;
+
+        let temp = assert_ok!(tempfile::tempdir());
+        let db_path = temp.path().join("tocca.sqlite3");
+        let (jira, github, slack, at) = bench_contexts_500();
+
+        {
+            let store = assert_ok!(Store::open(&db_path).await);
+            assert_ok!(store.save_sync_snapshot(Source::Jira, &jira, at).await);
+            assert_ok!(store.save_sync_snapshot(Source::GitHub, &github, at).await);
+            assert_ok!(store.save_sync_snapshot(Source::Slack, &slack, at).await);
+            for i in 1_u64..=30 {
+                assert_ok!(store.mark_pr_shared("acme/backend-service", i, at).await);
+            }
+            for i in 1_u32..=15 {
+                assert_ok!(store.create_note(None, &format!("Note {i}"), at).await);
+            }
+            store.close().await;
+        }
+
+        let example =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config/minimal.toml");
+        let cfg = config(&db_path);
+        let secret_store = secrets(&[
+            (TokenKind::Jira, "jira-fixture"),
+            (TokenKind::GitHub, "github-fixture"),
+            (TokenKind::Slack, "xoxp-fixture"),
+        ]);
+
+        // Warmup
+        for _ in 0..3 {
+            let backend = connect(cfg.clone(), Tokens::read(&secret_store)).await;
+            assert_matches!(backend, Backend::Live(_));
+        }
+
+        let mut config_load = Vec::with_capacity(ITERATIONS);
+        let mut store_open = Vec::with_capacity(ITERATIONS);
+        let mut clients_build = Vec::with_capacity(ITERATIONS);
+        let mut sync_build = Vec::with_capacity(ITERATIONS);
+        let mut full_connect = Vec::with_capacity(ITERATIONS);
+
+        for _ in 0..ITERATIONS {
+            let t = Instant::now();
+            let _ = assert_ok!(Config::load(Some(&example)));
+            config_load.push(t.elapsed());
+
+            let t = Instant::now();
+            let store = assert_ok!(Store::open(&db_path).await);
+            store_open.push(t.elapsed());
+
+            let tokens = Tokens::read(&secret_store);
+            let t = Instant::now();
+            let http = assert_ok!(shared_http_client());
+            let _j = jira_source(
+                http.clone(),
+                &cfg.jira,
+                tokens.jira.as_ref().expect("jira token"),
+            );
+            let _g = assert_ok!(github_source(
+                http.clone(),
+                &cfg,
+                tokens.github.as_ref().expect("gh token"),
+            ));
+            let _s = slack_source(http, &cfg, tokens.slack.as_ref().expect("slack token"));
+            clients_build.push(t.elapsed());
+
+            let t = Instant::now();
+            let service = assert_ok!(
+                SyncService::builder(store.clone())
+                    .jira_projects(cfg.jira.project_prefixes.iter().cloned())
+                    .workflow(cfg.workflow.clone())
+                    .build()
+                    .await
+            );
+            sync_build.push(t.elapsed());
+            assert_eq!(service.snapshot().threads.len(), 215);
+            drop(service);
+            store.close().await;
+
+            let t = Instant::now();
+            let backend = connect(cfg.clone(), Tokens::read(&secret_store)).await;
+            full_connect.push(t.elapsed());
+            assert_matches!(backend, Backend::Live(_));
+        }
+
+        println!("BENCHMARK_STARTUP_500_CONTEXTS contexts=500 notes=15 shared_prs=30");
+        print_stats("config_load_ms", config_load);
+        print_stats("store_open_ms", store_open);
+        print_stats("clients_build_shared_ms", clients_build);
+        print_stats("sync_build_load_and_snapshot_ms", sync_build);
+        print_stats("full_connect_ms", full_connect);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn shared_http_client_keeps_per_source_auth_isolated(temp: TempDir) {
+        use serde_json::json;
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{header, method, path},
+        };
+
+        let server = MockServer::start().await;
+        // Jira uses Basic auth, GitHub uses Bearer github-secret, Slack uses Bearer xoxp-secret.
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/search/jql"))
+            .and(header(
+                "authorization",
+                "Basic ZGV2QGV4YW1wbGUuY29tOmppcmEtc2VjcmV0",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "isLast": true,
+                "issues": [],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .and(header("authorization", "Bearer github-secret"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": {
+                    "search": {
+                        "issueCount": 0,
+                        "nodes": [],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null }
+                    }
+                }
+            })))
+            .expect(4)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/slack/users.conversations"))
+            .and(header("authorization", "Bearer xoxp-secret"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ok": true,
+                "channels": [],
+                "response_metadata": { "next_cursor": "" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/slack/conversations.history"))
+            .and(header("authorization", "Bearer xoxp-secret"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ok": true,
+                "messages": [],
+                "response_metadata": { "next_cursor": "" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut cfg = config(&temp.path().join("tocca.sqlite3"));
+        cfg.jira.site_url = assert_ok!(reqwest::Url::parse(&server.uri()));
+        cfg.jira.account_email = "dev@example.com".to_owned();
+        cfg.github.api_base = assert_ok!(reqwest::Url::parse(&server.uri()));
+        cfg.slack.api_base = assert_ok!(reqwest::Url::parse(&format!("{}/slack", server.uri())));
+
+        let tokens = Tokens::read(&secrets(&[
+            (TokenKind::Jira, "jira-secret"),
+            (TokenKind::GitHub, "github-secret"),
+            (TokenKind::Slack, "xoxp-secret"),
+        ]));
+        let live = live(connect(cfg, tokens).await);
+        let report = assert_ok!(live.service.refresh().await);
+        assert!(report.all_succeeded(), "{:?}", report.outcomes);
     }
 }

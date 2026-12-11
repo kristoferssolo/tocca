@@ -14,10 +14,14 @@ use crate::{
 };
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
+use std::sync::Arc;
 
 #[component]
 pub fn ThreadPanel() -> Element {
     let state = use_context::<AppState>();
+    // Memoize the selected Arc<Thread> so updates to unrelated threads in
+    // state.inbox short-circuit via Arc::ptr_eq and skip re-rendering the panel.
+    let selected_thread = use_memo(move || state.selected_thread());
     let standup = state.standup.read().clone();
     if standup != Standup::Closed {
         return rsx! {
@@ -26,19 +30,19 @@ pub fn ThreadPanel() -> Element {
             }
         };
     }
-    let thread = state.selected_thread();
+    let thread = selected_thread();
     let target = thread.as_ref().map(|thread| thread.id.clone());
     rsx! {
         main { class: "flex min-w-0 flex-1 flex-col bg-panel",
             if let Some(thread) = thread {
-                Header { thread: thread.clone() }
+                Header { thread: Arc::clone(&thread) }
                 div { class: "min-h-0 flex-1 overflow-y-auto",
                     div { class: "mx-auto max-w-[720px] space-y-5 px-6 pt-2 pb-6",
-                        for (index, context) in thread.contexts.iter().enumerate() {
+                        for context in &thread.contexts {
                             ContextBlock {
-                                key: "{index}",
+                                key: "{view::context_key(&context.context)}",
                                 context: context.context.clone(),
-                                actions: thread.actions.clone(),
+                                action: view::context_action(&context.context, &thread.actions).cloned(),
                             }
                         }
                     }
@@ -52,7 +56,7 @@ pub fn ThreadPanel() -> Element {
 }
 
 #[component]
-fn Header(thread: Thread) -> Element {
+fn Header(thread: Arc<Thread>) -> Element {
     rsx! {
         div { class: "flex items-center gap-2.5 px-5 py-3",
             BadgeMark { badge: Badge::for_thread(&thread) }
@@ -65,10 +69,9 @@ fn Header(thread: Thread) -> Element {
 }
 
 #[component]
-fn ContextBlock(context: Context, actions: Vec<Action>) -> Element {
+fn ContextBlock(context: Context, action: Option<Action>) -> Element {
     let glyph = Glyph::from(ContextIcon::for_context(&context));
     let status = view::status(&context);
-    let action = view::context_action(&context, &actions).cloned();
     match context {
         Context::Ticket(ticket) => rsx! {
             ContextHeader {

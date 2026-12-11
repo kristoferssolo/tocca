@@ -17,10 +17,24 @@ const QUERY: &str = include_str!("pull_requests.graphql");
 pub struct GraphQlClient {
     http: Client,
     endpoint: Url,
+    authorization: HeaderValue,
 }
 
 impl GraphQlClient {
     pub fn new(token: &str, api_base: &str) -> Result<Self, GitHubError> {
+        let http = Client::builder()
+            .user_agent("tocca")
+            .redirect(redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        Self::with_http_client(http, token, api_base)
+    }
+
+    pub fn with_http_client(
+        http: Client,
+        token: &str,
+        api_base: &str,
+    ) -> Result<Self, GitHubError> {
         let mut endpoint = Url::parse(api_base).map_err(|_| GitHubError::InvalidApiBase)?;
         if !matches!(endpoint.scheme(), "http" | "https")
             || endpoint.query().is_some()
@@ -39,16 +53,12 @@ impl GraphQlClient {
         let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| GitHubError::InvalidToken)?;
         authorization.set_sensitive(true);
-        let mut headers = HeaderMap::new();
-        headers.insert(AUTHORIZATION, authorization);
-        let http = Client::builder()
-            .user_agent("tocca")
-            .default_headers(headers)
-            .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .build()?;
 
-        Ok(Self { http, endpoint })
+        Ok(Self {
+            http,
+            endpoint,
+            authorization,
+        })
     }
 
     pub async fn post<T: DeserializeOwned>(
@@ -59,6 +69,7 @@ impl GraphQlClient {
         let response = self
             .http
             .post(self.endpoint.clone())
+            .header(AUTHORIZATION, self.authorization.clone())
             .json(&Request {
                 query: QUERY,
                 operation_name,

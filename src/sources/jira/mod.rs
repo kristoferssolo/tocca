@@ -56,12 +56,24 @@ impl JiraClient {
         api_token: impl Into<String>,
     ) -> Result<Self, JiraError> {
         let http = Client::builder().timeout(REQUEST_TIMEOUT).build()?;
-        Ok(Self {
+        Ok(Self::with_http_client(http, site, email, api_token))
+    }
+
+    /// Creates a client reusing a caller-supplied `http` client so connection
+    /// pools and TLS configuration are shared across sources.
+    #[must_use]
+    pub fn with_http_client(
+        http: Client,
+        site: &Url,
+        email: impl Into<String>,
+        api_token: impl Into<String>,
+    ) -> Self {
+        Self {
             http,
             site: site.as_str().trim_end_matches('/').to_owned(),
             email: email.into(),
             api_token: api_token.into(),
-        })
+        }
     }
 
     /// Tickets assigned to the account that are not done, plus those that
