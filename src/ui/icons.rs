@@ -17,6 +17,7 @@ pub enum Glyph {
     Hourglass,
     Plus,
     ArrowUp,
+    Standup,
 }
 
 impl From<ContextIcon> for Glyph {
@@ -101,6 +102,20 @@ fn shape(glyph: Glyph) -> Element {
             path { d: "M5 2h14" }
             path { d: "M17 22v-4.2a2 2 0 0 0-.6-1.4L12 12l-4.4 4.4a2 2 0 0 0-.6 1.4V22" }
             path { d: "M7 2v4.2a2 2 0 0 0 .6 1.4L12 12l4.4-4.4a2 2 0 0 0 .6-1.4V2" }
+        },
+        Glyph::Standup => rsx! {
+            rect {
+                x: "8",
+                y: "2",
+                width: "8",
+                height: "4",
+                rx: "1",
+            }
+            path { d: "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" }
+            path { d: "M12 11h4" }
+            path { d: "M12 16h4" }
+            path { d: "M8 11h.01" }
+            path { d: "M8 16h.01" }
         },
         Glyph::Plus => rsx! {
             path { d: "M5 12h14" }

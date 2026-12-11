@@ -30,6 +30,12 @@ pub fn Sidebar() -> Element {
     let threads = use_memo(move || Arc::clone(&state.inbox.read().threads));
     let groups = use_memo(move || Groups::of(&threads.read()));
     let groups = groups.read();
+    let drafting = *state.standup.read() == Standup::Drafting;
+    let standup_label = if drafting {
+        "Drafting standup…"
+    } else {
+        "Draft standup"
+    };
     rsx! {
         nav {
             aria_label: "Threads",
@@ -40,6 +46,15 @@ pub fn Sidebar() -> Element {
                 button {
                     r#type: "button",
                     class: "btn-icon ml-auto",
+                    title: standup_label,
+                    aria_label: standup_label,
+                    disabled: drafting,
+                    onclick: move |_| state.draft_standup(),
+                    Icon { glyph: Glyph::Standup }
+                }
+                button {
+                    r#type: "button",
+                    class: "btn-icon",
                     title: "New note",
                     aria_label: "New note",
                     onclick: move |_| state.select(None),
@@ -73,7 +88,7 @@ pub fn Sidebar() -> Element {
     }
 }
 
-/// Setup problems, the last failed request, sync status, and Draft standup.
+/// Setup problems, the last failed request, and sync status.
 #[component]
 fn Status() -> Element {
     let state = use_context::<AppState>();
@@ -93,7 +108,6 @@ fn Status() -> Element {
     } else {
         sync_errors
     };
-    let drafting = *state.standup.read() == Standup::Drafting;
     rsx! {
         div { class: "px-2.5 pt-2 text-muted",
             if info.fixtures {
@@ -115,17 +129,6 @@ fn Status() -> Element {
                     disabled: (state.syncing)(),
                     onclick: move |_| state.refresh(),
                     "{sync}"
-                }
-            }
-            button {
-                r#type: "button",
-                class: "btn ml-auto",
-                disabled: drafting,
-                onclick: move |_| state.draft_standup(),
-                if drafting {
-                    "Drafting…"
-                } else {
-                    "Draft standup"
                 }
             }
         }
