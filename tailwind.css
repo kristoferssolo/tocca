@@ -150,7 +150,10 @@
     opacity: 0;
     transition: opacity 120ms ease-out;
   }
+  /* Wide enough that the title truncates before the overlaid `.row-actions` */
   .row-age {
+    width: 44px;
+    text-align: right;
     transition: opacity 120ms ease-out;
   }
   .row:is(:hover, :focus-within) .row-actions {
