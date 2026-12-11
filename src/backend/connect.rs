@@ -1,5 +1,6 @@
 use std::env;
 use std::io;
+use std::time::Duration;
 
 use crate::backend::{Backend, FIXTURES_VAR, Live};
 use crate::config::{
@@ -8,10 +9,9 @@ use crate::config::{
 };
 use crate::sources::github::GitHubError;
 use crate::sources::jira::{JiraClient, JiraError};
+use crate::sources::slack::{SlackClient, SlackError, SlackSource};
 use crate::store::Store;
-use crate::sync::{
-    GitHubSource, GitHubSourceConfig, JiraSource, PollConfig, SyncService, SyncServiceBuilder,
-};
+use crate::sync::{GitHubSource, GitHubSourceConfig, JiraSource, PollConfig, SyncService};
 
 /// Loads the config and Keychain, connects, and starts polling
 pub async fn start() -> Backend {
@@ -139,7 +139,10 @@ pub async fn connect(config: Config, tokens: Tokens) -> Backend {
         }
     }
     if let Some(token) = slack {
-        builder = with_slack(builder, &config.slack, &token, &mut problems);
+        match slack_source(&config, &token) {
+            Ok(source) => builder = builder.with_slack_action_source(source),
+            Err(error) => problems.push(format!("Could not set up Slack: {error}")),
+        }
     }
     match builder.build().await {
         Ok(service) => Backend::Live(Live {
@@ -181,17 +184,22 @@ fn github_source(config: &Config, token: &SecretToken) -> Result<GitHubSource, G
     })
 }
 
-/// The one place Slack joins the sync service. It returns `builder` unchanged
-/// until the Slack adapter exists; then it registers it with
-/// `builder.with_slack_action_source(..)`, pushing to `problems` if the
-/// adapter cannot be built.
-const fn with_slack(
-    builder: SyncServiceBuilder,
-    _config: &SlackConfig,
-    _token: &SecretToken,
-    _problems: &mut Vec<String>,
-) -> SyncServiceBuilder {
-    builder
+fn slack_source(config: &Config, token: &SecretToken) -> Result<SlackSource, SlackError> {
+    let SlackConfig {
+        api_base,
+        user_id,
+        review_channel_id,
+        lookback_days,
+    } = &config.slack;
+    let lookback = Duration::from_hours(u64::from(*lookback_days).saturating_mul(24));
+    let client = SlackClient::new(
+        api_base,
+        token.expose_secret(),
+        user_id.clone(),
+        config.jira.project_prefixes.clone(),
+        lookback,
+    )?;
+    Ok(SlackSource::new(client, review_channel_id.clone()))
 }
 
 fn capitalize(text: &str) -> String {
@@ -269,7 +277,7 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    async fn tokens_configure_jira_and_github(temp: TempDir) {
+    async fn tokens_configure_every_source(temp: TempDir) {
         let tokens = Tokens::read(&secrets(&[
             (TokenKind::Jira, "jira-fixture"),
             (TokenKind::GitHub, "github-fixture"),
@@ -280,6 +288,7 @@ mod tests {
         let configured = live.service.configured_sources();
         assert!(configured.contains(&Source::Jira), "{configured:?}");
         assert!(configured.contains(&Source::GitHub), "{configured:?}");
+        assert!(configured.contains(&Source::Slack), "{configured:?}");
         assert_eq!(live.setup, Vec::<String>::new());
     }
 
