@@ -40,3 +40,7 @@ panic_in_result_fn = "deny"
 panic = "deny"
 exit = "deny"
 as_conversions = "deny"
+
+[dev-dependencies]
+claims = "0.8.0"
+rstest = "0.29.1"

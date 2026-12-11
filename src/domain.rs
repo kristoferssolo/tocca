@@ -317,40 +317,50 @@ pub struct Thread {
 
 #[cfg(test)]
 mod tests {
+    use claims::{assert_none, assert_some_eq};
+    use rstest::rstest;
+
     use super::*;
 
-    #[test]
-    fn ticket_key_parses_whole_keys_only() {
-        assert_eq!(
-            TicketKey::parse("OPS-4712").map(|key| key.to_string()),
-            Some("OPS-4712".to_owned())
+    #[rstest]
+    #[case::plain("OPS-4712")]
+    #[case::digit_in_project("SE2-1")]
+    fn ticket_key_parses_whole_keys(#[case] text: &str) {
+        assert_some_eq!(
+            TicketKey::parse(text).map(|key| key.to_string()),
+            text.to_owned()
         );
-        assert!(TicketKey::parse("SE2-1").is_some());
-        for invalid in [
-            "ops-4712", "OPS-", "-4712", "OPS-47a", "2OPS-1", "OPS4712", "",
-        ] {
-            assert_eq!(TicketKey::parse(invalid), None, "{invalid}");
-        }
     }
 
-    #[test]
-    fn ticket_key_is_found_in_branches_titles_and_messages() {
-        let found = |text| TicketKey::find_in(text, &["OPS"]).map(|key| key.to_string());
-        assert_eq!(
-            found("feature/ops-4712-login-redirect"),
-            Some("OPS-4712".to_owned())
+    #[rstest]
+    #[case::lowercase("ops-4712")]
+    #[case::missing_number("OPS-")]
+    #[case::missing_project("-4712")]
+    #[case::letter_in_number("OPS-47a")]
+    #[case::digit_first("2OPS-1")]
+    #[case::missing_dash("OPS4712")]
+    #[case::empty("")]
+    fn ticket_key_rejects_malformed_keys(#[case] text: &str) {
+        assert_none!(TicketKey::parse(text));
+    }
+
+    #[rstest]
+    #[case::branch_name("feature/ops-4712-login-redirect", "OPS-4712")]
+    #[case::pr_title("OPS-4491: Fix the login redirect", "OPS-4491")]
+    #[case::in_parentheses("can you look at (OPS-12) today?", "OPS-12")]
+    #[case::first_of_several("first ops-1 then OPS-2", "OPS-1")]
+    fn ticket_key_is_found_in_text(#[case] text: &str, #[case] expected: &str) {
+        assert_some_eq!(
+            TicketKey::find_in(text, &["OPS"]).map(|key| key.to_string()),
+            expected.to_owned()
         );
-        assert_eq!(
-            found("OPS-4491: Fix the login redirect"),
-            Some("OPS-4491".to_owned())
-        );
-        assert_eq!(
-            found("can you look at (OPS-12) today?"),
-            Some("OPS-12".to_owned())
-        );
-        assert_eq!(found("first ops-1 then OPS-2"), Some("OPS-1".to_owned()));
-        assert_eq!(found("build/utf-8 fix"), None);
-        assert_eq!(found("ABC-123 is another project"), None);
-        assert_eq!(found("sef-abc and sef 12"), None);
+    }
+
+    #[rstest]
+    #[case::same_shape_as_a_key("build/utf-8 fix")]
+    #[case::other_project("ABC-123 is another project")]
+    #[case::no_number_or_no_dash("sef-abc and sef 12")]
+    fn ticket_key_is_not_found_in_text(#[case] text: &str) {
+        assert_none!(TicketKey::find_in(text, &["OPS"]));
     }
 }
