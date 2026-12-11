@@ -2,7 +2,7 @@
 
 use crate::{
     api::SourceStatus,
-    domain::{Thread, ThreadState},
+    domain::{Thread, ThreadId, ThreadState},
     ui::{
         AppState, Standup,
         icons::{Glyph, Icon},
@@ -79,10 +79,26 @@ pub fn Sidebar() -> Element {
             div {
                 class: "max-h-[45%] shrink-0 overflow-y-auto pt-1.5",
                 "data-motion-scroll": "",
-                Group { name: "Todo", threads: groups.todo.clone() }
-                Group { name: "Waiting", threads: groups.waiting.clone() }
-                Group { name: "Snoozed", threads: groups.snoozed.clone() }
-                Group { name: "Settled", threads: groups.settled.clone() }
+                Group {
+                    name: "Todo",
+                    threads: groups.todo.clone(),
+                    flags_new: true,
+                }
+                Group {
+                    name: "Waiting",
+                    threads: groups.waiting.clone(),
+                    flags_new: false,
+                }
+                Group {
+                    name: "Snoozed",
+                    threads: groups.snoozed.clone(),
+                    flags_new: false,
+                }
+                Group {
+                    name: "Settled",
+                    threads: groups.settled.clone(),
+                    flags_new: false,
+                }
             }
             Status {}
             UndoToast {}
@@ -201,13 +217,31 @@ fn ThreadRow(thread: Arc<Thread>) -> Element {
 
 /// A section with its count. Its rows stay rendered while it is closed so it
 /// can open and close with a height transition and rows can animate into it.
+/// With `flags_new`, threads that changed since the user last opened them get
+/// a blue dot, and the name gets a count of those that also changed since
+/// the section was last opened.
 #[component]
-fn Group(name: &'static str, threads: Vec<Arc<Thread>>) -> Element {
+fn Group(name: &'static str, threads: Vec<Arc<Thread>>, flags_new: bool) -> Element {
+    let state = use_context::<AppState>();
     let mut open = use_signal(|| false);
     let is_open = open();
     let count = threads.len();
+    let (fresh, fresh_count) = {
+        let seen = state.todo_seen.read();
+        let seen = seen.as_ref().filter(|_| flags_new);
+        let fresh: Vec<bool> = threads
+            .iter()
+            .map(|thread| seen.is_some_and(|seen| seen.is_unopened(thread)))
+            .collect();
+        let count = threads
+            .iter()
+            .filter(|thread| seen.is_some_and(|seen| seen.is_new(thread)))
+            .count();
+        (fresh, count)
+    };
     let pop = use_replay(count).class("pop-a", "pop-b");
     let body_id = format!("section-{}", name.to_lowercase());
+    let threads_ids: Vec<ThreadId> = threads.iter().map(|thread| thread.id.clone()).collect();
     let now = Timestamp::now();
     let zone = TimeZone::system();
     rsx! {
@@ -216,12 +250,20 @@ fn Group(name: &'static str, threads: Vec<Arc<Thread>>) -> Element {
             class: "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sidebar-muted hover:text-text",
             aria_expanded: is_open,
             aria_controls: "{body_id}",
-            onclick: move |_| open.toggle(),
+            onclick: move |_| {
+                open.toggle();
+                if flags_new && open() {
+                    state.open_todo(&threads_ids);
+                }
+            },
             span { class: "chevron inline-flex",
                 Icon { glyph: Glyph::ChevronRight }
             }
             "{name}"
             span { class: "text-muted {pop}", "{count}" }
+            if fresh_count > 0 {
+                span { class: "text-xs text-link", "· {fresh_count} new" }
+            }
         }
         div {
             id: "{body_id}",
@@ -231,11 +273,12 @@ fn Group(name: &'static str, threads: Vec<Arc<Thread>>) -> Element {
             inert: (!is_open).then_some("true"),
             div {
                 ul { class: "relative", "data-motion-list": name,
-                    for thread in threads {
+                    for (thread, fresh) in threads.into_iter().zip(fresh) {
                         GroupRow {
                             key: "{thread.id}",
                             label: view::group_label(&thread, now, &zone),
                             thread,
+                            fresh,
                         }
                     }
                 }
@@ -244,8 +287,9 @@ fn Group(name: &'static str, threads: Vec<Arc<Thread>>) -> Element {
     }
 }
 
+/// A one-line row in a section. A `fresh` row has a blue dot until opened.
 #[component]
-fn GroupRow(thread: Arc<Thread>, label: String) -> Element {
+fn GroupRow(thread: Arc<Thread>, label: String, fresh: bool) -> Element {
     let state = use_context::<AppState>();
     let selected_id = thread.id.clone();
     let selected = use_memo(move || state.selected.read().as_ref() == Some(&selected_id));
@@ -265,7 +309,22 @@ fn GroupRow(thread: Arc<Thread>, label: String) -> Element {
                 class: "flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-[5px] pr-1 pl-[30px] text-left hover:text-text",
                 class: if selected { "text-text" },
                 aria_current: selected,
-                onclick: move |_| state.select(Some(id.clone())),
+                onclick: {
+                    let thread = Arc::clone(&thread);
+                    move |_| {
+                        if fresh {
+                            state.open_todo_thread(&thread);
+                        }
+                        state.select(Some(id.clone()));
+                    }
+                },
+                if fresh {
+                    span {
+                        class: "absolute left-[17px] size-1.5 rounded-full bg-link",
+                        "aria-hidden": "true",
+                    }
+                    span { class: "sr-only", "New: " }
+                }
                 span { class: "min-w-0 flex-1 truncate", "{thread.title}" }
                 span { class: "shrink-0 text-xs text-muted", "{label}" }
             }

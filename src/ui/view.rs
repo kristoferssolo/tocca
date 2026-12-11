@@ -10,8 +10,10 @@ use crate::{
     ui::time,
 };
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
+    collections::HashMap,
     mem::{Discriminant, discriminant},
     sync::Arc,
 };
@@ -194,6 +196,64 @@ pub fn unanswered(slack: &SlackThread) -> &[Message] {
         .rposition(|message| message.from_me)
         .map_or(0, |mine| mine.saturating_add(1));
     slack.messages.get(start..).unwrap_or_default()
+}
+
+/// What the user has seen of the Todo section, so new arrivals stand out. A
+/// Todo thread that changed after the user last opened it is unopened and
+/// gets a dot; the section's count shows those that also changed after the
+/// user last opened the section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoSeen {
+    /// Changes before this count as seen: the first launch
+    since: Timestamp,
+    /// When the user last opened the section
+    section_opened: Timestamp,
+    /// Threads the user opened, with the update they showed then
+    #[serde(default)]
+    threads: HashMap<ThreadId, Timestamp>,
+}
+
+impl TodoSeen {
+    /// Counts everything up to `now` as seen.
+    #[must_use]
+    pub fn new(now: Timestamp) -> Self {
+        Self {
+            since: now,
+            section_opened: now,
+            threads: HashMap::new(),
+        }
+    }
+
+    /// Whether `thread` changed after the user last opened it.
+    #[must_use]
+    pub fn is_unopened(&self, thread: &Thread) -> bool {
+        let opened = self
+            .threads
+            .get(&thread.id)
+            .map_or(self.since, |&opened| opened.max(self.since));
+        thread.updated_at > opened
+    }
+
+    /// Whether `thread` is unopened and also changed after the user last
+    /// opened the section.
+    #[must_use]
+    pub fn is_new(&self, thread: &Thread) -> bool {
+        self.is_unopened(thread) && thread.updated_at > self.section_opened
+    }
+
+    pub const fn open_section(&mut self, now: Timestamp) {
+        self.section_opened = now;
+    }
+
+    pub fn open_thread(&mut self, thread: &Thread) {
+        self.threads.insert(thread.id.clone(), thread.updated_at);
+    }
+
+    /// Forgets opened threads that are no longer in `todo`.
+    pub fn keep_only<'a>(&mut self, todo: impl IntoIterator<Item = &'a ThreadId>) {
+        let todo: std::collections::HashSet<&ThreadId> = todo.into_iter().collect();
+        self.threads.retain(|id, _| todo.contains(id));
+    }
 }
 
 /// Threads selected before and after the current one, for Back and Forward.
@@ -621,6 +681,39 @@ mod tests {
             (history.earlier.len(), history.new.len(), history.fold),
             (earlier, new, fold)
         );
+    }
+
+    #[test]
+    fn opening_the_section_clears_the_count_and_opening_a_thread_its_dot() {
+        let mut thread = fixture("Which migration goes first on Friday?");
+        thread.updated_at = ts("2026-12-10T12:00:00Z");
+        let mut seen = TodoSeen::new(ts("2026-12-10T11:00:00Z"));
+        assert!(seen.is_new(&thread) && seen.is_unopened(&thread));
+
+        seen.open_section(ts("2026-12-10T12:10:00Z"));
+        assert!(!seen.is_new(&thread), "the count clears");
+        assert!(seen.is_unopened(&thread), "the dot stays");
+
+        seen.open_thread(&thread);
+        assert!(!seen.is_unopened(&thread));
+
+        thread.updated_at = ts("2026-12-10T12:30:00Z");
+        assert!(seen.is_new(&thread), "a later change counts again");
+
+        seen.keep_only([]);
+        thread.updated_at = ts("2026-12-10T10:00:00Z");
+        assert!(
+            !seen.is_unopened(&thread),
+            "changes before the first launch count as seen"
+        );
+    }
+
+    #[test]
+    fn todo_seen_survives_a_round_trip_through_json() {
+        let mut seen = TodoSeen::new(ts("2026-12-10T11:00:00Z"));
+        seen.open_thread(&fixture("Which migration goes first on Friday?"));
+        let json = assert_ok!(serde_json::to_string(&seen));
+        assert_eq!(assert_ok!(serde_json::from_str::<TodoSeen>(&json)), seen);
     }
 
     fn ticket_id(key: &str) -> ThreadId {

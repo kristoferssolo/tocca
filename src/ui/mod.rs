@@ -19,7 +19,7 @@ use crate::{
         sidebar::Sidebar,
         thread_panel::ThreadPanel,
         title_bar::TitleBar,
-        view::{History, Phase, Replay, Toast},
+        view::{History, Phase, Replay, Toast, TodoSeen},
     },
 };
 use dioxus::{core::spawn_forever, prelude::*};
@@ -31,6 +31,12 @@ const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const SIDEBAR_MOTION_JS: Asset = asset!("/assets/sidebar-motion.js");
 const TOOLTIP_JS: Asset = asset!("/assets/tooltip.js");
 const THREAD_SCROLL_JS: Asset = asset!("/assets/thread-scroll.js");
+
+/// Where the webview keeps [`TodoSeen`], so it lasts across restarts.
+const LOAD_TODO_SEEN_SCRIPT: &str =
+    "return JSON.parse(localStorage.getItem('tocca.todo-seen') ?? 'null');";
+const SAVE_TODO_SEEN_SCRIPT: &str =
+    "localStorage.setItem('tocca.todo-seen', JSON.stringify(await dioxus.recv())); return true;";
 
 /// Waits as long as the Undo toast stays up. A webview timer works on every
 /// renderer, where a Rust timer would need a runtime per platform.
@@ -88,6 +94,8 @@ struct AppState {
     sidebar_open: Signal<bool>,
     /// Threads selected before and after this one, for Back and Forward
     history: Signal<History>,
+    /// `None` until it loads from the webview's storage
+    todo_seen: Signal<Option<TodoSeen>>,
 }
 
 impl AppState {
@@ -96,6 +104,34 @@ impl AppState {
         self.history.write().visit(from, id.as_ref());
         self.selected.set(id);
         self.standup.set(Standup::Closed);
+    }
+
+    /// Clears the Todo count, and forgets opened threads that left `todo`.
+    fn open_todo(mut self, todo: &[ThreadId]) {
+        if let Some(seen) = self.todo_seen.write().as_mut() {
+            seen.open_section(Timestamp::now());
+            seen.keep_only(todo);
+        }
+        self.save_todo_seen();
+    }
+
+    /// Clears one Todo thread's dot.
+    fn open_todo_thread(mut self, thread: &Thread) {
+        if let Some(seen) = self.todo_seen.write().as_mut() {
+            seen.open_thread(thread);
+        }
+        self.save_todo_seen();
+    }
+
+    fn save_todo_seen(self) {
+        let Some(seen) = self.todo_seen.peek().clone() else {
+            return;
+        };
+        spawn_forever(async move {
+            let eval = document::eval(SAVE_TODO_SEEN_SCRIPT);
+            let _ = eval.send(seen);
+            let _ = eval.join::<bool>().await;
+        });
     }
 
     fn go_back(self) {
@@ -331,6 +367,7 @@ fn Shell(inbox: Inbox) -> Element {
     let toast = use_signal(Toast::default);
     let sidebar_open = use_signal(|| true);
     let history = use_signal(History::default);
+    let todo_seen = use_signal(|| None);
     let state = use_context_provider(|| AppState {
         inbox,
         selected,
@@ -341,6 +378,23 @@ fn Shell(inbox: Inbox) -> Element {
         toast,
         sidebar_open,
         history,
+        todo_seen,
+    });
+    // The first launch counts what is already in Todo as seen.
+    use_future(move || async move {
+        let stored = document::eval(LOAD_TODO_SEEN_SCRIPT)
+            .join::<Option<TodoSeen>>()
+            .await
+            .ok()
+            .flatten();
+        let first_launch = stored.is_none();
+        let mut todo_seen = state.todo_seen;
+        todo_seen.set(Some(
+            stored.unwrap_or_else(|| TodoSeen::new(Timestamp::now())),
+        ));
+        if first_launch {
+            state.save_todo_seen();
+        }
     });
     // Live updates: in-process desktop waits directly on the sync service
     // watch channel with no 25-second timeout; remote clients long-poll.
@@ -554,6 +608,7 @@ mod tests {
         let toast = use_signal(Toast::default);
         let sidebar_open = use_signal(|| true);
         let history = use_signal(History::default);
+        let todo_seen = use_signal(|| None);
         let state = use_context_provider(|| AppState {
             inbox,
             selected,
@@ -564,6 +619,7 @@ mod tests {
             toast,
             sidebar_open,
             history,
+            todo_seen,
         });
         *handle.borrow_mut() = Some(state);
         rsx! {
