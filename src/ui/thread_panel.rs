@@ -2,7 +2,7 @@
 
 use crate::{
     api::StandupDraft,
-    domain::{Action, Context, Message, Note, SlackThread, ThreadId},
+    domain::{Action, Context, Discussion, Message, Note, SlackThread, ThreadId},
     mrkdwn::{self, Block, Span},
     ui::{
         AppState, Standup,
@@ -60,13 +60,16 @@ fn ContextBlock(context: Context, action: Option<Action>) -> Element {
     let status = view::status(&context);
     match context {
         Context::Ticket(ticket) => rsx! {
-            ContextHeader {
-                icon,
-                name: ticket.key.to_string(),
-                url: ticket.url,
-                mono: true,
-                status,
-                action,
+            div {
+                ContextHeader {
+                    icon,
+                    name: ticket.key.to_string(),
+                    url: ticket.url.clone(),
+                    mono: true,
+                    status,
+                    action,
+                }
+                TicketDiscussion { discussion: ticket.discussion, url: ticket.url }
             }
         },
         Context::PullRequest(pr) => {
@@ -81,7 +84,7 @@ fn ContextBlock(context: Context, action: Option<Action>) -> Element {
                         status,
                         action,
                     }
-                    Messages { messages: pr.unanswered }
+                    Messages { messages: pr.unanswered, ruled: false }
                 }
             }
         }
@@ -205,9 +208,43 @@ fn ContextHeader(
     }
 }
 
-/// Messages that still wait on the user, under their context.
+/// A ticket's description, then its latest comments below a rule, with a
+/// link to the ticket standing in for older ones.
 #[component]
-fn Messages(messages: Vec<Message>) -> Element {
+fn TicketDiscussion(discussion: Discussion, url: String) -> Element {
+    let blocks = mrkdwn::parse(&discussion.description);
+    let described = !blocks.is_empty();
+    let earlier = match discussion.earlier {
+        0 => None,
+        1 => Some("1 earlier comment in Jira".to_owned()),
+        count => Some(format!("{count} earlier comments in Jira")),
+    };
+    rsx! {
+        if described {
+            div { class: "flex flex-col gap-1.5 pt-3 text-[14px] leading-[1.6] [overflow-wrap:anywhere]",
+                for (index, block) in blocks.into_iter().enumerate() {
+                    MessageBlock { key: "{index}", block }
+                }
+            }
+        }
+        if let Some(earlier) = earlier {
+            a {
+                class: "block pt-4 text-xs text-muted hover:text-text",
+                href: "{url}",
+                "{earlier}"
+            }
+        }
+        Messages {
+            messages: discussion.comments,
+            ruled: described && discussion.earlier == 0,
+        }
+    }
+}
+
+/// Messages under their context: a pull request's unanswered review
+/// comments or a ticket's comments. `ruled` draws a rule above the first.
+#[component]
+fn Messages(messages: Vec<Message>, ruled: bool) -> Element {
     let now = Timestamp::now();
     let headers: Vec<bool> = (0..messages.len())
         .map(|index| view::starts_group(&messages, index))
@@ -219,7 +256,7 @@ fn Messages(messages: Vec<Message>) -> Element {
                 message,
                 now,
                 header,
-                rule: header && index > 0,
+                rule: header && (index > 0 || ruled),
             }
         }
     }
