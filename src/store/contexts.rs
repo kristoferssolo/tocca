@@ -249,6 +249,7 @@ mod tests {
 
     fn slack_thread(channel_id: &str, thread_ts: &str, text: &str) -> Context {
         Context::Slack(SlackThread {
+            skipped: 0,
             channel_id: channel_id.to_owned(),
             channel_name: "backend-ops".to_owned(),
             kind: ChannelKind::Channel,

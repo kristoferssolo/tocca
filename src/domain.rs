@@ -272,10 +272,14 @@ pub struct SlackThread {
     pub kind: ChannelKind,
     pub thread_ts: String,
     pub permalink: String,
-    /// The most recent messages, oldest first.
+    /// The most recent messages, oldest first, led by the thread's root
+    /// message when it has replies.
     pub messages: Vec<Message>,
     /// The ticket named in the thread, if any.
     pub ticket: Option<TicketKey>,
+    /// Messages dropped between the first message and the kept ones.
+    #[serde(default)]
+    pub skipped: usize,
 }
 
 /// Something the user wrote down, such as an office conversation.

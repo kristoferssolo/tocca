@@ -123,6 +123,7 @@ mod tests {
             ),
         ];
         Context::Slack(SlackThread {
+            skipped: 0,
             channel_id: "channel".to_owned(),
             channel_name: "support".to_owned(),
             kind: ChannelKind::Channel,

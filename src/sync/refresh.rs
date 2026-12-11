@@ -597,6 +597,7 @@ mod tests {
         let contexts = (1_u32..=200)
             .map(|idx| {
                 Context::Slack(SlackThread {
+                    skipped: 0,
                     channel_id: format!("C01OPS{idx:03}"),
                     channel_name: "backend-ops".to_owned(),
                     kind: ChannelKind::Channel,

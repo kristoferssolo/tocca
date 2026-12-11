@@ -600,6 +600,7 @@ mod tests {
 
     fn slack_reply(from_me: bool, second: i64) -> Context {
         Context::Slack(SlackThread {
+            skipped: 0,
             channel_id: "C-TOWERS".to_owned(),
             channel_name: "tower-planning".to_owned(),
             kind: ChannelKind::Channel,

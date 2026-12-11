@@ -106,9 +106,22 @@ pub fn ticket(messages: &[SlackMessage], projects: &[&str]) -> Option<TicketKey>
         .find_map(|message| TicketKey::find_in(&message.text, projects))
 }
 
-/// The last `count` of `messages`.
-pub fn most_recent(mut messages: Vec<SlackMessage>, count: usize) -> Vec<SlackMessage> {
-    messages.split_off(messages.len().saturating_sub(count))
+/// The last `count` of `messages`, oldest first. With `keep_root`, the first
+/// message stays and the ones right after it are dropped instead, and their
+/// number is returned; otherwise the returned number is zero.
+pub fn most_recent(
+    mut messages: Vec<SlackMessage>,
+    count: usize,
+    keep_root: bool,
+) -> (Vec<SlackMessage>, usize) {
+    let excess = messages.len().saturating_sub(count);
+    if !keep_root || excess == 0 || count == 0 {
+        return (messages.split_off(excess), 0);
+    }
+    let mut replies = messages.split_off(excess.saturating_add(1));
+    messages.truncate(1);
+    messages.append(&mut replies);
+    (messages, excess)
 }
 
 fn mention(segment: &str) -> Option<(&str, &str)> {
@@ -263,18 +276,21 @@ mod tests {
     }
 
     #[rstest]
-    #[case::fewer(2, 5, 2)]
-    #[case::more(7, 5, 5)]
+    #[case::fewer(2, false, &["0", "1"], 0)]
+    #[case::more(7, false, &["2", "3", "4", "5", "6"], 0)]
+    #[case::fewer_with_root(2, true, &["0", "1"], 0)]
+    #[case::more_with_root(7, true, &["0", "3", "4", "5", "6"], 2)]
     fn most_recent_keeps_the_newest(
         #[case] total: usize,
-        #[case] count: usize,
-        #[case] expected: usize,
+        #[case] keep_root: bool,
+        #[case] expected: &[&str],
+        #[case] expected_skipped: usize,
     ) {
         let messages: Vec<SlackMessage> = (0..total).map(|i| text(&i.to_string())).collect();
-        let newest = messages.last().unwrap().text.clone();
-        let kept = most_recent(messages, count);
-        assert_eq!(kept.len(), expected);
-        assert_eq!(kept.last().unwrap().text, newest);
+        let (kept, skipped) = most_recent(messages, 5, keep_root);
+        let texts: Vec<_> = kept.iter().map(|message| message.text.as_str()).collect();
+        assert_eq!(texts, expected);
+        assert_eq!(skipped, expected_skipped);
     }
 
     #[rstest]

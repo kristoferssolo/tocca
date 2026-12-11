@@ -205,7 +205,8 @@ impl SlackClient {
         };
         let permalink = self.permalink(&conversation.id, link_ts).await?;
         let ticket = messages::ticket(&messages, &self.project_prefixes());
-        let messages = messages::most_recent(messages, MAX_MESSAGES);
+        let (messages, skipped) =
+            messages::most_recent(messages, MAX_MESSAGES, !thread_ts.is_empty());
         let user_ids: Vec<_> = messages
             .iter()
             .flat_map(|message| {
@@ -229,6 +230,7 @@ impl SlackClient {
             permalink,
             messages,
             ticket,
+            skipped,
         }))
     }
 }
@@ -494,6 +496,7 @@ mod tests {
             threads,
             [
                 SlackThread {
+                    skipped: 0,
                     channel_id: "C0BILLING".to_owned(),
                     channel_name: "proj-billing".to_owned(),
                     kind: ChannelKind::Channel,
@@ -507,6 +510,7 @@ mod tests {
                     ticket: demo("DEMO-42"),
                 },
                 SlackThread {
+                    skipped: 0,
                     channel_id: "C0BILLING".to_owned(),
                     channel_name: "proj-billing".to_owned(),
                     kind: ChannelKind::Channel,
@@ -524,6 +528,7 @@ mod tests {
                     ticket: demo("DEMO-57"),
                 },
                 SlackThread {
+                    skipped: 0,
                     channel_id: "D0ADA".to_owned(),
                     channel_name: "ada".to_owned(),
                     kind: ChannelKind::DirectMessage,

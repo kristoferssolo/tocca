@@ -211,6 +211,7 @@ pub fn slack(
         .map_or(0, |first| first.at.as_second())
         .to_string();
     SlackThread {
+        skipped: 0,
         permalink: format!("https://brightmoor.slack.example/archives/{channel_id}/p{thread_ts}"),
         channel_id,
         channel_name: channel.to_owned(),
