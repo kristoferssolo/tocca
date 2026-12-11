@@ -104,7 +104,7 @@ fn add_thread(
                 .push(fact(thread, &details, window.recent_end, redactor));
             true
         }
-        ThreadState::Inbox | ThreadState::Waiting => {
+        ThreadState::Inbox | ThreadState::Todo | ThreadState::Waiting => {
             add_open_work(facts, thread, window.now, blocker_after, redactor)
         }
     }
@@ -122,7 +122,7 @@ fn add_open_work(
     let mut waiting = Vec::new();
     for context in &thread.contexts {
         match context.turn {
-            Turn::Mine => match my_work(&context.context) {
+            Turn::Mine | Turn::New => match my_work(&context.context) {
                 Some(MyWork::InProgress(detail)) => in_progress.push(detail),
                 Some(MyWork::UpNext(detail)) => up_next.push(detail),
                 None => {}

@@ -230,6 +230,8 @@ pub struct Groups {
     /// Most recently updated first.
     pub inbox: Vec<Arc<Thread>>,
     /// Most recently updated first.
+    pub todo: Vec<Arc<Thread>>,
+    /// Most recently updated first.
     pub waiting: Vec<Arc<Thread>>,
     /// Soonest to wake first.
     pub snoozed: Vec<Arc<Thread>>,
@@ -244,6 +246,7 @@ impl Groups {
         for thread in threads {
             let group = match thread.state {
                 ThreadState::Inbox => &mut groups.inbox,
+                ThreadState::Todo => &mut groups.todo,
                 ThreadState::Waiting => &mut groups.waiting,
                 ThreadState::Snoozed { .. } => &mut groups.snoozed,
                 ThreadState::Settled { .. } => &mut groups.settled,
@@ -253,6 +256,7 @@ impl Groups {
         groups
             .inbox
             .sort_by_key(|thread| Reverse(thread.updated_at));
+        groups.todo.sort_by_key(|thread| Reverse(thread.updated_at));
         groups
             .waiting
             .sort_by_key(|thread| Reverse(thread.updated_at));
@@ -267,7 +271,7 @@ impl Groups {
 const fn mark_time(state: ThreadState) -> Option<Timestamp> {
     match state {
         ThreadState::Snoozed { until: at } | ThreadState::Settled { at } => Some(at),
-        ThreadState::Inbox | ThreadState::Waiting => None,
+        ThreadState::Inbox | ThreadState::Todo | ThreadState::Waiting => None,
     }
 }
 
@@ -357,7 +361,9 @@ pub fn sync_errors(sources: &[SourceStatus]) -> String {
 #[must_use]
 pub fn group_label(thread: &Thread, now: Timestamp, zone: &TimeZone) -> String {
     match thread.state {
-        ThreadState::Inbox | ThreadState::Waiting => time::age(thread.updated_at, now),
+        ThreadState::Inbox | ThreadState::Todo | ThreadState::Waiting => {
+            time::age(thread.updated_at, now)
+        }
         ThreadState::Snoozed { until } => time::day(until, now, zone, true),
         ThreadState::Settled { at } => time::day(at, now, zone, false),
     }

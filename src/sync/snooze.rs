@@ -78,7 +78,10 @@ fn earliest_snooze(snapshot: &InboxSnapshot) -> Option<Timestamp> {
         .iter()
         .filter_map(|thread| match thread.state {
             ThreadState::Snoozed { until } => Some(until),
-            ThreadState::Inbox | ThreadState::Waiting | ThreadState::Settled { .. } => None,
+            ThreadState::Inbox
+            | ThreadState::Todo
+            | ThreadState::Waiting
+            | ThreadState::Settled { .. } => None,
         })
         .min()
 }

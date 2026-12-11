@@ -10,12 +10,13 @@
 //! standalone notes.
 //!
 //! In-progress tickets are the user's move unless an authored PR is open
-//! (including drafts). Backlog tickets wait, and completed tickets are done.
-//! Open authored PRs are the user's move when they are drafts, need a reply,
-//! have requested changes or failing checks, or are approved. Open review
-//! requests are the user's move while requested. Closed and merged PRs are
-//! done. A Slack thread is the user's move when someone else spoke last, and
-//! done when the user did or it is empty.
+//! (including drafts). Backlog tickets without an open PR are new asks, and
+//! completed tickets are done. Open authored PRs are the user's move when they
+//! are drafts, need a reply, have requested changes or failing checks, or are
+//! approved. Open review requests are new asks while requested. Closed and
+//! merged PRs are done. A Slack thread where someone else spoke last is a new
+//! ask until the user has posted in it, then the user's move; it is done when
+//! the user spoke last or it is empty.
 //! Attached notes are informational. Standalone notes are the user's move.
 //!
 //! An open, non-draft authored PR can prompt a ticket transition to the review
@@ -36,8 +37,9 @@
 //! mark.
 //!
 //! An active snooze takes precedence. A settled mark survives until newer
-//! activity makes the thread the user's move. Otherwise, actionable threads
-//! are in the inbox, all-done threads are settled, and the rest are waiting.
+//! activity makes the thread the user's move or a new ask. Otherwise,
+//! actionable threads are in the inbox, threads whose only open asks are new
+//! are to do, all-done threads are settled, and the rest are waiting.
 //!
 //! Titles prefer the ticket, PR, first Slack message, and note in that order.
 //! A message title takes up to 80 Unicode characters, including an ellipsis
@@ -226,13 +228,16 @@ fn context_turn(context: &Context, id: &ThreadId, has_open_pr: bool, step: &Tick
             (StatusCategory::Done, _) => Turn::Done,
             (_, TicketStep::Manual(_)) => Turn::Mine,
             (StatusCategory::InProgress, TicketStep::None) if !has_open_pr => Turn::Mine,
+            (StatusCategory::ToDo, TicketStep::None) if !has_open_pr => Turn::New,
             _ => Turn::Theirs,
         },
         Context::PullRequest(pr) => pr_turn(pr),
         // Having the last word is not waiting on anyone; a reply makes it the user's move
         Context::Slack(slack) => match slack.messages.last() {
-            Some(message) if !message.from_me => Turn::Mine,
-            _ => Turn::Done,
+            Some(message) if message.from_me => Turn::Done,
+            Some(_) if slack.messages.iter().any(|message| message.from_me) => Turn::Mine,
+            Some(_) => Turn::New,
+            None => Turn::Done,
         },
         Context::Note(note) if *id == ThreadId::for_note(&note.id) => Turn::Mine,
         Context::Note(_) => Turn::Done,
@@ -255,7 +260,7 @@ fn pr_turn(pr: &PullRequest) -> Turn {
         {
             Turn::Mine
         }
-        PrRole::Reviewer { requested: true } => Turn::Mine,
+        PrRole::Reviewer { requested: true } => Turn::New,
         _ => Turn::Theirs,
     }
 }
@@ -321,11 +326,12 @@ fn thread_state(
     updated_at: Timestamp,
     now: Timestamp,
 ) -> ThreadState {
-    let is_my_move =
-        !actions.is_empty() || contexts.iter().any(|context| context.turn == Turn::Mine);
+    let has_turn = |turn| contexts.iter().any(|context| context.turn == turn);
+    let is_my_move = !actions.is_empty() || has_turn(Turn::Mine);
+    let is_new = has_turn(Turn::New);
     match mark {
         Some(Mark::Snoozed { until }) if until > now => return ThreadState::Snoozed { until },
-        Some(Mark::Settled { at }) if updated_at <= at || !is_my_move => {
+        Some(Mark::Settled { at }) if updated_at <= at || !(is_my_move || is_new) => {
             return ThreadState::Settled { at };
         }
         _ => {}
@@ -333,6 +339,8 @@ fn thread_state(
 
     if is_my_move {
         ThreadState::Inbox
+    } else if is_new {
+        ThreadState::Todo
     } else if contexts.iter().all(|context| context.turn == Turn::Done) {
         ThreadState::Settled { at: updated_at }
     } else {
@@ -439,7 +447,7 @@ mod tests {
     #[case::awaiting_review(Author, Open, Checks::Pending, Pending, false, Turn::Theirs)]
     #[case::merged(Author, Merged, Failing, Approved, true, Turn::Done)]
     #[case::closed(Author, Closed, Failing, ChangesRequested, true, Turn::Done)]
-    #[case::review_requested(Reviewer { requested: true }, Open, Passing, Pending, false, Turn::Mine)]
+    #[case::review_requested(Reviewer { requested: true }, Open, Passing, Pending, false, Turn::New)]
     #[case::review_submitted(Reviewer { requested: false }, Open, Failing, ChangesRequested, true, Turn::Theirs)]
     #[case::review_merged(Reviewer { requested: true }, Merged, Passing, Pending, false, Turn::Done)]
     #[case::review_closed(Reviewer { requested: true }, Closed, Passing, Pending, false, Turn::Done)]
@@ -471,7 +479,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::backlog(StatusCategory::ToDo, "Queued", &[], Turn::Theirs, None)]
+    #[case::backlog(StatusCategory::ToDo, "Queued", &[], Turn::New, None)]
     #[case::in_progress(StatusCategory::InProgress, "Building", &[], Turn::Mine, None)]
     #[case::done(StatusCategory::Done, "Done", &[], Turn::Done, None)]
     #[case::draft(StatusCategory::InProgress, "Building", &[Draft], Turn::Theirs, None)]
@@ -700,7 +708,7 @@ mod tests {
     #[rstest]
     #[case::in_qa("QA", None, None, true, ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::on_merge_off("QA", None, None, false, ThreadState::Waiting)]
-    #[case::reply_after_merge("QA", Some(slack_reply(false, 15)), None, true, ThreadState::Inbox)]
+    #[case::reply_after_merge("QA", Some(slack_reply(false, 15)), None, true, ThreadState::Todo)]
     #[case::own_reply_after_merge("QA", Some(slack_reply(true, 15)), None, true, ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::manual_transition("In review", None, None, true, ThreadState::Inbox)]
     #[case::open_pr(

@@ -57,8 +57,8 @@ fn conversations(at: Clock) -> [Thread; 4] {
                 "Should the welcome email wait until KYC passes?",
                 at.hours_ago(26),
             )],
-            Turn::Mine,
-            ThreadState::Inbox,
+            Turn::New,
+            ThreadState::Todo,
         ),
         slack_thread(
             "Anete",
@@ -404,6 +404,7 @@ mod tests {
         for thread in fixtures() {
             seen.insert(match thread.state {
                 ThreadState::Inbox => "inbox",
+                ThreadState::Todo => "todo",
                 ThreadState::Waiting => "waiting",
                 ThreadState::Snoozed { .. } => "snoozed",
                 ThreadState::Settled { .. } => "settled",
@@ -428,6 +429,7 @@ mod tests {
         }
         let expected = HashSet::from([
             "inbox",
+            "todo",
             "waiting",
             "snoozed",
             "settled",
@@ -443,17 +445,17 @@ mod tests {
     }
 
     /// Mirrors the rule in [`ThreadState`]: the inbox holds threads with at
-    /// least one context that is the user's move, and waiting holds the rest.
+    /// least one context that is the user's move, to do holds threads whose
+    /// open asks are new, and waiting holds the rest.
     #[test]
     fn derived_states_match_the_turns() {
         for thread in fixtures() {
-            let mine = thread
-                .contexts
-                .iter()
-                .any(|context| context.turn == Turn::Mine);
+            let has = |turn| thread.contexts.iter().any(|context| context.turn == turn);
+            let (mine, new) = (has(Turn::Mine), has(Turn::New));
             match thread.state {
                 ThreadState::Inbox => assert!(mine, "{}", thread.id),
-                ThreadState::Waiting => assert!(!mine, "{}", thread.id),
+                ThreadState::Todo => assert!(!mine && new, "{}", thread.id),
+                ThreadState::Waiting => assert!(!mine && !new, "{}", thread.id),
                 ThreadState::Snoozed { .. } | ThreadState::Settled { .. } => {}
             }
         }

@@ -153,6 +153,7 @@ mod tests {
     #[rstest]
     #[case::latest_from_me(&[false, true], Turn::Done, ThreadState::Settled { at: time(3) })]
     #[case::latest_from_someone_else(&[true, false], Turn::Mine, ThreadState::Inbox)]
+    #[case::never_answered(&[false, false], Turn::New, ThreadState::Todo)]
     fn follows_last_slack_speaker(
         #[case] speakers: &[bool],
         #[case] turn: Turn,

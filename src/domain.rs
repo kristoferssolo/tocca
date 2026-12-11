@@ -121,6 +121,9 @@ pub struct NoteId(pub String);
 pub enum Turn {
     /// The user owes something: a reply, a review, a fix, or a status change.
     Mine,
+    /// An ask the user has not taken up yet: a ticket not started, a Slack
+    /// thread they have not answered, or a review request.
+    New,
     /// Someone else owes the next move.
     Theirs,
     /// Nothing is left to do.
@@ -330,6 +333,8 @@ pub enum Mark {
 pub enum ThreadState {
     /// At least one context is the user's move.
     Inbox,
+    /// Nothing is in motion, but an ask the user has not taken up waits.
+    Todo,
     /// Every open context waits on someone else.
     Waiting,
     Snoozed {

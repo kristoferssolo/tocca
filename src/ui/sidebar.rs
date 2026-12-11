@@ -79,6 +79,7 @@ pub fn Sidebar() -> Element {
             div {
                 class: "max-h-[45%] shrink-0 overflow-y-auto pt-1.5",
                 "data-motion-scroll": "",
+                Group { name: "Todo", threads: groups.todo.clone() }
                 Group { name: "Waiting", threads: groups.waiting.clone() }
                 Group { name: "Snoozed", threads: groups.snoozed.clone() }
                 Group { name: "Settled", threads: groups.settled.clone() }
