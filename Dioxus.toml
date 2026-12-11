@@ -2,3 +2,8 @@
 
 [web.app]
 title = "tocca"
+
+# Made from icons/icon.svg: the app icons sit on Apple's 824/1024 grid,
+# assets/favicon.ico runs edge to edge.
+[bundle]
+icon = ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns"]
