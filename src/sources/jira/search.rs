@@ -2,8 +2,10 @@
 //! deprecated `/rest/api/3/search`. It pages with an opaque `nextPageToken`
 //! instead of `startAt`, and returns only issue ids unless `fields` names more.
 
+use dioxus::logger::tracing::warn;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
     domain::{StatusCategory, Ticket, TicketKey},
@@ -54,8 +56,9 @@ impl<'a> SearchRequest<'a> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchPage {
+    // Decode each entry separately so a malformed issue cannot hide its page
     #[serde(default)]
-    pub issues: Vec<Issue>,
+    issues: Vec<Value>,
     next_page_token: Option<String>,
     is_last: Option<bool>,
 }
@@ -69,10 +72,27 @@ impl SearchPage {
         }
         self.next_page_token.as_deref()
     }
+
+    /// Converts valid issues to tickets and warns about skipped issues
+    pub fn into_tickets(self, site: &str) -> impl Iterator<Item = Ticket> {
+        self.issues.into_iter().filter_map(move |issue| {
+            let result = Issue::deserialize(&issue)
+                .map_err(JiraError::Decode)
+                .and_then(|issue| ticket(site, issue));
+            match result {
+                Ok(ticket) => Some(ticket),
+                Err(error) => {
+                    let issue_key = issue.get("key").and_then(Value::as_str);
+                    warn!(issue_key, ?error, "Skipping malformed Jira issue");
+                    None
+                }
+            }
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Issue {
+struct Issue {
     key: String,
     fields: IssueFields,
 }
@@ -98,7 +118,7 @@ struct StatusCategoryRef {
 
 /// Maps a search result to a ticket. `site` is the base URL without a
 /// trailing slash, used to build the ticket's browser link.
-pub fn ticket(site: &str, issue: Issue) -> Result<Ticket, JiraError> {
+fn ticket(site: &str, issue: Issue) -> Result<Ticket, JiraError> {
     let Issue { key, fields } = issue;
     let key = TicketKey::parse(&key).ok_or(JiraError::InvalidTicketKey(key))?;
     let Some(category) = category(&fields.status.status_category.key) else {
@@ -132,7 +152,7 @@ fn category(key: &str) -> Option<StatusCategory> {
 mod tests {
     use std::assert_matches;
 
-    use claims::assert_ok;
+    use claims::assert_some;
     use rstest::rstest;
     use serde_json::json;
 
@@ -163,11 +183,7 @@ mod tests {
     #[test]
     fn issues_map_to_tickets() {
         let page: SearchPage = serde_json::from_str(PAGE_1).unwrap();
-        let tickets: Vec<Ticket> = page
-            .issues
-            .into_iter()
-            .map(|issue| ticket(SITE, issue).unwrap())
-            .collect();
+        let tickets: Vec<Ticket> = page.into_tickets(SITE).collect();
         assert_eq!(
             tickets,
             [
@@ -194,8 +210,7 @@ mod tests {
     #[test]
     fn done_issues_keep_their_status_name() {
         let page: SearchPage = serde_json::from_str(PAGE_2).unwrap();
-        let [issue] = <[Issue; 1]>::try_from(page.issues).unwrap();
-        let ticket = assert_ok!(ticket(SITE, issue));
+        let ticket = assert_some!(page.into_tickets(SITE).next());
         assert_eq!(ticket.status, "Done");
         assert_eq!(ticket.category, StatusCategory::Done);
     }

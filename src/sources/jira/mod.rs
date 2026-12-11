@@ -68,13 +68,12 @@ impl JiraClient {
 
     /// Tickets assigned to the account that are not done, plus those that
     /// moved to a done status within the last `done_within_days` days, most
-    /// recently updated first. Reads every page of results.
+    /// recently updated first. Reads every page of results, logging and
+    /// skipping individual issues that cannot be converted to tickets.
     ///
     /// # Errors
     ///
-    /// Any [`JiraError`] from a request, or a mapping error if an issue has a
-    /// key or status category tocca cannot represent. One such issue fails
-    /// the whole call rather than hiding the ticket.
+    /// Returns a [`JiraError`] if a request fails or its page cannot be decoded.
     pub async fn assigned_tickets(&self, done_within_days: u32) -> Result<Vec<Ticket>, JiraError> {
         let jql = search::assigned_jql(done_within_days);
         let mut tickets = Vec::new();
@@ -85,9 +84,7 @@ impl JiraClient {
                 .send_for_json(self.http.post(self.url(SEARCH_PATH)).json(&request))
                 .await?;
             next_page_token = page.next_page_token().map(str::to_owned);
-            for issue in page.issues {
-                tickets.push(search::ticket(&self.site, issue)?);
-            }
+            tickets.extend(page.into_tickets(&self.site));
             if next_page_token.is_none() {
                 return Ok(tickets);
             }
@@ -163,9 +160,9 @@ impl fmt::Debug for JiraClient {
 mod tests {
     use std::assert_matches;
 
-    use claims::assert_ok;
+    use claims::{assert_ok, assert_some};
     use rstest::{fixture, rstest};
-    use serde_json::json;
+    use serde_json::{Value, json};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{body_json, header, method, path},
@@ -178,7 +175,7 @@ mod tests {
     const JQL: &str = "assignee = currentUser() AND (statusCategory != Done OR \
                        statusCategoryChangedDate >= -14d) ORDER BY updated DESC";
 
-    fn fixture_json(name: &str) -> serde_json::Value {
+    fn fixture_json(name: &str) -> Value {
         let path = format!("{}/tests/fixtures/jira/{name}", env!("CARGO_MANIFEST_DIR"));
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
@@ -235,6 +232,38 @@ mod tests {
         let keys: Vec<&str> = tickets.iter().map(|ticket| ticket.key.as_str()).collect();
         assert_eq!(keys, ["DEMO-42", "DEMO-57", "DEMO-31"]);
         assert_eq!(tickets[0].url, format!("{}/browse/DEMO-42", server.uri()));
+    }
+
+    #[rstest]
+    #[case::invalid_key("/key", json!("DEMO_OPS-1"))]
+    #[case::unknown_status_category("/fields/status/statusCategory/key", json!("undefined"))]
+    #[case::invalid_timestamp("/fields/updated", json!("yesterday"))]
+    #[tokio::test]
+    async fn assigned_tickets_skips_bad_issues(
+        #[future(awt)] server: MockServer,
+        #[case] field: &str,
+        #[case] invalid: Value,
+    ) {
+        let mut page = fixture_json("search_page_1.json");
+        let issues = assert_some!(page.get_mut("issues").and_then(Value::as_array_mut));
+        let mut issue = assert_some!(issues.first()).clone();
+        *assert_some!(issue.pointer_mut("/key")) = json!("DEMO-1");
+        *assert_some!(issue.pointer_mut(field)) = invalid;
+        issues.insert(1, issue);
+        Mock::given(method("POST"))
+            .and(path(SEARCH_PATH))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "isLast": true, "issues": issues })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let tickets = assert_ok!(client(&server).assigned_tickets(14).await);
+
+        let keys: Vec<&str> = tickets.iter().map(|ticket| ticket.key.as_str()).collect();
+        assert_eq!(keys, ["DEMO-42", "DEMO-57"]);
     }
 
     #[rstest]
