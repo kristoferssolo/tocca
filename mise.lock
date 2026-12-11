@@ -107,9 +107,9 @@ backend = "cargo:cargo-audit"
 specifiers = ["0.23.0"]
 
 [[tools."cargo:dioxus-cli"]]
-version = "0.7.11"
+version = "0.7.10"
 backend = "cargo:dioxus-cli"
-specifiers = ["0.7.11"]
+specifiers = ["0.7.10"]
 
 [[tools."cargo:sleek"]]
 version = "0.5.0"
