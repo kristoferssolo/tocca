@@ -2,6 +2,8 @@
 //! that are waiting on the user.
 
 pub mod api;
+#[cfg(feature = "config")]
+pub mod config;
 pub mod domain;
 pub mod engine;
 #[cfg(feature = "server")]

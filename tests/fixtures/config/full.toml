@@ -1,0 +1,31 @@
+poll_interval_seconds = 45
+database_path = "state/review.sqlite3"
+
+[jira]
+site_url = "https://jira.example.test"
+account_email = "reader@example.test"
+project_prefixes = ["DEMO2", "ops"]
+done_within_days = 21
+
+[github]
+api_base = "https://forge.example.test/api"
+organization = "example-engineering"
+login = "example_reader"
+merged_within_days = 10
+
+[slack]
+api_base = "https://chat.example.test/api"
+user_id = "W9876543210"
+review_channel_id = "G0123456789"
+lookback_days = 2
+
+[workflow]
+review_status = "Peer review"
+after_merge_status = "Verify"
+
+[standup]
+weekdays = ["monday", "wednesday", "friday"]
+local_time = "10:15"
+time_zone = "Europe/Riga"
+claude_path = "~/.local/bin/claude"
+model = "haiku"

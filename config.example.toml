@@ -1,0 +1,43 @@
+# Copy to ~/.config/tocca/config.toml and replace the example account details.
+# Enter tokens interactively with tocca auth jira, tocca auth github, and
+# tocca auth slack once the binary exposes those commands.
+
+# Seconds between polls. Positive integer, defaults to 300.
+poll_interval_seconds = 300
+
+# Default shown. Relative paths are resolved beside this config file.
+database_path = "~/Library/Application Support/tocca/tocca.sqlite3"
+
+[jira]
+site_url = "https://example.atlassian.net" # Required
+account_email = "developer@example.com" # Required
+# Jira keys with these prefixes can link otherwise separate inbox contexts.
+# Defaults to an empty list.
+project_prefixes = ["DEMO", "OPS2"]
+done_within_days = 14 # Positive integer, defaults to 14
+
+[github]
+# Default shown. The client appends /graphql.
+api_base = "https://api.github.com"
+organization = "example-team" # Required
+login = "example-dev" # Required
+merged_within_days = 14 # Positive integer, defaults to 14
+
+[slack]
+api_base = "https://slack.com/api" # Default
+user_id = "U0123456789" # Required
+review_channel_id = "C0987654321" # Required
+lookback_days = 7 # Positive integer, defaults to 7
+
+[workflow]
+review_status = "In review" # Default
+after_merge_status = "QA" # Default
+
+[standup]
+# Defaults shown for weekdays, local time, and time zone.
+weekdays = ["monday", "thursday"]
+local_time = "10:00"
+time_zone = "Europe/Riga"
+# A bare command uses PATH. Relative paths are resolved beside this file.
+claude_path = "claude" # Default
+model = "sonnet" # Default
