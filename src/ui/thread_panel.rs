@@ -8,7 +8,7 @@ use crate::{
         badge::{Badge, BadgeMark},
         icons::{Glyph, Icon},
         sidebar::MarkButtons,
-        time,
+        time, use_replay,
         view::{self, ContextIcon},
     },
 };
@@ -22,22 +22,24 @@ pub fn ThreadPanel() -> Element {
     // Memoize the selected Arc<Thread> so updates to unrelated threads in
     // state.inbox short-circuit via Arc::ptr_eq and skip re-rendering the panel.
     let selected_thread = use_memo(move || state.selected_thread());
+    let thread = selected_thread();
+    let target = thread.as_ref().map(|thread| thread.id.clone());
+    // Cross-fades the panel whenever another thread is selected.
+    let swap = use_replay(target.clone()).class("swap-a", "swap-b");
     let standup = state.standup.read().clone();
     if standup != Standup::Closed {
         return rsx! {
-            main { class: "flex min-w-0 flex-1 flex-col bg-panel",
+            main { class: "swap-a flex min-w-0 flex-1 flex-col bg-canvas",
                 StandupPanel { standup }
             }
         };
     }
-    let thread = selected_thread();
-    let target = thread.as_ref().map(|thread| thread.id.clone());
     rsx! {
-        main { class: "flex min-w-0 flex-1 flex-col bg-panel",
-            if let Some(thread) = thread {
-                Header { thread: Arc::clone(&thread) }
-                div { class: "min-h-0 flex-1 overflow-y-auto",
-                    div { class: "mx-auto max-w-[720px] space-y-5 px-6 pt-2 pb-6",
+        main { class: "flex min-w-0 flex-1 flex-col bg-canvas",
+            div { class: "min-h-0 flex-1 overflow-y-auto",
+                if let Some(thread) = thread {
+                    div { class: "mx-auto max-w-[720px] space-y-7 px-10 pt-7 pb-6 {swap}",
+                        Header { thread: Arc::clone(&thread) }
                         for context in &thread.contexts {
                             ContextBlock {
                                 key: "{view::context_key(&context.context)}",
@@ -47,8 +49,6 @@ pub fn ThreadPanel() -> Element {
                         }
                     }
                 }
-            } else {
-                div { class: "flex-1" }
             }
             Composer { key: "{target:?}", target }
         }
@@ -57,11 +57,15 @@ pub fn ThreadPanel() -> Element {
 
 #[component]
 fn Header(thread: Arc<Thread>) -> Element {
+    let subtitle = view::row_subtitle(&thread);
     rsx! {
-        div { class: "flex items-center gap-2.5 px-5 py-3",
+        div { class: "flex items-center gap-2.5",
             BadgeMark { badge: Badge::for_thread(&thread) }
-            h1 { class: "min-w-0 truncate text-sm font-medium text-white", "{thread.title}" }
-            span { class: "ml-auto",
+            h1 { class: "min-w-0 truncate text-xl font-semibold tracking-[-0.01em] text-text",
+                "{thread.title}"
+            }
+            span { class: "shrink-0 text-muted", "{subtitle}" }
+            span { class: "ml-auto shrink-0",
                 MarkButtons { id: thread.id.clone(), state: thread.state }
             }
         }
@@ -192,10 +196,12 @@ fn ContextHeader(
     let state = use_context::<AppState>();
     let pending = action.is_some() && *state.pending_action.read() == action;
     rsx! {
-        div { class: "flex min-h-[26px] items-center gap-2.5",
-            Icon { glyph }
+        div { class: "flex min-h-[28px] items-center gap-2.5",
+            span { class: "text-muted",
+                Icon { glyph }
+            }
             a {
-                class: "hover:underline",
+                class: "font-semibold text-text hover:underline",
                 class: if mono { "font-mono text-xs" },
                 href: "{url}",
                 "{name}"
@@ -204,7 +210,7 @@ fn ContextHeader(
             if let Some(action) = action {
                 button {
                     r#type: "button",
-                    class: "btn ml-auto",
+                    class: "btn btn-primary ml-auto",
                     disabled: pending,
                     onclick: move |_| state.perform(action.clone()),
                     if pending {
@@ -226,9 +232,9 @@ fn Messages(messages: Vec<Message>) -> Element {
         for (index, message) in messages.into_iter().enumerate() {
             div {
                 key: "{index}",
-                class: "flex items-baseline gap-2.5 py-0.5 pl-6",
-                span { class: "w-12 shrink-0 truncate text-muted", "{message.author.name}" }
-                span { class: "min-w-0 flex-1", "{message.text}" }
+                class: "flex items-baseline gap-3 pt-2.5 pl-6",
+                span { class: "w-14 shrink-0 truncate text-sidebar-muted", "{message.author.name}" }
+                span { class: "min-w-0 flex-1 leading-normal", "{message.text}" }
                 span { class: "shrink-0 text-xs text-muted", {time::age(message.at, now)} }
             }
         }
@@ -263,8 +269,8 @@ fn Composer(target: Option<ThreadId>) -> Element {
         }
     });
     rsx! {
-        div { class: "mx-auto w-full max-w-[720px] px-6 pb-[18px]",
-            div { class: "flex items-center gap-2 rounded-[14px] bg-field py-2 pr-2 pl-3.5",
+        div { class: "mx-auto w-full max-w-[720px] px-10 pb-[18px]",
+            div { class: "flex items-center gap-2 rounded-lg border border-border-strong bg-control py-1.5 pr-1.5 pl-3",
                 input {
                     class: "min-w-0 flex-1 bg-transparent py-1 text-text outline-none placeholder:text-muted",
                     aria_label: placeholder,
@@ -302,13 +308,13 @@ fn StandupPanel(standup: Standup) -> Element {
     };
     let text = draft.as_ref().map(StandupDraft::text);
     rsx! {
-        div { class: "flex items-center gap-2.5 px-5 py-3",
-            h1 { class: "text-sm font-medium text-white", "Standup draft" }
-            span { class: "ml-auto flex items-center gap-0.5",
+        div { class: "mx-auto flex w-full max-w-[720px] items-center gap-2.5 px-10 pt-7 pb-2",
+            h1 { class: "text-xl font-semibold tracking-[-0.01em] text-text", "Standup draft" }
+            span { class: "ml-auto flex items-center gap-1.5",
                 if let Some(text) = text {
                     button {
                         r#type: "button",
-                        class: "btn-text",
+                        class: "btn",
                         onclick: move |_| {
                             let text = text.clone();
                             async move {
@@ -327,7 +333,7 @@ fn StandupPanel(standup: Standup) -> Element {
                 }
                 button {
                     r#type: "button",
-                    class: "btn-text",
+                    class: "btn",
                     onclick: move |_| {
                         let mut standup = state.standup;
                         standup.set(Standup::Closed);
@@ -337,7 +343,7 @@ fn StandupPanel(standup: Standup) -> Element {
             }
         }
         div { class: "min-h-0 flex-1 overflow-y-auto",
-            div { class: "mx-auto max-w-[720px] space-y-5 px-6 pt-2 pb-6",
+            div { class: "mx-auto max-w-[720px] space-y-5 px-10 pt-5 pb-6",
                 match draft {
                     None => rsx! {
                         p { class: "text-muted", "Drafting…" }
@@ -364,7 +370,7 @@ fn DraftItem(number: u8, text: String) -> Element {
     rsx! {
         div { class: "flex items-baseline gap-2.5",
             span { class: "text-muted", "{number}." }
-            p { class: "min-w-0 flex-1 text-white", "{text}" }
+            p { class: "min-w-0 flex-1 text-text", "{text}" }
         }
     }
 }

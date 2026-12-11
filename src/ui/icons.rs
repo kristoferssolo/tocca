@@ -14,7 +14,8 @@ pub enum Glyph {
     Pencil,
     Clock,
     Check,
-    Hourglass,
+    ChevronRight,
+    Undo,
     Plus,
     ArrowUp,
     Standup,
@@ -97,11 +98,12 @@ fn shape(glyph: Glyph) -> Element {
         Glyph::Check => rsx! {
             path { d: "M20 6 9 17l-5-5" }
         },
-        Glyph::Hourglass => rsx! {
-            path { d: "M5 22h14" }
-            path { d: "M5 2h14" }
-            path { d: "M17 22v-4.2a2 2 0 0 0-.6-1.4L12 12l-4.4 4.4a2 2 0 0 0-.6 1.4V22" }
-            path { d: "M7 2v4.2a2 2 0 0 0 .6 1.4L12 12l4.4-4.4a2 2 0 0 0 .6-1.4V2" }
+        Glyph::ChevronRight => rsx! {
+            path { d: "m9 6 6 6-6 6" }
+        },
+        Glyph::Undo => rsx! {
+            path { d: "M9 14 4 9l5-5" }
+            path { d: "M4 9h11a5 5 0 0 1 0 10h-3" }
         },
         Glyph::Standup => rsx! {
             rect {

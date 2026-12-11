@@ -5,7 +5,7 @@ use crate::{
     api::SourceStatus,
     domain::{
         Action, ChannelKind, Checks, Context, Message, PrRole, PrState, PullRequest,
-        ReviewDecision, SlackThread, Thread, ThreadContext, ThreadState, Turn,
+        ReviewDecision, SlackThread, Thread, ThreadContext, ThreadId, ThreadState, Turn,
     },
     ui::time,
 };
@@ -118,6 +118,21 @@ pub fn subject(thread: &Thread) -> Subject {
             Context::Ticket(_) | Context::Note(_) => None,
         })
         .unwrap_or_default()
+}
+
+/// The muted second line of a sidebar row: the project, then the subject's
+/// key and person, joined by ` · `. A thread with none of them is a `Note`.
+#[must_use]
+pub fn row_subtitle(thread: &Thread) -> String {
+    let Subject { key, person } = subject(thread);
+    let parts: Vec<String> = [thread.project.clone(), key, person]
+        .into_iter()
+        .flatten()
+        .collect();
+    if parts.is_empty() {
+        return "Note".to_owned();
+    }
+    parts.join(" · ")
 }
 
 /// The muted status beside a context's name.
@@ -308,10 +323,105 @@ pub fn group_label(thread: &Thread, now: Timestamp, zone: &TimeZone) -> String {
     }
 }
 
+/// Which of two identical CSS animations an element runs. Switching from one
+/// to the other restarts the animation, which re-adding the same class does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Phase {
+    /// Nothing has changed yet, so nothing animates on first render.
+    #[default]
+    Idle,
+    A,
+    B,
+}
+
+impl Phase {
+    /// `a` or `b` for the current phase, empty while idle.
+    #[must_use]
+    pub const fn class(self, a: &'static str, b: &'static str) -> &'static str {
+        match self {
+            Self::Idle => "",
+            Self::A => a,
+            Self::B => b,
+        }
+    }
+
+    const fn flip(self) -> Self {
+        match self {
+            Self::Idle | Self::B => Self::A,
+            Self::A => Self::B,
+        }
+    }
+}
+
+/// Remembers a rendered value and flips its [`Phase`] each time it changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replay<T> {
+    value: T,
+    phase: Phase,
+}
+
+impl<T: PartialEq> Replay<T> {
+    #[must_use]
+    pub const fn new(value: T) -> Self {
+        Self {
+            value,
+            phase: Phase::Idle,
+        }
+    }
+
+    /// Records the value of this render and returns the phase to show.
+    pub fn observe(&mut self, value: T) -> Phase {
+        if value != self.value {
+            self.value = value;
+            self.phase = self.phase.flip();
+        }
+        self.phase
+    }
+}
+
+/// The Undo toast at the bottom of the sidebar. A hidden toast keeps its text
+/// so it can fade out with it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Toast {
+    /// Counts toasts, so a timer started for an older one leaves a newer one up.
+    pub serial: u64,
+    pub text: String,
+    /// The thread that Undo returns to the inbox.
+    pub thread: Option<ThreadId>,
+    pub visible: bool,
+}
+
+impl Toast {
+    /// Shows `text` for `thread` and returns the serial to [`Self::expire`] it with.
+    pub fn show(&mut self, text: String, thread: ThreadId) -> u64 {
+        self.serial = self.serial.wrapping_add(1);
+        self.text = text;
+        self.thread = Some(thread);
+        self.visible = true;
+        self.serial
+    }
+
+    /// Hides the toast if it is still the one numbered `serial`.
+    pub const fn expire(&mut self, serial: u64) {
+        if self.serial == serial {
+            self.visible = false;
+        }
+    }
+
+    /// Hides the toast and returns the thread to undo, if it is showing.
+    pub fn undo(&mut self) -> Option<ThreadId> {
+        if !self.visible {
+            return None;
+        }
+        self.visible = false;
+        self.thread.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures;
+    use crate::{domain::NoteId, fixtures};
     use claims::{assert_ok, assert_some};
     use rstest::rstest;
 
@@ -359,6 +469,66 @@ mod tests {
             subject(&fixture("Should the welcome email wait until KYC passes?")).person,
             Some("Dace".to_owned())
         );
+    }
+
+    #[rstest]
+    #[case::ticket("Payment holds API", "ledger-api · ORB-2108")]
+    #[case::review("Retry failed webhook deliveries", "notify-service · #88 · Edgars")]
+    #[case::note("Dace, QA environment data", "Note")]
+    fn row_subtitles_join_project_key_and_person(#[case] title: &str, #[case] expected: &str) {
+        assert_eq!(row_subtitle(&fixture(title)), expected);
+    }
+
+    #[test]
+    fn replay_alternates_only_when_the_value_changes() {
+        let mut replay = Replay::new(3_usize);
+        let phases: Vec<Phase> = [3, 4, 4, 5, 2, 2]
+            .into_iter()
+            .map(|count| replay.observe(count))
+            .collect();
+        assert_eq!(
+            phases,
+            [
+                Phase::Idle,
+                Phase::A,
+                Phase::A,
+                Phase::B,
+                Phase::A,
+                Phase::A
+            ]
+        );
+    }
+
+    #[test]
+    fn an_older_toast_timer_leaves_a_newer_toast_up() {
+        let mut toast = Toast::default();
+        let first = toast.show(
+            "Settled one".to_owned(),
+            ThreadId::for_note(&NoteId("1".to_owned())),
+        );
+        let second = toast.show(
+            "Settled two".to_owned(),
+            ThreadId::for_note(&NoteId("2".to_owned())),
+        );
+        toast.expire(first);
+        assert!(toast.visible);
+        assert_eq!(toast.text, "Settled two");
+        toast.expire(second);
+        assert!(!toast.visible);
+        assert_eq!(toast.text, "Settled two");
+    }
+
+    #[test]
+    fn undo_returns_the_thread_once_and_not_after_expiry() {
+        let thread = ThreadId::for_note(&NoteId("7".to_owned()));
+        let mut toast = Toast::default();
+        toast.show("Snoozed until tomorrow".to_owned(), thread.clone());
+        assert_eq!(toast.undo(), Some(thread.clone()));
+        assert_eq!(toast.undo(), None);
+
+        let serial = toast.show("Snoozed until tomorrow".to_owned(), thread);
+        toast.expire(serial);
+        assert_eq!(toast.undo(), None);
     }
 
     #[test]

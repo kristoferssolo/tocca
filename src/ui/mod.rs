@@ -14,14 +14,23 @@ mod view;
 use crate::{
     api::{self, Inbox, StandupDraft},
     domain::{Action, NoteId, Thread, ThreadId, ThreadState},
-    ui::{sidebar::Sidebar, thread_panel::ThreadPanel},
+    ui::{
+        sidebar::Sidebar,
+        thread_panel::ThreadPanel,
+        view::{Phase, Replay, Toast},
+    },
 };
 use dioxus::{core::spawn_forever, prelude::*};
 use jiff::{Timestamp, tz::TimeZone};
-use std::{future::Future, sync::Arc};
+use std::{cell::RefCell, future::Future, rc::Rc, sync::Arc};
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
+
+/// Waits as long as the Undo toast stays up. A webview timer works on every
+/// renderer, where a Rust timer would need a runtime per platform.
+const TOAST_TIMER_SCRIPT: &str =
+    "await new Promise((done) => setTimeout(done, 4000)); return true;";
 
 #[component]
 pub fn App() -> Element {
@@ -67,6 +76,7 @@ struct AppState {
     /// The action whose request is running
     pending_action: Signal<Option<Action>>,
     standup: Signal<Standup>,
+    toast: Signal<Toast>,
 }
 
 impl AppState {
@@ -129,13 +139,51 @@ impl AppState {
 
     fn snooze(mut self, id: ThreadId) {
         match time::snooze_until(Timestamp::now(), &TimeZone::system()) {
-            Ok(until) => self.request(api::snooze(id, until)),
+            Ok(until) => {
+                self.mark(
+                    api::snooze(id.clone(), until),
+                    id,
+                    "Snoozed until tomorrow".to_owned(),
+                );
+            }
             Err(error) => self.notice.set(Some(format!("Could not snooze: {error}"))),
         }
     }
 
     fn settle(self, id: ThreadId) {
-        self.request(api::settle(id));
+        let title = self
+            .inbox
+            .peek()
+            .threads
+            .iter()
+            .find(|thread| thread.id == id)
+            .map_or_else(|| "thread".to_owned(), |thread| thread.title.clone());
+        self.mark(api::settle(id.clone()), id, format!("Settled {title}"));
+    }
+
+    /// Runs a snooze or settle request and offers Undo once it succeeds.
+    fn mark(
+        mut self,
+        request: impl Future<Output = Result<Inbox, ServerFnError>> + 'static,
+        id: ThreadId,
+        text: String,
+    ) {
+        spawn_forever(async move {
+            if !self.finish(request.await) {
+                return;
+            }
+            let serial = self.toast.write().show(text, id);
+            let _ = document::eval(TOAST_TIMER_SCRIPT).join::<bool>().await;
+            self.toast.write().expire(serial);
+        });
+    }
+
+    /// Returns the thread behind the Undo toast to the inbox.
+    fn undo(mut self) {
+        let thread = self.toast.write().undo();
+        if let Some(id) = thread {
+            self.reopen(id);
+        }
     }
 
     fn reopen(self, id: ThreadId) {
@@ -210,6 +258,14 @@ impl AppState {
     }
 }
 
+/// Which of two identical animation classes to show so that a change in
+/// `value` replays the animation. See [`Phase`].
+fn use_replay<T: PartialEq + Clone + 'static>(value: T) -> Phase {
+    let initial = value.clone();
+    let replay = use_hook(|| Rc::new(RefCell::new(Replay::new(initial))));
+    replay.borrow_mut().observe(value)
+}
+
 /// The message of a server error, without the transport's prefix
 fn error_message(error: &ServerFnError) -> String {
     match error {
@@ -233,6 +289,7 @@ fn Shell(inbox: Inbox) -> Element {
     let syncing = use_signal(|| false);
     let pending_action = use_signal(|| None);
     let standup = use_signal(|| Standup::Closed);
+    let toast = use_signal(Toast::default);
     let state = use_context_provider(|| AppState {
         inbox,
         selected,
@@ -240,6 +297,7 @@ fn Shell(inbox: Inbox) -> Element {
         syncing,
         pending_action,
         standup,
+        toast,
     });
     // Live updates: in-process desktop waits directly on the sync service
     // watch channel with no 25-second timeout; remote clients long-poll.
@@ -441,6 +499,7 @@ mod tests {
         let syncing = use_signal(|| false);
         let pending_action = use_signal(|| None);
         let standup = use_signal(|| Standup::Closed);
+        let toast = use_signal(Toast::default);
         let state = use_context_provider(|| AppState {
             inbox,
             selected,
@@ -448,6 +507,7 @@ mod tests {
             syncing,
             pending_action,
             standup,
+            toast,
         });
         *handle.borrow_mut() = Some(state);
         rsx! {

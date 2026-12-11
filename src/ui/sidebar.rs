@@ -5,9 +5,8 @@ use crate::{
     domain::{Thread, ThreadId, ThreadState},
     ui::{
         AppState, Standup,
-        badge::{Badge, BadgeMark},
         icons::{Glyph, Icon},
-        time,
+        time, use_replay,
         view::{self, Groups},
     },
 };
@@ -30,6 +29,8 @@ pub fn Sidebar() -> Element {
     let threads = use_memo(move || Arc::clone(&state.inbox.read().threads));
     let groups = use_memo(move || Groups::of(&threads.read()));
     let groups = groups.read();
+    let inbox_count = groups.inbox.len();
+    let pop = use_replay(inbox_count).class("pop-a", "pop-b");
     let drafting = *state.standup.read() == Standup::Drafting;
     let standup_label = if drafting {
         "Drafting standup…"
@@ -39,10 +40,10 @@ pub fn Sidebar() -> Element {
     rsx! {
         nav {
             aria_label: "Threads",
-            class: "flex w-[280px] shrink-0 flex-col p-2",
-            div { class: "flex items-center gap-2 px-2.5 pt-1 pb-2",
-                span { class: "font-semibold text-white", "Inbox" }
-                span { class: "text-muted", "{groups.inbox.len()}" }
+            class: "relative flex w-[280px] shrink-0 flex-col border-r border-border bg-sidebar p-2",
+            div { class: "flex items-center gap-2 px-2.5 pt-1.5 pb-2.5",
+                span { class: "font-semibold text-text", "Inbox" }
+                span { class: "text-muted {pop}", "{inbox_count}" }
                 button {
                     r#type: "button",
                     class: "btn-icon ml-auto",
@@ -61,29 +62,23 @@ pub fn Sidebar() -> Element {
                     Icon { glyph: Glyph::Plus }
                 }
             }
-            ul { class: "min-h-0 flex-1 overflow-y-auto",
-                for thread in &groups.inbox {
-                    ThreadRow { key: "{thread.id}", thread: Arc::clone(thread) }
+            div { class: "min-h-0 flex-1 overflow-y-auto",
+                ul { class: "relative",
+                    for thread in &groups.inbox {
+                        ThreadRow { key: "{thread.id}", thread: Arc::clone(thread) }
+                    }
+                }
+                if groups.inbox.is_empty() {
+                    p { class: "mx-2.5 my-6 text-muted", "Nothing needs you." }
                 }
             }
-            div { class: "max-h-[45%] shrink-0 overflow-y-auto",
-                Group {
-                    name: "Waiting",
-                    glyph: Glyph::Hourglass,
-                    threads: groups.waiting.clone(),
-                }
-                Group {
-                    name: "Snoozed",
-                    glyph: Glyph::Clock,
-                    threads: groups.snoozed.clone(),
-                }
-                Group {
-                    name: "Settled",
-                    glyph: Glyph::Check,
-                    threads: groups.settled.clone(),
-                }
+            div { class: "max-h-[45%] shrink-0 overflow-y-auto pt-1.5",
+                Group { name: "Waiting", threads: groups.waiting.clone() }
+                Group { name: "Snoozed", threads: groups.snoozed.clone() }
+                Group { name: "Settled", threads: groups.settled.clone() }
             }
             Status {}
+            UndoToast {}
         }
     }
 }
@@ -109,7 +104,7 @@ fn Status() -> Element {
         sync_errors
     };
     rsx! {
-        div { class: "px-2.5 pt-2 text-muted",
+        div { class: "px-2.5 pt-2 text-xs text-muted",
             if info.fixtures {
                 p { "Fixture data. Changes are disabled." }
             }
@@ -117,10 +112,10 @@ fn Status() -> Element {
                 p { key: "{line}", "{line}" }
             }
             if let Some(notice) = state.notice.read().as_ref() {
-                p { class: "text-white", "{notice}" }
+                p { class: "text-text", "{notice}" }
             }
         }
-        div { class: "flex items-center gap-2 px-2.5 pt-2 pb-0.5",
+        div { class: "flex items-center gap-2 px-1.5 pt-1.5 pb-0.5 text-xs",
             if let Some(sync) = sync {
                 button {
                     r#type: "button",
@@ -135,8 +130,9 @@ fn Status() -> Element {
     }
 }
 
-/// A three-line inbox row. Hovering or focusing it swaps the age for the
-/// Snooze and Settle buttons.
+/// A two-line inbox row: the title and age, then the context icons and a
+/// muted subtitle. Hovering or focusing it fades the age out and Snooze and
+/// Settle in.
 #[component]
 fn ThreadRow(thread: Arc<Thread>) -> Element {
     let state = use_context::<AppState>();
@@ -145,44 +141,24 @@ fn ThreadRow(thread: Arc<Thread>) -> Element {
     // switching threads re-renders only the old and new selected rows.
     let selected = use_memo(move || state.selected.read().as_ref() == Some(&selected_id));
     let selected = selected();
-    let subject = view::subject(&thread);
+    let subtitle = view::row_subtitle(&thread);
     let icons = view::row_icons(&thread);
     let age = time::age(thread.updated_at, Timestamp::now());
-    let project = thread.project.clone().unwrap_or_else(|| "Note".to_owned());
     let id = thread.id.clone();
-    let key_id = thread.id.clone();
+    let snooze_id = thread.id.clone();
+    let settle_id = thread.id.clone();
     rsx! {
-        li {
-            class: "group cursor-pointer rounded-[10px] px-2.5 py-[9px]",
-            class: if selected { "bg-selected" } else { "hover:bg-raised" },
-            role: "button",
-            tabindex: "0",
-            aria_current: selected,
-            onclick: move |_| state.select(Some(id.clone())),
-            onkeydown: move |event| {
-                if event.key() == Key::Enter {
-                    state.select(Some(key_id.clone()));
+        li { class: "row", "data-selected": selected.then_some(""),
+            button {
+                r#type: "button",
+                class: "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left",
+                aria_current: selected,
+                onclick: move |_| state.select(Some(id.clone())),
+                span { class: "flex items-center gap-2",
+                    span { class: "min-w-0 flex-1 truncate text-title", "{thread.title}" }
+                    span { class: "row-age shrink-0 text-xs text-muted", "{age}" }
                 }
-            },
-            div { class: "relative flex h-5 items-center gap-2 text-muted",
-                BadgeMark { badge: Badge::for_thread(&thread) }
-                span { class: "truncate", "{project}" }
-                span { class: "ml-auto group-focus-within:invisible group-hover:invisible",
-                    "{age}"
-                }
-                span { class: "invisible absolute -top-0.5 -right-1 group-focus-within:visible group-hover:visible",
-                    MarkButtons { id: thread.id.clone(), state: thread.state }
-                }
-            }
-            div { class: "my-[3px] truncate text-sm font-medium text-white", "{thread.title}" }
-            div { class: "flex items-center gap-2 text-muted",
-                if let Some(key) = subject.key {
-                    span { class: "font-mono text-xs", "{key}" }
-                }
-                if let Some(person) = subject.person {
-                    span { class: "truncate", "{person}" }
-                }
-                span { class: "ml-auto flex items-center gap-2",
+                span { class: "flex items-center gap-1.5 text-xs text-muted",
                     for icon in icons {
                         span {
                             class: if icon.mine { "text-text" } else { "text-faint" },
@@ -190,41 +166,68 @@ fn ThreadRow(thread: Arc<Thread>) -> Element {
                             Icon { glyph: icon.icon.into() }
                         }
                     }
+                    span { class: "min-w-0 truncate", "{subtitle}" }
+                }
+            }
+            span { class: "row-actions absolute top-1 right-1.5 flex gap-0.5",
+                button {
+                    r#type: "button",
+                    class: "btn-icon",
+                    title: "Snooze until tomorrow",
+                    aria_label: "Snooze until tomorrow",
+                    onclick: move |_| state.snooze(snooze_id.clone()),
+                    Icon { glyph: Glyph::Clock }
+                }
+                button {
+                    r#type: "button",
+                    class: "btn-icon",
+                    title: "Settle",
+                    aria_label: "Settle",
+                    onclick: move |_| state.settle(settle_id.clone()),
+                    Icon { glyph: Glyph::Check }
                 }
             }
         }
     }
 }
 
-/// A collapsed section with its count; open, it lists titles and times.
+/// A section with its count. Its rows stay rendered while it is closed so it
+/// can open and close with a height transition and rows can animate into it.
 #[component]
-fn Group(name: &'static str, glyph: Glyph, threads: Vec<Arc<Thread>>) -> Element {
+fn Group(name: &'static str, threads: Vec<Arc<Thread>>) -> Element {
     let mut open = use_signal(|| false);
     let is_open = open();
     let count = threads.len();
+    let pop = use_replay(count).class("pop-a", "pop-b");
+    let body_id = format!("section-{}", name.to_lowercase());
+    let now = Timestamp::now();
+    let zone = TimeZone::system();
     rsx! {
         button {
             r#type: "button",
-            class: "flex w-full items-center gap-2 rounded-lg px-2.5 py-[5px] hover:text-text",
-            class: if is_open { "text-text" } else { "text-muted" },
+            class: "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sidebar-muted hover:text-text",
             aria_expanded: is_open,
+            aria_controls: "{body_id}",
             onclick: move |_| open.toggle(),
-            Icon { glyph }
+            span { class: "chevron inline-flex",
+                Icon { glyph: Glyph::ChevronRight }
+            }
             "{name}"
-            span { class: "ml-auto", "{count}" }
+            span { class: "text-muted {pop}", "{count}" }
         }
-        if is_open {
-            {
-                let now = Timestamp::now();
-                let zone = TimeZone::system();
-                rsx! {
-                    ul {
-                        for thread in threads {
-                            GroupRow {
-                                key: "{thread.id}",
-                                label: view::group_label(&thread, now, &zone),
-                                thread,
-                            }
+        div {
+            id: "{body_id}",
+            class: "section-body",
+            "data-open": is_open.then_some(""),
+            // The interpreter writes `inert="false"` for a false bool, which still disables.
+            inert: (!is_open).then_some("true"),
+            div {
+                ul { class: "relative",
+                    for thread in threads {
+                        GroupRow {
+                            key: "{thread.id}",
+                            label: view::group_label(&thread, now, &zone),
+                            thread,
                         }
                     }
                 }
@@ -240,28 +243,61 @@ fn GroupRow(thread: Arc<Thread>, label: String) -> Element {
     let selected = use_memo(move || state.selected.read().as_ref() == Some(&selected_id));
     let selected = selected();
     let id = thread.id.clone();
-    let key_id = thread.id.clone();
+    let reopen_id = thread.id.clone();
+    let marked = matches!(
+        thread.state,
+        ThreadState::Snoozed { .. } | ThreadState::Settled { .. }
+    );
     rsx! {
         li {
-            class: "flex cursor-pointer items-center gap-2 rounded-lg py-[3px] pr-2.5 pl-8 hover:text-text",
-            class: if selected { "bg-selected text-text" } else { "text-muted" },
-            role: "button",
-            tabindex: "0",
-            aria_current: selected,
-            onclick: move |_| state.select(Some(id.clone())),
-            onkeydown: move |event| {
-                if event.key() == Key::Enter {
-                    state.select(Some(key_id.clone()));
+            class: "row flex items-center gap-1 pr-1.5 text-sidebar-muted",
+            "data-selected": selected.then_some(""),
+            button {
+                r#type: "button",
+                class: "flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-[5px] pr-1 pl-[30px] text-left hover:text-text",
+                class: if selected { "text-text" },
+                aria_current: selected,
+                onclick: move |_| state.select(Some(id.clone())),
+                span { class: "min-w-0 flex-1 truncate", "{thread.title}" }
+                span { class: "shrink-0 text-xs text-muted", "{label}" }
+            }
+            if marked {
+                button {
+                    r#type: "button",
+                    class: "btn-icon row-actions h-[22px] w-[22px]",
+                    title: "Back to inbox",
+                    aria_label: "Back to inbox",
+                    onclick: move |_| state.reopen(reopen_id.clone()),
+                    Icon { glyph: Glyph::Undo }
                 }
-            },
-            span { class: "min-w-0 flex-1 truncate", "{thread.title}" }
-            span { "{label}" }
+            }
+        }
+    }
+}
+
+/// Offers Undo for a few seconds after a snooze or settle.
+#[component]
+fn UndoToast() -> Element {
+    let state = use_context::<AppState>();
+    let toast = state.toast.read();
+    rsx! {
+        div {
+            class: "toast absolute right-4 bottom-4 left-4 flex items-center gap-2 rounded-[10px] border border-control-hover bg-control px-2.5 py-2 shadow-[0_14px_32px_-18px_rgba(0,0,0,0.75)]",
+            role: "status",
+            "data-visible": toast.visible.then_some(""),
+            span { class: "min-w-0 flex-1 truncate", "{toast.text}" }
+            button {
+                r#type: "button",
+                class: "btn-text font-medium text-link hover:text-link",
+                onclick: move |_| state.undo(),
+                "Undo"
+            }
         }
     }
 }
 
 /// Snooze and Settle for an unmarked thread; Reopen for a snoozed or settled
-/// one. Clicks stop here so they do not also select the row.
+/// one.
 #[component]
 pub fn MarkButtons(id: ThreadId, state: ThreadState) -> Element {
     let app = use_context::<AppState>();
@@ -272,37 +308,25 @@ pub fn MarkButtons(id: ThreadId, state: ThreadState) -> Element {
         return rsx! {
             button {
                 r#type: "button",
-                class: "btn-text",
-                onclick: move |event| {
-                    event.stop_propagation();
-                    app.reopen(id.clone());
-                },
+                class: "btn",
+                onclick: move |_| app.reopen(id.clone()),
                 "Reopen"
             }
         };
     }
     let snooze_id = id.clone();
     rsx! {
-        span { class: "flex items-center gap-0.5",
+        span { class: "flex items-center gap-1.5",
             button {
                 r#type: "button",
-                class: "btn-icon",
-                title: "Snooze until tomorrow",
-                aria_label: "Snooze until tomorrow",
-                onclick: move |event| {
-                    event.stop_propagation();
-                    app.snooze(snooze_id.clone());
-                },
-                Icon { glyph: Glyph::Clock }
+                class: "btn",
+                onclick: move |_| app.snooze(snooze_id.clone()),
+                "Snooze"
             }
             button {
                 r#type: "button",
-                class: "btn-text",
-                onclick: move |event| {
-                    event.stop_propagation();
-                    app.settle(id.clone());
-                },
-                Icon { glyph: Glyph::Check }
+                class: "btn",
+                onclick: move |_| app.settle(id.clone()),
                 "Settle"
             }
         }

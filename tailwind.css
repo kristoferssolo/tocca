@@ -2,23 +2,35 @@
 
 @source "./src";
 
+/* Palette and motion copied from t3code's dark theme. Dark only. */
 @theme {
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
   --font-mono: ui-monospace, Menlo, monospace;
 
+  --radius-lg: 8px;
+  --ease-quiet: cubic-bezier(0.32, 0.72, 0, 1);
+
   /* Surfaces, darkest first */
+  --color-sidebar: #000;
   --color-canvas: #0a0a0a;
-  --color-panel: #0f0f0f;
-  --color-raised: #141414;
-  --color-field: #161616;
-  --color-selected: #1a1a1a;
-  --color-control: #1f1f1f;
-  --color-control-hover: #2b2b2b;
+  --color-hover: #131313;
+  --color-border: #141414;
+  --color-control: #161616;
+  --color-border-strong: #191919;
+  --color-selected: #1a1b1b;
+  --color-control-hover: #222;
 
   /* Text */
-  --color-text: #ededed;
-  --color-muted: #8a8a8a;
+  --color-text: #f5f5f5;
+  --color-title: #f1f3f7;
+  --color-sidebar-muted: #a3a3a3;
+  --color-muted: #818181;
   --color-faint: #4d4d4d;
+
+  /* Only the primary action uses the accent */
+  --color-accent: #346bf1;
+  --color-accent-hover: #2b5ad0;
+  --color-link: #51a2ff;
 }
 
 @layer base {
@@ -37,21 +49,194 @@
     outline: 2px solid #d4d4d4;
     outline-offset: 1px;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
 }
 
 @layer components {
-  /* Filled button for a context's one-click fix */
+  /* Raised text button; `.btn-primary` is the one accent action per context */
   .btn {
-    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-control px-[9px] py-[3px] whitespace-nowrap text-[#d4d4d4] hover:bg-control-hover hover:text-white;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: var(--radius-lg);
+    background: var(--color-control);
+    color: var(--color-text);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color 120ms ease-out,
+      transform 90ms ease-out;
+  }
+  .btn:hover {
+    background: #202020;
+  }
+  .btn-primary {
+    background: var(--color-accent);
+    color: #fff;
+  }
+  .btn-primary:hover {
+    background: var(--color-accent-hover);
   }
 
-  /* Bare icon button */
+  /* Bare 26px icon button */
   .btn-icon {
-    @apply inline-flex cursor-pointer items-center rounded-md p-1 text-muted hover:bg-control hover:text-white;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    color: var(--color-sidebar-muted);
+    cursor: pointer;
+    transition:
+      background-color 120ms ease-out,
+      color 120ms ease-out,
+      transform 90ms ease-out;
+  }
+  .btn-icon:hover {
+    background: var(--color-control-hover);
+    color: #fff;
   }
 
-  /* Bare text button with an optional leading icon */
+  /* Bare text button */
   .btn-text {
-    @apply inline-flex cursor-pointer items-center gap-1.5 px-1 py-0.5 whitespace-nowrap text-muted hover:text-white;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px;
+    border-radius: 6px;
+    color: var(--color-muted);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      color 120ms ease-out,
+      transform 90ms ease-out;
+  }
+  .btn-text:hover {
+    color: #fff;
+  }
+
+  :is(.btn, .btn-icon, .btn-text):active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  :is(.btn, .btn-icon, .btn-text):disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  /* A sidebar row; hovering or focusing it swaps `.row-age` for `.row-actions` */
+  .row {
+    position: relative;
+    border-radius: var(--radius-lg);
+    transition: background-color 120ms ease-out;
+  }
+  .row:hover {
+    background: var(--color-hover);
+  }
+  .row[data-selected] {
+    background: var(--color-selected);
+  }
+  .row-actions {
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+  .row-age {
+    transition: opacity 120ms ease-out;
+  }
+  .row:is(:hover, :focus-within) .row-actions {
+    opacity: 1;
+  }
+  .row:is(:hover, :focus-within) .row-age {
+    opacity: 0;
+  }
+
+  /* A section's rows, collapsed to zero height when the section is closed */
+  .section-body {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 220ms var(--ease-quiet);
+  }
+  .section-body[data-open] {
+    grid-template-rows: 1fr;
+  }
+  .section-body > * {
+    min-height: 0;
+    overflow: hidden;
+  }
+  .chevron {
+    transition: transform 220ms var(--ease-quiet);
+  }
+  [aria-expanded="true"] > .chevron {
+    transform: rotate(90deg);
+  }
+
+  /* Two identical animations: switching between them replays the animation */
+  .pop-a,
+  .pop-b {
+    display: inline-block;
+  }
+  .pop-a {
+    animation: pop-a 260ms ease-out;
+  }
+  .pop-b {
+    animation: pop-b 260ms ease-out;
+  }
+  .swap-a {
+    animation: swap-a 180ms ease-out;
+  }
+  .swap-b {
+    animation: swap-b 180ms ease-out;
+  }
+
+  /* `visibility` waits for the slide out, then keeps the hidden toast out of the tab order */
+  .toast {
+    transition:
+      transform 220ms var(--ease-quiet),
+      opacity 180ms ease-out;
+  }
+  .toast:not([data-visible]) {
+    transform: translateY(12px);
+    opacity: 0;
+    pointer-events: none;
+    visibility: hidden;
+    transition:
+      transform 220ms var(--ease-quiet),
+      opacity 180ms ease-out,
+      visibility 0s linear 220ms;
+  }
+}
+
+@keyframes pop-a {
+  40% {
+    transform: scale(1.25);
+    color: #fff;
+  }
+}
+@keyframes pop-b {
+  40% {
+    transform: scale(1.25);
+    color: #fff;
+  }
+}
+@keyframes swap-a {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes swap-b {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
   }
 }
