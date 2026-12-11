@@ -14,7 +14,8 @@
 //! Open authored PRs are the user's move when they are drafts, need a reply,
 //! have requested changes or failing checks, or are approved. Open review
 //! requests are the user's move while requested. Closed and merged PRs are
-//! done. Slack follows the last speaker, and empty Slack threads are done.
+//! done. A Slack thread is the user's move when someone else spoke last, and
+//! done when the user did or it is empty.
 //! Attached notes are informational. Standalone notes are the user's move.
 //!
 //! An open, non-draft authored PR can prompt a ticket transition to the review
@@ -228,13 +229,11 @@ fn context_turn(context: &Context, id: &ThreadId, has_open_pr: bool, step: &Tick
             _ => Turn::Theirs,
         },
         Context::PullRequest(pr) => pr_turn(pr),
-        Context::Slack(slack) => slack.messages.last().map_or(Turn::Done, |message| {
-            if message.from_me {
-                Turn::Theirs
-            } else {
-                Turn::Mine
-            }
-        }),
+        // Having the last word is not waiting on anyone; a reply makes it the user's move
+        Context::Slack(slack) => match slack.messages.last() {
+            Some(message) if !message.from_me => Turn::Mine,
+            _ => Turn::Done,
+        },
         Context::Note(note) if *id == ThreadId::for_note(&note.id) => Turn::Mine,
         Context::Note(_) => Turn::Done,
     }
