@@ -1,0 +1,29 @@
+{
+  "isLast": true,
+  "issues": [
+    {
+      "expand": "",
+      "id": "10031",
+      "self": "https://your-domain.atlassian.net/rest/api/3/issue/10031",
+      "key": "DEMO-31",
+      "fields": {
+        "summary": "Fix rounding in the tax report",
+        "status": {
+          "self": "https://your-domain.atlassian.net/rest/api/3/status/10002",
+          "description": "",
+          "iconUrl": "https://your-domain.atlassian.net/",
+          "name": "Done",
+          "id": "10002",
+          "statusCategory": {
+            "self": "https://your-domain.atlassian.net/rest/api/3/statuscategory/3",
+            "id": 3,
+            "key": "done",
+            "colorName": "green",
+            "name": "Done"
+          }
+        },
+        "updated": "2026-12-05T16:45:12.000+0000"
+      }
+    }
+  ]
+}

@@ -9,7 +9,10 @@ edition = "2024"
 [dependencies]
 dioxus = { version = "0.7", features = ["fullstack"] }
 jiff = { version = "1.1.1", features = ["serde"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"], optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", optional = true }
+thiserror = { version = "2.0.21", optional = true }
 
 [features]
 default = ["desktop"]
@@ -20,7 +23,7 @@ server = ["dioxus/server", "store", "github", "jira"]
 # Server-only modules. Each one turns on its own optional dependencies.
 store = []
 github = []
-jira = []
+jira = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 
 [lints.clippy]
 # `asset!` expands to a volatile access of a `&[u8]`, which this lint rejects.
@@ -44,3 +47,5 @@ as_conversions = "deny"
 [dev-dependencies]
 claims = "0.8.0"
 rstest = "0.29.1"
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+wiremock = "0.6.5"
