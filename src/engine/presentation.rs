@@ -18,11 +18,16 @@ pub(super) fn title(contexts: &[&Context], ticket: Option<&Ticket>) -> String {
         return pr_title.clone();
     }
 
-    if let Some(message) = contexts.iter().find_map(|context| match context {
-        Context::Slack(slack) => slack.messages.first(),
-        _ => None,
-    }) {
-        let text = mrkdwn::plain(&message.text);
+    if let Some(text) = contexts
+        .iter()
+        .filter_map(|context| match context {
+            Context::Slack(slack) => Some(&slack.messages),
+            _ => None,
+        })
+        .flatten()
+        .map(|message| mrkdwn::plain(&message.text))
+        .find(|text| !text.is_empty())
+    {
         let mut chars = text.chars();
         let mut title: String = chars.by_ref().take(SLACK_TITLE_CHARS).collect();
         if chars.next().is_some() {
@@ -181,6 +186,12 @@ mod tests {
         assert_some_eq!(thread.project.as_deref(), "tower-planning");
         assert_eq!(thread.id.as_str(), format!("slack:C-TOWERS/{thread_ts}"));
         assert_eq!(thread.updated_at, expected_time);
+    }
+
+    #[test]
+    fn slack_title_skips_messages_without_text() {
+        let thread = slack_thread(&[false, false], "", "2.000000");
+        assert_eq!(thread.title, "A reply");
     }
 
     #[rstest]

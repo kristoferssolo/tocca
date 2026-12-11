@@ -33,6 +33,27 @@ pub struct SlackMessage {
     reply_users: Vec<String>,
     #[serde(default)]
     reply_users_count: usize,
+    /// Forwarded messages and link previews.
+    #[serde(default)]
+    attachments: Vec<Attachment>,
+    #[serde(default)]
+    files: Vec<SlackFile>,
+}
+
+/// A forwarded message or link preview, with the fields tocca reads.
+#[derive(Debug, Clone, Deserialize)]
+struct Attachment {
+    author_name: Option<String>,
+    title: Option<String>,
+    text: Option<String>,
+    fallback: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SlackFile {
+    name: Option<String>,
+    title: Option<String>,
+    permalink: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -71,6 +92,45 @@ impl SlackMessage {
         self.involves(user_id)
             || self.reply_users.iter().any(|id| id == user_id)
             || self.reply_users_count > self.reply_users.len()
+    }
+
+    /// What the message says. Forwarded messages and uploads leave `text`
+    /// empty, so their attachments, or else their file links, stand in.
+    fn body(&self) -> String {
+        if !self.text.trim().is_empty() {
+            return self.text.clone();
+        }
+        let attachments: Vec<String> = self
+            .attachments
+            .iter()
+            .filter_map(|attachment| {
+                let body = [&attachment.text, &attachment.title, &attachment.fallback]
+                    .into_iter()
+                    .flatten()
+                    .find(|text| !text.trim().is_empty())?;
+                Some(
+                    attachment
+                        .author_name
+                        .as_ref()
+                        .map_or_else(|| body.clone(), |author| format!("*{author}:*\n{body}")),
+                )
+            })
+            .collect();
+        if !attachments.is_empty() {
+            return attachments.join("\n\n");
+        }
+        self.files
+            .iter()
+            .filter_map(|file| {
+                let name = file.title.as_ref().or(file.name.as_ref())?;
+                Some(
+                    file.permalink
+                        .as_ref()
+                        .map_or_else(|| name.clone(), |url| format!("<{url}|{name}>")),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The parent's `ts` when this is a reply that was also sent to the
@@ -164,6 +224,7 @@ pub fn message(
     me: &str,
 ) -> Result<Message, SlackError> {
     let at = error::timestamp(&message.ts)?;
+    let text = message.body();
     let from_me = message.user.as_deref() == Some(me);
     let author = if let Some(id) = message.user {
         let name = names.get(&id).cloned().unwrap_or_else(|| id.clone());
@@ -180,7 +241,7 @@ pub fn message(
     Ok(Message {
         author,
         from_me,
-        text: render_mentions(message.text, names),
+        text: render_mentions(text, names),
         at,
         url: None,
     })
@@ -248,6 +309,30 @@ mod tests {
     fn events_are_not_conversation(#[case] subtype: Option<&str>, #[case] expected: bool) {
         let message = parse(json!({ "subtype": subtype, "text": "x", "ts": "1796983200.000100" }));
         assert_eq!(message.is_conversation(), expected);
+    }
+
+    #[rstest]
+    #[case::text(json!({ "text": "Deployed" }), "Deployed")]
+    #[case::forwarded(
+        json!({ "text": "", "attachments": [{ "is_share": true, "author_name": "Ada", "text": "Tables removed", "fallback": "[Ada] Tables removed" }] }),
+        "*Ada:*\nTables removed"
+    )]
+    #[case::preview_without_text(
+        json!({ "text": "", "attachments": [{ "title": "Release notes", "fallback": "Release notes" }] }),
+        "Release notes"
+    )]
+    #[case::upload(
+        json!({ "text": "", "files": [{ "name": "a.png", "title": "Tower plan", "permalink": "https://example.test/f/1" }] }),
+        "<https://example.test/f/1|Tower plan>"
+    )]
+    fn messages_without_text_show_what_they_carry(
+        #[case] mut value: serde_json::Value,
+        #[case] expected: &str,
+    ) {
+        value["user"] = json!("U0LIN");
+        value["ts"] = json!("1796983200.000100");
+        let message = assert_ok!(message(parse(value), &HashMap::new(), "U0ME"));
+        assert_eq!(message.text, expected);
     }
 
     #[test]
