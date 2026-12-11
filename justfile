@@ -1,0 +1,110 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+alias b := build
+alias c := check
+alias f := fmt
+alias r := run
+alias t := test
+
+# List available recipes
+default:
+    @just --list
+
+# Run the full pre-commit workflow
+[group("checks")]
+ci: fmt check
+
+# Run formatting, Clippy, test, and documentation checks
+[group("checks")]
+check: fmt-check clippy test doc
+
+# Format Rust and the markup inside `rsx!` macros
+[group("checks")]
+fmt:
+    cargo fmt --all
+    dx fmt
+
+# `dx fmt --check` rewrites the files it reports (dioxus-cli 0.7.11), so each
+# file is compared with what the formatter prints for it instead.
+# Fail if anything is unformatted
+[group("checks")]
+fmt-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo fmt --all -- --check
+    status=0
+    while IFS= read -r -d '' file; do
+        diff --unified "$file" <(dx fmt --file - < "$file") || status=1
+    done < <(git ls-files -z --cached --others --exclude-standard '*.rs')
+    exit "$status"
+
+# A server function compiles to a network call in the client and to its body in
+# the server, so each side is linted with its own features.
+# Lint the desktop client and the server
+[group("checks")]
+clippy:
+    cargo clippy --all-targets -- --deny warnings
+    cargo clippy --all-targets --no-default-features --features server -- --deny warnings
+
+# Run the test suite
+[group("checks")]
+test *ARGS:
+    cargo nextest run --no-tests=warn {{ ARGS }}
+
+# Build documentation, including private items
+[group("checks")]
+doc:
+    RUSTDOCFLAGS="-D warnings" cargo doc --document-private-items --no-deps
+
+# Serve the desktop app with hot reloading
+[group("run")]
+run *ARGS:
+    dx serve {{ ARGS }}
+
+# Serve the web app with hot reloading
+[group("run")]
+web *ARGS:
+    dx serve --web {{ ARGS }}
+
+# Build the release app
+[group("build")]
+build:
+    dx build --release
+
+# Bundle the release app into a macOS application
+[group("build")]
+bundle:
+    dx bundle --release
+
+# Watch the crate during development
+[group("development")]
+watch:
+    bacon
+
+# Show dependency updates without modifying Cargo.lock
+[group("dependencies")]
+outdated:
+    cargo update --dry-run --verbose
+
+# Update dependencies within Cargo.toml constraints
+[group("dependencies")]
+update:
+    cargo update
+
+# Audit dependencies for known advisories
+[group("dependencies")]
+audit:
+    cargo audit
+
+# Remove build artifacts
+[group("maintenance")]
+clean:
+    cargo clean
+
+# mise builds cargo tools outside the checkout, where rust-toolchain.toml does not apply,
+# so RUSTUP_TOOLCHAIN passes the repository toolchain to them.
+# Install the Rust toolchain and the tools pinned in mise.toml
+[group("maintenance")]
+setup:
+    rustup toolchain install
+    toolchain="$(rustup show active-toolchain)"; RUSTUP_TOOLCHAIN="${toolchain%% *}" mise install

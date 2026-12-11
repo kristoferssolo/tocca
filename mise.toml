@@ -1,0 +1,9 @@
+# Development tools. The Rust toolchain stays in rust-toolchain.toml.
+[tools]
+just = "1.59.0"
+cargo-binstall = "1.28.0"
+cargo-nextest = "0.9.152"
+"cargo:bacon" = "3.26.0"
+"cargo:cargo-audit" = "0.23.0"
+# `dx`: serves, builds, and bundles the app, and formats `rsx!` markup
+"cargo:dioxus-cli" = "0.7.11"
