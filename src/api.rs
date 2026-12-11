@@ -1,25 +1,231 @@
-//! Server functions the UI calls.
+//! Server functions the UI calls, and the types they return.
 //!
 //! In the desktop app these run in the same process as the UI; the browser
 //! client reaches them over HTTP. Either way their bodies only compile with
 //! the `server` feature, so tokens and source clients stay out of client-only
-//! builds.
+//! builds. The bodies delegate to [`crate::backend`].
 
 use dioxus::prelude::*;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 
-use crate::domain::Thread;
+use crate::domain::{Action, Note, NoteId, Thread, ThreadId};
 
-/// Every thread in every state; the UI sorts them into the sidebar groups.
+/// Everything the main screen shows, at one revision of the inbox
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inbox {
+    /// Increases with every change, so a client can ask for newer data only
+    pub revision: u64,
+    pub threads: Vec<Thread>,
+    /// Jira, GitHub, and Slack, in that order
+    pub sources: Vec<SourceStatus>,
+    /// Why some or all sources cannot sync, such as a missing token
+    pub setup: Vec<String>,
+    /// The threads are invented fixtures and cannot be changed
+    pub fixtures: bool,
+}
+
+/// Sync health of one external source
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceStatus {
+    pub name: String,
+    /// False when the source has no token or client, so it never syncs
+    pub configured: bool,
+    pub last_synced_at: Option<Timestamp>,
+    /// The error of the most recent sync, cleared by the next success
+    pub last_error: Option<String>,
+}
+
+/// A note that was just saved, with the inbox that includes it
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteAdded {
+    pub note: Note,
+    pub inbox: Inbox,
+}
+
+/// A standup draft for the user to copy; it is never posted anywhere
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StandupDraft {
+    Items {
+        since_last_meeting: String,
+        next_work: String,
+        blockers: String,
+    },
+    /// The reply did not have the three expected items, so it is shown as is
+    Unparsed { raw: String, problem: String },
+}
+
+impl StandupDraft {
+    /// The draft as plain text for the clipboard
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Self::Items {
+                since_last_meeting,
+                next_work,
+                blockers,
+            } => format!("1. {since_last_meeting}\n2. {next_work}\n3. {blockers}"),
+            Self::Unparsed { raw, .. } => raw.trim().to_owned(),
+        }
+    }
+}
+
+/// The current inbox, with sync status and setup problems
+///
+/// # Errors
+///
+/// Fails when the server cannot be reached from a client-only build.
+#[get("/api/inbox")]
+pub async fn inbox() -> Result<Inbox, ServerFnError> {
+    Ok(crate::backend::shared().await.inbox())
+}
+
+/// Waits for an inbox newer than `since` and returns it
+///
+/// After a while without changes it returns the current inbox, so callers
+/// loop and a client never holds one request open indefinitely.
+///
+/// # Errors
+///
+/// Fails when the server cannot be reached from a client-only build.
+#[post("/api/inbox/wait")]
+pub async fn wait_for_change(since: u64) -> Result<Inbox, ServerFnError> {
+    Ok(crate::backend::shared().await.wait_for_change(since).await)
+}
+
+/// Fetches every configured source now
+///
+/// # Errors
+///
+/// Fails when the local store cannot be written. A source that fails to
+/// fetch is reported in [`SourceStatus::last_error`] instead.
+#[post("/api/refresh")]
+pub async fn refresh() -> Result<Inbox, ServerFnError> {
+    crate::backend::shared()
+        .await
+        .refresh()
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Hides `thread` until `until`
+///
+/// # Errors
+///
+/// Fails when the mark cannot be saved.
+#[post("/api/threads/snooze")]
+pub async fn snooze(thread: ThreadId, until: Timestamp) -> Result<Inbox, ServerFnError> {
+    crate::backend::shared()
+        .await
+        .snooze(&thread, until)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Marks `thread` as handled until it changes again
+///
+/// # Errors
+///
+/// Fails when the mark cannot be saved.
+#[post("/api/threads/settle")]
+pub async fn settle(thread: ThreadId) -> Result<Inbox, ServerFnError> {
+    crate::backend::shared()
+        .await
+        .settle(&thread)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Removes a snooze or settle mark from `thread`
+///
+/// # Errors
+///
+/// Fails when the mark cannot be removed.
+#[post("/api/threads/clear-mark")]
+pub async fn clear_mark(thread: ThreadId) -> Result<Inbox, ServerFnError> {
+    crate::backend::shared()
+        .await
+        .clear_mark(&thread)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Attaches a note to `thread`, or starts a thread of its own for `None`
+///
+/// # Errors
+///
+/// Fails when the note is blank or cannot be saved.
+#[post("/api/notes/add")]
+pub async fn add_note(thread: Option<ThreadId>, text: String) -> Result<NoteAdded, ServerFnError> {
+    crate::backend::shared()
+        .await
+        .add_note(thread.as_ref(), &text)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Replaces the text of a note
+///
+/// # Errors
+///
+/// Fails when the note is blank, no longer exists, or cannot be saved.
+#[post("/api/notes/edit")]
+pub async fn edit_note(id: NoteId, text: String) -> Result<Inbox, ServerFnError> {
+    crate::backend::shared()
+        .await
+        .edit_note(&id, &text)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Deletes a note
+///
+/// # Errors
+///
+/// Fails when the note no longer exists or cannot be deleted.
+#[post("/api/notes/delete")]
+pub async fn delete_note(id: NoteId) -> Result<Inbox, ServerFnError> {
+    crate::backend::shared()
+        .await
+        .delete_note(&id)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Runs a one-click fix, such as moving a ticket, and refreshes its source
+///
+/// # Errors
+///
+/// Fails when the source is not set up or rejects the change.
+#[post("/api/actions")]
+pub async fn perform_action(action: Action) -> Result<Inbox, ServerFnError> {
+    crate::backend::shared()
+        .await
+        .perform_action(&action)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Drafts a standup update from the inbox with the Claude CLI
+///
+/// # Errors
+///
+/// Fails when the app is not set up or the CLI does not return a reply.
+#[post("/api/standup")]
+pub async fn draft_standup() -> Result<StandupDraft, ServerFnError> {
+    crate::backend::shared()
+        .await
+        .draft_standup()
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Every thread in every state; the UI sorts them into the sidebar groups
 ///
 /// # Errors
 ///
 /// Fails when the server cannot be reached from a client-only build.
 #[get("/api/threads")]
-#[allow(
-    clippy::unused_async,
-    reason = "server functions must be async; the fixtures do not await"
-)]
 pub async fn list_threads() -> Result<Vec<Thread>, ServerFnError> {
-    crate::fixtures::threads(jiff::Timestamp::now())
-        .ok_or_else(|| ServerFnError::new("a fixture has an invalid ticket key"))
+    Ok(crate::backend::shared().await.inbox().threads)
 }
