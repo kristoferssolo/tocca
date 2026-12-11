@@ -52,7 +52,6 @@ fmt-check:
     done < <(git ls-files -z --cached --others --exclude-standard '*.rs')
     exit "$status"
 
-# The app has no JavaScript yet, so an empty file set is not an error.
 # Lint JavaScript and TypeScript
 [group("checks")]
 lint:

@@ -62,8 +62,10 @@ pub fn Sidebar() -> Element {
                     Icon { glyph: Glyph::Plus }
                 }
             }
-            div { class: "min-h-0 flex-1 overflow-y-auto",
-                ul { class: "relative",
+            div {
+                class: "min-h-0 flex-1 overflow-y-auto",
+                "data-motion-scroll": "",
+                ul { class: "relative", "data-motion-list": "inbox",
                     for thread in &groups.inbox {
                         ThreadRow { key: "{thread.id}", thread: Arc::clone(thread) }
                     }
@@ -72,7 +74,9 @@ pub fn Sidebar() -> Element {
                     p { class: "mx-2.5 my-6 text-muted", "Nothing needs you." }
                 }
             }
-            div { class: "max-h-[45%] shrink-0 overflow-y-auto pt-1.5",
+            div {
+                class: "max-h-[45%] shrink-0 overflow-y-auto pt-1.5",
+                "data-motion-scroll": "",
                 Group { name: "Waiting", threads: groups.waiting.clone() }
                 Group { name: "Snoozed", threads: groups.snoozed.clone() }
                 Group { name: "Settled", threads: groups.settled.clone() }
@@ -222,7 +226,7 @@ fn Group(name: &'static str, threads: Vec<Arc<Thread>>) -> Element {
             // The interpreter writes `inert="false"` for a false bool, which still disables.
             inert: (!is_open).then_some("true"),
             div {
-                ul { class: "relative",
+                ul { class: "relative", "data-motion-list": name,
                     for thread in threads {
                         GroupRow {
                             key: "{thread.id}",
