@@ -163,6 +163,7 @@ mod tests {
             category: StatusCategory::InProgress,
             url: "https://jira.example.test/browse/OPS-42".to_owned(),
             updated_at: at,
+            discussion: crate::domain::Discussion::default(),
         })
     }
 

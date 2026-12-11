@@ -138,7 +138,8 @@ pub struct Person {
     pub name: String,
 }
 
-/// One message in a Slack thread or one review comment on a pull request.
+/// One message in a Slack thread, a review comment on a pull request, or a
+/// comment on a Jira ticket. `text` is Slack mrkdwn; see [`crate::mrkdwn`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub author: Person,
@@ -166,6 +167,20 @@ pub struct Ticket {
     pub category: StatusCategory,
     pub url: String,
     pub updated_at: Timestamp,
+    #[serde(default)]
+    pub discussion: Discussion,
+}
+
+/// A ticket's description and latest comments, in Slack mrkdwn so the thread
+/// panel shows them like messages.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discussion {
+    /// Empty when the ticket has none
+    pub description: String,
+    /// The latest comments, oldest first
+    pub comments: Vec<Message>,
+    /// Older comments left out of `comments`
+    pub earlier: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -10,6 +10,7 @@
 //!   transitions, which surfaces as [`JiraError::NoMatchingTransition`] with
 //!   nothing available.
 
+mod adf;
 mod error;
 mod search;
 mod transitions;
@@ -205,7 +206,14 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn assigned_tickets_reads_every_page(#[future(awt)] server: MockServer) {
-        let fields = ["summary", "status", "updated"];
+        let fields = [
+            "summary",
+            "status",
+            "updated",
+            "description",
+            "comment",
+            "assignee",
+        ];
         Mock::given(method("POST"))
             .and(path("/rest/api/3/search/jql"))
             .and(header("authorization", BASIC_AUTH))

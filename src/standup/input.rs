@@ -222,6 +222,7 @@ mod tests {
                     category: StatusCategory::InProgress,
                     url: "https://jira.example.test/browse/APP-8".to_owned(),
                     updated_at,
+                    discussion: crate::domain::Discussion::default(),
                 }),
                 turn: Turn::Mine,
             }],

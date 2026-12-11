@@ -136,6 +136,7 @@ pub fn ticket(
         category,
         url: format!("https://brightmoor.jira.example/browse/{key}"),
         updated_at,
+        discussion: crate::domain::Discussion::default(),
     })
 }
 

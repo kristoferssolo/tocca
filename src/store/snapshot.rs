@@ -301,6 +301,7 @@ mod tests {
             category: StatusCategory::InProgress,
             url: format!("https://jira.example.test/browse/{key}"),
             updated_at: ts("2026-04-08T10:00:00Z"),
+            discussion: crate::domain::Discussion::default(),
         })
     }
 
