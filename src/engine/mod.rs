@@ -179,6 +179,21 @@ enum TicketStep {
     Waiting,
 }
 
+/// The latest merge among a thread's authored pull requests, which its
+/// automatic transitions cover
+#[must_use]
+pub fn latest_merge(thread: &Thread) -> Option<Timestamp> {
+    let authored_prs: Vec<_> = thread
+        .contexts
+        .iter()
+        .filter_map(|context| match &context.context {
+            Context::PullRequest(pr) if pr.role == PrRole::Author => Some(pr),
+            _ => None,
+        })
+        .collect();
+    latest_merged_at(&authored_prs)
+}
+
 fn latest_merged_at(authored_prs: &[&PullRequest]) -> Option<Timestamp> {
     authored_prs
         .iter()

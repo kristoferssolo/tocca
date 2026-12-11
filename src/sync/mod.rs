@@ -9,6 +9,7 @@
 
 mod actions;
 mod adapters;
+mod automatic;
 mod builder;
 mod error;
 mod local;
@@ -123,6 +124,7 @@ struct SyncServiceInner {
     watch_tx: watch::Sender<Arc<InboxSnapshot>>,
     mutation_lock: AsyncMutex<()>,
     refresh_lock: AsyncMutex<()>,
+    automatic_lock: AsyncMutex<()>,
     refresh_slot: StdMutex<RefreshSlot>,
 }
 
@@ -176,17 +178,22 @@ impl SyncService {
     /// Fetch all configured sources concurrently, persist snapshots, rebuild, and notify
     ///
     /// Concurrent calls to `refresh` coalesce into the single in-flight run.
+    /// Automatic ticket transitions then run once each, and the report
+    /// carries the snapshot that follows them.
     ///
     /// # Errors
     ///
     /// Returns [`SyncError::Store`] if local `SQLite` persistence fails.
     /// Per-source network or API failures are recorded in `sync_state` and
-    /// returned in [`RefreshReport::outcomes`].
+    /// returned in [`RefreshReport::outcomes`]. A failed automatic transition
+    /// is recorded as a Jira error in `sync_state`.
     pub async fn refresh(&self) -> Result<RefreshReport> {
-        self.inner.refresh_all_coalesced().await
+        let report = self.inner.refresh_all_coalesced().await?;
+        self.apply_automatic_after(report).await
     }
 
-    /// Refresh a single configured `source` without fetching other sources
+    /// Refresh a single configured `source` without fetching other sources,
+    /// then apply automatic ticket transitions as [`Self::refresh`] does
     ///
     /// # Errors
     ///
@@ -196,7 +203,8 @@ impl SyncService {
         if !self.inner.sources.contains_key(&source) {
             return Err(SyncError::SourceNotConfigured(source));
         }
-        self.inner.refresh_selected(&[source]).await
+        let report = self.inner.refresh_selected(&[source]).await?;
+        self.apply_automatic_after(report).await
     }
 
     /// Re-evaluate derived threads against the current clock (for example, to expire snoozes)
@@ -218,7 +226,8 @@ impl SyncService {
     }
 
     async fn refresh_sources(&self, sources: &[Source]) -> Result<RefreshReport> {
-        self.inner.refresh_selected(sources).await
+        let report = self.inner.refresh_selected(sources).await?;
+        self.apply_automatic_after(report).await
     }
 }
 

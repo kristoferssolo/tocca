@@ -197,6 +197,7 @@ impl SyncServiceBuilder {
             watch_tx,
             mutation_lock: AsyncMutex::new(()),
             refresh_lock: AsyncMutex::new(()),
+            automatic_lock: AsyncMutex::new(()),
             refresh_slot: StdMutex::new(RefreshSlot::Idle),
         });
         snooze::spawn_expiry_task(&inner);

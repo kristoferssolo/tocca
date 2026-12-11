@@ -309,6 +309,17 @@ impl CachedInputs {
         self.contexts.len() < before
     }
 
+    pub(super) fn record_auto_transition(&mut self, key: TicketKey, merged_at: Timestamp) {
+        self.auto_transitions.insert(key, merged_at);
+    }
+
+    /// Return true when an automatic transition for `key` already covers `merged_at`
+    pub(super) fn auto_transition_attempted(&self, key: &TicketKey, merged_at: Timestamp) -> bool {
+        self.auto_transitions
+            .get(key)
+            .is_some_and(|&attempted| attempted >= merged_at)
+    }
+
     pub(super) fn mark_pr_shared(&mut self, repo: &str, number: u64) {
         self.shared_for_review
             .insert(ThreadId::for_pull_request(repo, number));
