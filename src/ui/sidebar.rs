@@ -126,11 +126,12 @@ fn Status() -> Element {
             if let Some(sync) = sync {
                 button {
                     r#type: "button",
-                    class: "btn-text min-w-0 truncate",
+                    class: "btn-text min-w-0",
                     "data-tip": "{sync_title}",
                     disabled: (state.syncing)(),
                     onclick: move |_| state.refresh(),
-                    "{sync}"
+                    Icon { glyph: Glyph::Refresh }
+                    span { class: "truncate", "{sync}" }
                 }
             }
         }
