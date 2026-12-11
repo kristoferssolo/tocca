@@ -187,12 +187,10 @@ fn ThreadRow(thread: Arc<Thread>) -> Element {
                 }
                 button {
                     r#type: "button",
-                    class: "btn-icon",
-                    "data-tip": "Settle",
-                    "data-tip-side": "right",
-                    aria_label: "Settle",
+                    class: "btn-icon btn-label",
                     onclick: move |_| state.settle(settle_id.clone()),
                     Icon { glyph: Glyph::Check }
+                    "Settle"
                 }
             }
         }

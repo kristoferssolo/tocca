@@ -113,6 +113,13 @@
     background: var(--color-control-hover);
     color: #fff;
   }
+  /* An icon button with a short label after the icon */
+  .btn-label {
+    gap: 4px;
+    width: auto;
+    padding: 0 8px;
+    font-size: 12px;
+  }
 
   /* Bare text button */
   .btn-text {
@@ -156,7 +163,8 @@
     opacity: 0;
     transition: opacity 120ms ease-out;
   }
-  /* Wide enough that the title truncates before the overlaid `.row-actions` */
+  /* Wide enough that the title truncates before the overlaid `.row-actions`,
+     which are wider than the age they replace */
   .row-age {
     width: 44px;
     text-align: right;
@@ -167,6 +175,7 @@
   }
   .row:is(:hover, :focus-within) .row-age {
     opacity: 0;
+    width: 96px;
   }
 
   /* A section's rows, collapsed to zero height when the section is closed */
