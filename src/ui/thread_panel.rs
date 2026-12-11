@@ -3,6 +3,7 @@
 use crate::{
     api::StandupDraft,
     domain::{Action, Context, Message, Note, SlackThread, Thread, ThreadId},
+    mrkdwn::{self, Block, Span},
     ui::{
         AppState, Standup,
         badge::{Badge, BadgeMark},
@@ -225,9 +226,17 @@ fn ContextHeader(
 #[component]
 fn Messages(messages: Vec<Message>) -> Element {
     let now = Timestamp::now();
+    let headers: Vec<bool> = (0..messages.len())
+        .map(|index| view::starts_group(&messages, index))
+        .collect();
     rsx! {
-        for (index, message) in messages.into_iter().enumerate() {
-            MessageRow { key: "{index}", message, now }
+        for ((index, message), header) in messages.into_iter().enumerate().zip(headers) {
+            MessageRow {
+                key: "{index}",
+                message,
+                now,
+                header,
+            }
         }
     }
 }
@@ -252,12 +261,21 @@ fn SlackConversation(slack: SlackThread) -> Element {
     } else {
         format!("{hidden} earlier messages")
     };
+    let first_visible = if show_earlier { 0 } else { earlier_count };
+    // Messages after a fold, a divider, or a gap repeat their author
+    let header = |index: usize| {
+        index == first_visible
+            || divider_at == Some(index)
+            || (slack.skipped > 0 && index == 1)
+            || view::starts_group(&slack.messages, index)
+    };
     let visible = slack
         .messages
         .iter()
         .cloned()
         .enumerate()
-        .skip(if show_earlier { 0 } else { earlier_count });
+        .skip(first_visible)
+        .map(|(index, message)| (index, message, header(index)));
     rsx! {
         if history.fold {
             button {
@@ -271,7 +289,7 @@ fn SlackConversation(slack: SlackThread) -> Element {
                 "{fold_label}"
             }
         }
-        for (index, message) in visible {
+        for (index, message, header) in visible {
             div { key: "{index}",
                 if divider_at == Some(index) {
                     div { class: "flex items-center gap-2.5 pt-3 pl-6 text-xs text-link",
@@ -280,7 +298,7 @@ fn SlackConversation(slack: SlackThread) -> Element {
                         span { class: "h-px flex-1 bg-link/25" }
                     }
                 }
-                MessageRow { message, now }
+                MessageRow { message, now, header }
                 if index == 0 && slack.skipped > 0 {
                     a {
                         class: "block pt-2.5 pl-6 text-xs text-muted hover:text-text",
@@ -293,21 +311,90 @@ fn SlackConversation(slack: SlackThread) -> Element {
     }
 }
 
-/// One message: author, full text, and age. The user's own are dimmed.
+/// One message, under an author line with its age when it starts a group.
+/// The user's own messages are dimmed.
 #[component]
-fn MessageRow(message: Message, now: Timestamp) -> Element {
+fn MessageRow(message: Message, now: Timestamp, header: bool) -> Element {
     let author = if message.from_me {
         "You"
     } else {
         &message.author.name
     };
+    let blocks = mrkdwn::parse(&message.text);
     rsx! {
         div {
-            class: "flex items-baseline gap-3 pt-2.5 pl-6",
+            class: "pl-6 leading-relaxed [overflow-wrap:anywhere]",
+            class: if header { "pt-3.5" } else { "pt-1" },
             class: if message.from_me { "text-sidebar-muted" },
-            span { class: "w-28 shrink-0 truncate text-sidebar-muted", "{author}" }
-            span { class: "min-w-0 flex-1 leading-normal whitespace-pre-line", "{message.text}" }
-            span { class: "shrink-0 text-xs text-muted", {time::age(message.at, now)} }
+            if header {
+                div { class: "flex items-baseline gap-2 pb-0.5",
+                    span { class: if message.from_me { "font-medium" } else { "font-semibold text-title" },
+                        "{author}"
+                    }
+                    span { class: "text-xs text-muted", {time::age(message.at, now)} }
+                }
+            }
+            for (index, block) in blocks.into_iter().enumerate() {
+                MessageBlock { key: "{index}", block }
+            }
+        }
+    }
+}
+
+/// One line, list item, quote, or code block of a Slack message.
+#[component]
+fn MessageBlock(block: Block) -> Element {
+    match block {
+        Block::Line(spans) => rsx! {
+            div {
+                Spans { spans }
+            }
+        },
+        Block::Quote(spans) => rsx! {
+            div { class: "border-l-2 border-faint pl-3 text-sidebar-muted",
+                Spans { spans }
+            }
+        },
+        Block::Item { marker, spans } => rsx! {
+            div { class: "flex gap-2",
+                span { class: "min-w-3 shrink-0 text-muted tabular-nums", "{marker}" }
+                div { class: "min-w-0",
+                    Spans { spans }
+                }
+            }
+        },
+        Block::Code(code) => rsx! {
+            pre { class: "my-1 overflow-x-auto rounded-md bg-control px-3 py-2 font-mono text-xs leading-relaxed",
+                "{code}"
+            }
+        },
+        Block::Gap => rsx! {
+            div { class: "h-2" }
+        },
+    }
+}
+
+#[component]
+fn Spans(spans: Vec<Span>) -> Element {
+    rsx! {
+        for (index, span) in spans.into_iter().enumerate() {
+            match span {
+                Span::Text { text, style } => rsx! {
+                    span {
+                        key: "{index}",
+                        class: if style.bold { "font-semibold" },
+                        class: if style.italic { "italic" },
+                        class: if style.strike { "line-through" },
+                        "{text}"
+                    }
+                },
+                Span::Code(code) => rsx! {
+                    code { key: "{index}", class: "rounded bg-control px-1 py-px font-mono text-xs", "{code}" }
+                },
+                Span::Link { label, url } => rsx! {
+                    a { key: "{index}", class: "text-link hover:underline", href: "{url}", "{label}" }
+                },
+            }
         }
     }
 }

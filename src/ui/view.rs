@@ -9,7 +9,7 @@ use crate::{
     },
     ui::time,
 };
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use std::{
     cmp::Reverse,
     mem::{Discriminant, discriminant},
@@ -194,6 +194,21 @@ pub fn unanswered(slack: &SlackThread) -> &[Message] {
         .rposition(|message| message.from_me)
         .map_or(0, |mine| mine.saturating_add(1));
     slack.messages.get(start..).unwrap_or_default()
+}
+
+/// How long a pause starts a new group of messages under the same author.
+const MESSAGE_GROUP_GAP: SignedDuration = SignedDuration::from_mins(10);
+
+/// Whether the message at `index` shows its author line: the first message,
+/// one by another author, or one after a pause of over ten minutes.
+#[must_use]
+pub fn starts_group(messages: &[Message], index: usize) -> bool {
+    let previous = index.checked_sub(1).and_then(|before| messages.get(before));
+    let (Some(previous), Some(message)) = (previous, messages.get(index)) else {
+        return true;
+    };
+    previous.author.id != message.author.id
+        || message.at.duration_since(previous.at) > MESSAGE_GROUP_GAP
 }
 
 /// A Slack conversation as the thread panel shows it: the `earlier`
@@ -536,6 +551,32 @@ mod tests {
             (history.earlier.len(), history.new.len(), history.fold),
             (earlier, new, fold)
         );
+    }
+
+    #[rstest]
+    #[case::first_message(&[("pat", "12:00")], 0, true)]
+    #[case::same_author_soon_after(&[("pat", "12:00"), ("pat", "12:09")], 1, false)]
+    #[case::another_author(&[("pat", "12:00"), ("sam", "12:01")], 1, true)]
+    #[case::after_a_pause(&[("pat", "12:00"), ("pat", "12:11")], 1, true)]
+    fn messages_group_by_author_until_a_pause(
+        #[case] sent: &[(&str, &str)],
+        #[case] index: usize,
+        #[case] expected: bool,
+    ) {
+        let messages: Vec<Message> = sent
+            .iter()
+            .map(|&(author, at)| Message {
+                author: Person {
+                    id: author.to_owned(),
+                    name: author.to_owned(),
+                },
+                from_me: false,
+                text: "Ready?".to_owned(),
+                at: ts(&format!("2026-12-10T{at}:00Z")),
+                url: None,
+            })
+            .collect();
+        assert_eq!(starts_group(&messages, index), expected);
     }
 
     #[test]
