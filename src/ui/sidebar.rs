@@ -167,7 +167,8 @@ fn ThreadRow(thread: Arc<Thread>) -> Element {
                 span { class: "flex items-center gap-1.5 text-xs text-muted",
                     for icon in icons {
                         span {
-                            class: if icon.mine { "text-text" } else { "text-faint" },
+                            class: "{icon.icon.app_class()}",
+                            class: if !icon.mine { "opacity-40" },
                             "data-tip": "{icon.label}",
                             Icon { glyph: icon.icon.into() }
                         }

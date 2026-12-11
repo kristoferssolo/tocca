@@ -74,12 +74,12 @@ fn Header(thread: Arc<Thread>) -> Element {
 
 #[component]
 fn ContextBlock(context: Context, action: Option<Action>) -> Element {
-    let glyph = Glyph::from(ContextIcon::for_context(&context));
+    let icon = ContextIcon::for_context(&context);
     let status = view::status(&context);
     match context {
         Context::Ticket(ticket) => rsx! {
             ContextHeader {
-                glyph,
+                icon,
                 name: ticket.key.to_string(),
                 url: ticket.url,
                 mono: true,
@@ -92,7 +92,7 @@ fn ContextBlock(context: Context, action: Option<Action>) -> Element {
             rsx! {
                 div {
                     ContextHeader {
-                        glyph,
+                        icon,
                         name: format!("{repo}#{}", pr.number),
                         url: pr.url,
                         mono: true,
@@ -108,7 +108,7 @@ fn ContextBlock(context: Context, action: Option<Action>) -> Element {
             rsx! {
                 div {
                     ContextHeader {
-                        glyph,
+                        icon,
                         name: slack.channel_name,
                         url: slack.permalink,
                         mono: false,
@@ -120,7 +120,7 @@ fn ContextBlock(context: Context, action: Option<Action>) -> Element {
             }
         }
         Context::Note(note) => rsx! {
-            NoteRow { glyph, note }
+            NoteRow { icon, note }
         },
     }
 }
@@ -128,7 +128,7 @@ fn ContextBlock(context: Context, action: Option<Action>) -> Element {
 /// A note with Edit and Delete on hover; Edit swaps the text for an input
 /// that saves on Enter and cancels on Escape.
 #[component]
-fn NoteRow(glyph: Glyph, note: Note) -> Element {
+fn NoteRow(icon: ContextIcon, note: Note) -> Element {
     let state = use_context::<AppState>();
     let mut draft = use_signal(|| None::<String>);
     let day = time::day(
@@ -142,7 +142,9 @@ fn NoteRow(glyph: Glyph, note: Note) -> Element {
     let original = note.text.clone();
     rsx! {
         div { class: "group flex min-h-[26px] items-center gap-2.5 text-muted",
-            Icon { glyph }
+            span { class: icon.app_class(),
+                Icon { glyph: icon.into() }
+            }
             if let Some(text) = draft() {
                 input {
                     class: "min-w-0 flex-1 bg-transparent text-text outline-none",
@@ -186,7 +188,7 @@ fn NoteRow(glyph: Glyph, note: Note) -> Element {
 /// Icon, linked name, muted status, and the context's one-click fix.
 #[component]
 fn ContextHeader(
-    glyph: Glyph,
+    icon: ContextIcon,
     name: String,
     url: String,
     mono: bool,
@@ -197,8 +199,8 @@ fn ContextHeader(
     let pending = action.is_some() && *state.pending_action.read() == action;
     rsx! {
         div { class: "flex min-h-[28px] items-center gap-2.5",
-            span { class: "text-muted",
-                Icon { glyph }
+            span { class: icon.app_class(),
+                Icon { glyph: icon.into() }
             }
             a {
                 class: "font-semibold text-text hover:underline",

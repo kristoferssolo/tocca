@@ -27,6 +27,12 @@
   --color-muted: #818181;
   --color-faint: #4d4d4d;
 
+  /* Source apps, for context icons */
+  --color-jira: #579dff;
+  --color-github: #3fb950;
+  --color-slack: #c084fc;
+  --color-note: #e3b341;
+
   /* Only the primary action uses the accent */
   --color-accent: #346bf1;
   --color-accent-hover: #2b5ad0;

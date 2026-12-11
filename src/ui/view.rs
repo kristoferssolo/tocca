@@ -41,6 +41,18 @@ impl ContextIcon {
             Context::Note(_) => Self::Note,
         }
     }
+
+    /// The text color of the app the context comes from, so rows show their
+    /// sources at a glance.
+    #[must_use]
+    pub const fn app_class(self) -> &'static str {
+        match self {
+            Self::Ticket => "text-jira",
+            Self::PullRequest | Self::Review | Self::Merged => "text-github",
+            Self::Slack => "text-slack",
+            Self::Note => "text-note",
+        }
+    }
 }
 
 /// One icon on the third line of a sidebar row.
