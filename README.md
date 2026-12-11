@@ -57,14 +57,16 @@ and mobile builds.
 
 ## Development
 
-| Command       | What it does                                           |
-| ------------- | ------------------------------------------------------ |
-| `just run`    | Serve the desktop app with hot reloading               |
-| `just web`    | Serve the browser client and its server                |
-| `just check`  | Formatting, Clippy for desktop and server, tests, docs |
-| `just bundle` | Build the release `.app`                               |
+| Command       | What it does                               |
+| ------------- | ------------------------------------------ |
+| `just run`    | Serve the desktop app with hot reloading   |
+| `just web`    | Serve the browser client and its server    |
+| `just check`  | Formatting, lint, CSS, Clippy, tests, docs |
+| `just bundle` | Build the release `.app`                   |
 
-`dx` compiles `tailwind.css` into `assets/tailwind.css` on every build.
+`dx` compiles `tailwind.css` into `assets/tailwind.css` on every build. The
+output is not tracked, but `asset!` needs it to compile, so run `just css`
+before a plain `cargo build` in a fresh checkout. `just check` does this itself.
 
 To browse the invented threads in `src/fixtures` without a config file or
 tokens, set `TOCCA_FIXTURES=1` for a debug build, for example

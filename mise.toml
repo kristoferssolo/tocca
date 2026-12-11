@@ -2,6 +2,8 @@
 [tools]
 "aqua:oxc-project/oxc/oxfmt" = "0.80.0"
 "aqua:oxc-project/oxc/oxlint" = "1.95.0"
+# Same version dx 0.7.10 runs, so `just css` and `dx serve` write the same file
+"aqua:tailwindlabs/tailwindcss" = "4.1.5"
 just = "1.59.0"
 cargo-binstall = "1.28.0"
 cargo-nextest = "0.9.152"

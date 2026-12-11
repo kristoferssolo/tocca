@@ -95,6 +95,46 @@ checksum_source = "mise-versions"
 url = "https://github.com/oxc-project/oxc/releases/download/oxlint_v1.95.0/oxlint-x86_64-pc-windows-msvc.zip"
 url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/783612762"
 
+[[tools."aqua:tailwindlabs/tailwindcss"]]
+version = "4.1.5"
+backend = "aqua:tailwindlabs/tailwindcss"
+specifiers = ["4.1.5"]
+
+[tools."aqua:tailwindlabs/tailwindcss"."platforms.linux-arm64"]
+checksum = "sha256:9555c6414617c15cc820679ec65404af92507e7b7718fd035d26df055561dec9"
+url = "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.1.5/tailwindcss-linux-arm64"
+url_api = "https://api.github.com/repos/tailwindlabs/tailwindcss/releases/assets/250763219"
+
+[tools."aqua:tailwindlabs/tailwindcss"."platforms.linux-arm64-musl"]
+checksum = "sha256:c24f96a7600d3aa094462a6f6ffa6509f7233a8c0cbdf6c1dd1a7b57240cb856"
+url = "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.1.5/tailwindcss-linux-arm64-musl"
+url_api = "https://api.github.com/repos/tailwindlabs/tailwindcss/releases/assets/250763216"
+
+[tools."aqua:tailwindlabs/tailwindcss"."platforms.linux-x64"]
+checksum = "sha256:9d258a7786c22f8572aea20ed35848f8cbef1d06277e4e6b97ad8561ffc21e07"
+url = "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.1.5/tailwindcss-linux-x64"
+url_api = "https://api.github.com/repos/tailwindlabs/tailwindcss/releases/assets/250763218"
+
+[tools."aqua:tailwindlabs/tailwindcss"."platforms.linux-x64-musl"]
+checksum = "sha256:f51dc92055d00fc305b6e1ee092ae3561818b35bf47325d78802235816cad693"
+url = "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.1.5/tailwindcss-linux-x64-musl"
+url_api = "https://api.github.com/repos/tailwindlabs/tailwindcss/releases/assets/250763217"
+
+[tools."aqua:tailwindlabs/tailwindcss"."platforms.macos-arm64"]
+checksum = "sha256:8fda202174c214d720eafe49edbadafaed7cb9d01289d24462d92d2c2603787e"
+url = "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.1.5/tailwindcss-macos-arm64"
+url_api = "https://api.github.com/repos/tailwindlabs/tailwindcss/releases/assets/250763215"
+
+[tools."aqua:tailwindlabs/tailwindcss"."platforms.macos-x64"]
+checksum = "sha256:5bb06f9e5092b8bc7daf499c76b0cec751a03fec52e0111d235c131cd9c5c905"
+url = "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.1.5/tailwindcss-macos-x64"
+url_api = "https://api.github.com/repos/tailwindlabs/tailwindcss/releases/assets/250763214"
+
+[tools."aqua:tailwindlabs/tailwindcss"."platforms.windows-x64"]
+checksum = "sha256:24dd00cee525a9709bc21624a3d3deff037295f9a33369f394eea161fda376c2"
+url = "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.1.5/tailwindcss-windows-x64.exe"
+url_api = "https://api.github.com/repos/tailwindlabs/tailwindcss/releases/assets/250763213"
+
 [[tools.cargo-binstall]]
 version = "1.28.0"
 backend = "aqua:cargo-bins/cargo-binstall"

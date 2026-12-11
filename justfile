@@ -17,7 +17,7 @@ ci: fmt check
 
 # Run formatting, lint, Clippy, test, and documentation checks
 [group("checks")]
-check: fmt-check lint clippy test doc
+check: fmt-check lint css clippy test doc
 
 # `imports_granularity` in rustfmt.toml is unstable, so formatting uses a pinned
 # nightly rustfmt while builds stay on the toolchain in rust-toolchain.toml.
@@ -57,6 +57,13 @@ fmt-check:
 [group("checks")]
 lint:
     oxlint --deny-warnings --no-error-on-unmatched-pattern
+
+# `asset!` needs assets/tailwind.css at compile time. It is generated, so it is
+# not tracked; `dx serve` and `dx build` also regenerate it.
+# Compile tailwind.css into assets/tailwind.css
+[group("checks")]
+css:
+    tailwindcss --input tailwind.css --output assets/tailwind.css
 
 # A server function compiles to a network call in the client and to its body in
 # the server, so each side is linted with its own features.
