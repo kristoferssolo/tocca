@@ -219,13 +219,3 @@ pub async fn draft_standup() -> Result<StandupDraft, ServerFnError> {
         .await
         .map_err(ServerFnError::new)
 }
-
-/// Every thread in every state; the UI sorts them into the sidebar groups
-///
-/// # Errors
-///
-/// Fails when the server cannot be reached from a client-only build.
-#[get("/api/threads")]
-pub async fn list_threads() -> Result<Vec<Thread>, ServerFnError> {
-    Ok(crate::backend::shared().await.inbox().threads)
-}

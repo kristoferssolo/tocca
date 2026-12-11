@@ -5,16 +5,16 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::domain::{Thread, ThreadId, ThreadState};
-use crate::ui::AppState;
 use crate::ui::badge::{Badge, BadgeMark};
 use crate::ui::icons::{Glyph, Icon};
 use crate::ui::time;
 use crate::ui::view::{self, Groups};
+use crate::ui::{AppState, Standup};
 
 #[component]
 pub fn Sidebar() -> Element {
     let state = use_context::<AppState>();
-    let groups = Groups::of(&state.threads.read());
+    let groups = Groups::of(&state.inbox.read().threads);
     rsx! {
         nav {
             aria_label: "Threads",
@@ -53,8 +53,57 @@ pub fn Sidebar() -> Element {
                     threads: groups.settled,
                 }
             }
-            div { class: "flex items-center px-2.5 pt-2 pb-0.5",
-                button { r#type: "button", class: "btn", "Draft standup" }
+            Status {}
+        }
+    }
+}
+
+/// Setup problems, the last failed request, sync status, and Draft standup.
+#[component]
+fn Status() -> Element {
+    let state = use_context::<AppState>();
+    let inbox = state.inbox.read();
+    let sync = view::sync_label(&inbox.sources, (state.syncing)(), Timestamp::now());
+    let sync_errors = view::sync_errors(&inbox.sources);
+    let sync_title = if sync_errors.is_empty() {
+        "Refresh now".to_owned()
+    } else {
+        sync_errors
+    };
+    let drafting = *state.standup.read() == Standup::Drafting;
+    rsx! {
+        div { class: "px-2.5 pt-2 text-muted",
+            if inbox.fixtures {
+                p { "Fixture data. Changes are disabled." }
+            }
+            for line in inbox.setup.iter() {
+                p { key: "{line}", "{line}" }
+            }
+            if let Some(notice) = state.notice.read().as_ref() {
+                p { class: "text-white", "{notice}" }
+            }
+        }
+        div { class: "flex items-center gap-2 px-2.5 pt-2 pb-0.5",
+            if let Some(sync) = sync {
+                button {
+                    r#type: "button",
+                    class: "btn-text min-w-0 truncate",
+                    title: "{sync_title}",
+                    disabled: (state.syncing)(),
+                    onclick: move |_| state.refresh(),
+                    "{sync}"
+                }
+            }
+            button {
+                r#type: "button",
+                class: "btn ml-auto",
+                disabled: drafting,
+                onclick: move |_| state.draft_standup(),
+                if drafting {
+                    "Drafting…"
+                } else {
+                    "Draft standup"
+                }
             }
         }
     }
@@ -190,7 +239,7 @@ pub fn MarkButtons(id: ThreadId, state: ThreadState) -> Element {
                 class: "btn-text",
                 onclick: move |event| {
                     event.stop_propagation();
-                    app.reopen(&id);
+                    app.reopen(id.clone());
                 },
                 "Reopen"
             }
@@ -206,7 +255,7 @@ pub fn MarkButtons(id: ThreadId, state: ThreadState) -> Element {
                 aria_label: "Snooze until tomorrow",
                 onclick: move |event| {
                     event.stop_propagation();
-                    app.snooze(&snooze_id);
+                    app.snooze(snooze_id.clone());
                 },
                 Icon { glyph: Glyph::Clock }
             }
@@ -215,7 +264,7 @@ pub fn MarkButtons(id: ThreadId, state: ThreadState) -> Element {
                 class: "btn-text",
                 onclick: move |event| {
                     event.stop_propagation();
-                    app.settle(&id);
+                    app.settle(id.clone());
                 },
                 Icon { glyph: Glyph::Check }
                 "Settle"

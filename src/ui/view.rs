@@ -7,6 +7,7 @@ use std::mem::{Discriminant, discriminant};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use crate::api::SourceStatus;
 use crate::domain::{
     Action, ChannelKind, Checks, Context, Message, PrRole, PrState, PullRequest, ReviewDecision,
     SlackThread, Thread, ThreadContext, ThreadState, Turn,
@@ -213,22 +214,75 @@ const fn mark_time(state: ThreadState) -> Option<Timestamp> {
     }
 }
 
-/// The label of the one-click fix offered for `context`, if any.
+/// The one-click fix offered for `context`, if any.
 #[must_use]
-pub fn action_label(context: &Context, actions: &[Action]) -> Option<String> {
-    actions.iter().find_map(|action| match (action, context) {
-        (Action::TransitionTicket { key, to_status }, Context::Ticket(ticket))
-            if *key == ticket.key =>
-        {
-            Some(format!("Move to {to_status}"))
+pub fn context_action<'a>(context: &Context, actions: &'a [Action]) -> Option<&'a Action> {
+    actions.iter().find(|action| match (action, context) {
+        (Action::TransitionTicket { key, .. }, Context::Ticket(ticket)) => *key == ticket.key,
+        (Action::ShareForReview { repo, number }, Context::PullRequest(pr)) => {
+            *repo == pr.repo && *number == pr.number
         }
-        (Action::ShareForReview { repo, number }, Context::PullRequest(pr))
-            if *repo == pr.repo && *number == pr.number =>
-        {
-            Some("Share for review".to_owned())
-        }
-        _ => None,
+        _ => false,
     })
+}
+
+/// The button text of a one-click fix.
+#[must_use]
+pub fn action_label(action: &Action) -> String {
+    match action {
+        Action::TransitionTicket { to_status, .. } => format!("Move to {to_status}"),
+        Action::ShareForReview { .. } => "Share for review".to_owned(),
+    }
+}
+
+/// The sidebar's sync status: `Syncing…` while a refresh runs or a source
+/// has not synced yet, the sources whose last sync failed, or the age of the
+/// oldest sync. `None` when no source is configured.
+#[must_use]
+pub fn sync_label(sources: &[SourceStatus], syncing: bool, now: Timestamp) -> Option<String> {
+    let configured: Vec<&SourceStatus> =
+        sources.iter().filter(|source| source.configured).collect();
+    if configured.is_empty() {
+        return None;
+    }
+    if syncing {
+        return Some("Syncing…".to_owned());
+    }
+    let failed: Vec<&str> = configured
+        .iter()
+        .filter(|source| source.last_error.is_some())
+        .map(|source| source.name.as_str())
+        .collect();
+    if !failed.is_empty() {
+        return Some(format!("{} sync failed", failed.join(", ")));
+    }
+    let oldest = configured
+        .iter()
+        .map(|source| source.last_synced_at)
+        .min()
+        .flatten();
+    let Some(oldest) = oldest else {
+        return Some("Syncing…".to_owned());
+    };
+    let age = time::age(oldest, now);
+    Some(if age == "0m" {
+        "Synced just now".to_owned()
+    } else {
+        format!("Synced {age} ago")
+    })
+}
+
+/// Every source's last sync error, one per line, for a tooltip.
+#[must_use]
+pub fn sync_errors(sources: &[SourceStatus]) -> String {
+    sources
+        .iter()
+        .filter_map(|source| {
+            let error = source.last_error.as_ref()?;
+            Some(format!("{}: {error}", source.name))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// What the right edge of a collapsed-group row shows.
@@ -241,23 +295,10 @@ pub fn group_label(thread: &Thread, now: Timestamp, zone: &TimeZone) -> String {
     }
 }
 
-/// The state a thread returns to when the user clears its mark.
-#[must_use]
-pub fn unmarked_state(thread: &Thread) -> ThreadState {
-    let mine = thread
-        .contexts
-        .iter()
-        .any(|context| context.turn == Turn::Mine);
-    if mine {
-        ThreadState::Inbox
-    } else {
-        ThreadState::Waiting
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use claims::{assert_ok, assert_some};
+    use rstest::rstest;
 
     use super::*;
     use crate::fixtures;
@@ -320,18 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn clearing_a_mark_returns_to_the_derived_state() {
-        assert_eq!(
-            unmarked_state(&fixture("Normalize stored phone numbers")),
-            ThreadState::Inbox
-        );
-        assert_eq!(
-            unmarked_state(&fixture("Bulk export endpoint")),
-            ThreadState::Waiting
-        );
-    }
-
-    #[test]
     fn groups_sort_each_section() {
         let threads = assert_some!(fixtures::threads(ts("2026-12-10T12:00:00Z")));
         let groups = Groups::of(&threads);
@@ -367,7 +396,7 @@ mod tests {
         let labels: Vec<Option<String>> = thread
             .contexts
             .iter()
-            .map(|context| action_label(&context.context, &thread.actions))
+            .map(|context| context_action(&context.context, &thread.actions).map(action_label))
             .collect();
         assert_eq!(
             labels,
@@ -380,6 +409,62 @@ mod tests {
         );
         let other = fixture("Invoice PDF footer");
         let foreign = assert_some!(other.contexts.first());
-        assert_eq!(action_label(&foreign.context, &thread.actions), None);
+        assert_eq!(context_action(&foreign.context, &thread.actions), None);
+    }
+
+    fn source(
+        name: &str,
+        configured: bool,
+        synced: Option<&str>,
+        error: Option<&str>,
+    ) -> SourceStatus {
+        SourceStatus {
+            name: name.to_owned(),
+            configured,
+            last_synced_at: synced.map(ts),
+            last_error: error.map(ToOwned::to_owned),
+        }
+    }
+
+    #[rstest]
+    #[case::nothing_configured(vec![source("Jira", false, None, None)], false, None)]
+    #[case::refresh_running(
+        vec![source("Jira", true, Some("2026-12-10T11:00:00Z"), Some("timeout"))],
+        true,
+        Some("Syncing…")
+    )]
+    #[case::first_sync_pending(
+        vec![source("Jira", true, None, None), source("GitHub", true, Some("2026-12-10T11:00:00Z"), None)],
+        false,
+        Some("Syncing…")
+    )]
+    #[case::failures_name_the_sources(
+        vec![
+            source("Jira", true, Some("2026-12-10T11:00:00Z"), Some("timeout")),
+            source("GitHub", true, Some("2026-12-10T11:00:00Z"), Some("rate limited")),
+            source("Slack", false, None, Some("stale")),
+        ],
+        false,
+        Some("Jira, GitHub sync failed")
+    )]
+    #[case::oldest_sync(
+        vec![
+            source("Jira", true, Some("2026-12-10T11:55:00Z"), None),
+            source("GitHub", true, Some("2026-12-10T11:00:00Z"), None),
+            source("Slack", false, None, None),
+        ],
+        false,
+        Some("Synced 1h ago")
+    )]
+    #[case::just_now(vec![source("Jira", true, Some("2026-12-10T11:59:40Z"), None)], false, Some("Synced just now"))]
+    fn sync_label_summarizes_configured_sources(
+        #[case] sources: Vec<SourceStatus>,
+        #[case] syncing: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        assert_eq!(
+            sync_label(&sources, syncing, ts("2026-12-10T12:00:00Z")).as_deref(),
+            expected
+        );
     }
 }

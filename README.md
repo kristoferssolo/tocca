@@ -66,5 +66,6 @@ and mobile builds.
 
 `dx` compiles `tailwind.css` into `assets/tailwind.css` on every build.
 
-The app shows invented fixture data from `src/fixtures` until the engine and
-store are wired in.
+To browse the invented threads in `src/fixtures` without a config file or
+tokens, set `TOCCA_FIXTURES=1` for a debug build, for example
+`TOCCA_FIXTURES=1 just run`. Fixture threads are read-only.

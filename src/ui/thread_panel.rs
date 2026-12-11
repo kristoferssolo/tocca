@@ -4,17 +4,26 @@ use dioxus::prelude::*;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::domain::{Action, Context, Message, Thread, ThreadId};
-use crate::ui::AppState;
+use crate::api::StandupDraft;
+use crate::domain::{Action, Context, Message, Note, Thread, ThreadId};
 use crate::ui::badge::{Badge, BadgeMark};
 use crate::ui::icons::{Glyph, Icon};
 use crate::ui::sidebar::MarkButtons;
 use crate::ui::time;
 use crate::ui::view::{self, ContextIcon};
+use crate::ui::{AppState, Standup};
 
 #[component]
 pub fn ThreadPanel() -> Element {
     let state = use_context::<AppState>();
+    let standup = state.standup.read().clone();
+    if standup != Standup::Closed {
+        return rsx! {
+            main { class: "flex min-w-0 flex-1 flex-col bg-panel",
+                StandupPanel { standup }
+            }
+        };
+    }
     let thread = state.selected_thread();
     let target = thread.as_ref().map(|thread| thread.id.clone());
     rsx! {
@@ -57,7 +66,7 @@ fn Header(thread: Thread) -> Element {
 fn ContextBlock(context: Context, actions: Vec<Action>) -> Element {
     let glyph = Glyph::from(ContextIcon::for_context(&context));
     let status = view::status(&context);
-    let action = view::action_label(&context, &actions);
+    let action = view::context_action(&context, &actions).cloned();
     match context {
         Context::Ticket(ticket) => rsx! {
             ContextHeader {
@@ -101,20 +110,66 @@ fn ContextBlock(context: Context, actions: Vec<Action>) -> Element {
                 }
             }
         }
-        Context::Note(note) => {
-            let day = time::day(
-                note.created_at,
-                Timestamp::now(),
-                &TimeZone::system(),
-                false,
-            );
-            rsx! {
-                div { class: "flex min-h-[26px] items-center gap-2.5 text-muted",
-                    Icon { glyph }
-                    span { class: "min-w-0 flex-1", "{note.text}" }
-                    span { class: "text-xs", "{day}" }
+        Context::Note(note) => rsx! {
+            NoteRow { glyph, note }
+        },
+    }
+}
+
+/// A note with Edit and Delete on hover; Edit swaps the text for an input
+/// that saves on Enter and cancels on Escape.
+#[component]
+fn NoteRow(glyph: Glyph, note: Note) -> Element {
+    let state = use_context::<AppState>();
+    let mut draft = use_signal(|| None::<String>);
+    let day = time::day(
+        note.created_at,
+        Timestamp::now(),
+        &TimeZone::system(),
+        false,
+    );
+    let save_id = note.id.clone();
+    let delete_id = note.id.clone();
+    let original = note.text.clone();
+    rsx! {
+        div { class: "group flex min-h-[26px] items-center gap-2.5 text-muted",
+            Icon { glyph }
+            if let Some(text) = draft() {
+                input {
+                    class: "min-w-0 flex-1 bg-transparent text-text outline-none",
+                    aria_label: "Edit note",
+                    autofocus: true,
+                    value: "{text}",
+                    oninput: move |event| draft.set(Some(event.value())),
+                    onkeydown: move |event| match event.key() {
+                        Key::Enter => {
+                            let text = draft.take().unwrap_or_default();
+                            if text.trim() != original.trim() {
+                                state.edit_note(save_id.clone(), text);
+                            }
+                        }
+                        Key::Escape => draft.set(None),
+                        _ => {}
+                    },
+                }
+            } else {
+                span { class: "min-w-0 flex-1", "{note.text}" }
+                span { class: "invisible flex items-center group-focus-within:visible group-hover:visible",
+                    button {
+                        r#type: "button",
+                        class: "btn-text",
+                        onclick: move |_| draft.set(Some(note.text.clone())),
+                        "Edit"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn-text",
+                        onclick: move |_| state.delete_note(delete_id.clone()),
+                        "Delete"
+                    }
                 }
             }
+            span { class: "text-xs", "{day}" }
         }
     }
 }
@@ -127,8 +182,10 @@ fn ContextHeader(
     url: String,
     mono: bool,
     status: String,
-    action: Option<String>,
+    action: Option<Action>,
 ) -> Element {
+    let state = use_context::<AppState>();
+    let pending = action.is_some() && *state.pending_action.read() == action;
     rsx! {
         div { class: "flex min-h-[26px] items-center gap-2.5",
             Icon { glyph }
@@ -140,7 +197,17 @@ fn ContextHeader(
             }
             span { class: "truncate text-muted", "{status}" }
             if let Some(action) = action {
-                button { r#type: "button", class: "btn ml-auto", "{action}" }
+                button {
+                    r#type: "button",
+                    class: "btn ml-auto",
+                    disabled: pending,
+                    onclick: move |_| state.perform(action.clone()),
+                    if pending {
+                        "{view::action_label(&action)}…"
+                    } else {
+                        "{view::action_label(&action)}"
+                    }
+                }
             }
         }
     }
@@ -181,8 +248,13 @@ fn Composer(target: Option<ThreadId>) -> Element {
             if note.is_empty() {
                 return;
             }
-            state.add_note(target.as_ref(), note);
             text.set(String::new());
+            state.add_note(target.clone(), note, move |unsaved| {
+                // The composer may be gone once the request fails.
+                if let Ok(mut text) = text.try_write() {
+                    *text = unsaved;
+                }
+            });
         }
     });
     rsx! {
@@ -213,3 +285,84 @@ fn Composer(target: Option<ThreadId>) -> Element {
         }
     }
 }
+
+/// The standup draft, ready to copy. It is never posted anywhere.
+#[component]
+fn StandupPanel(standup: Standup) -> Element {
+    let state = use_context::<AppState>();
+    let mut copied = use_signal(|| false);
+    let draft = match standup {
+        Standup::Ready(draft) => Some(draft),
+        Standup::Drafting | Standup::Closed => None,
+    };
+    let text = draft.as_ref().map(StandupDraft::text);
+    rsx! {
+        div { class: "flex items-center gap-2.5 px-5 py-3",
+            h1 { class: "text-sm font-medium text-white", "Standup draft" }
+            span { class: "ml-auto flex items-center gap-0.5",
+                if let Some(text) = text {
+                    button {
+                        r#type: "button",
+                        class: "btn-text",
+                        onclick: move |_| {
+                            let text = text.clone();
+                            async move {
+                                let eval = document::eval(COPY_SCRIPT);
+                                let done = eval.send(text).is_ok()
+                                    && eval.join::<bool>().await.unwrap_or(false);
+                                copied.set(done);
+                            }
+                        },
+                        if copied() {
+                            "Copied"
+                        } else {
+                            "Copy"
+                        }
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "btn-text",
+                    onclick: move |_| {
+                        let mut standup = state.standup;
+                        standup.set(Standup::Closed);
+                    },
+                    "Close"
+                }
+            }
+        }
+        div { class: "min-h-0 flex-1 overflow-y-auto",
+            div { class: "mx-auto max-w-[720px] space-y-5 px-6 pt-2 pb-6",
+                match draft {
+                    None => rsx! {
+                        p { class: "text-muted", "Drafting…" }
+                    },
+                    Some(StandupDraft::Items { since_last_meeting, next_work, blockers }) => {
+                        rsx! {
+                            DraftItem { number: 1, text: since_last_meeting }
+                            DraftItem { number: 2, text: next_work }
+                            DraftItem { number: 3, text: blockers }
+                        }
+                    }
+                    Some(StandupDraft::Unparsed { raw, problem }) => rsx! {
+                        p { class: "text-muted", "The reply was not in the expected format: {problem}" }
+                        p { white_space: "pre-wrap", "{raw}" }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn DraftItem(number: u8, text: String) -> Element {
+    rsx! {
+        div { class: "flex items-baseline gap-2.5",
+            span { class: "text-muted", "{number}." }
+            p { class: "min-w-0 flex-1 text-white", "{text}" }
+        }
+    }
+}
+
+/// Copies the text it receives to the clipboard and answers `true`.
+const COPY_SCRIPT: &str = "await navigator.clipboard.writeText(await dioxus.recv()); return true;";
