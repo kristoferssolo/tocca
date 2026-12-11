@@ -105,8 +105,10 @@ mod tests {
     use claims::{assert_ok, assert_some_eq};
     use rstest::rstest;
 
-    use crate::domain::{ChannelKind, Message, Person, SlackThread, Thread, ThreadState, Turn};
-    use crate::engine::{Input, WorkflowConfig, build_threads};
+    use crate::{
+        domain::{ChannelKind, Message, Person, SlackThread, Thread, ThreadState, Turn},
+        engine::{Input, WorkflowConfig, build_threads},
+    };
 
     fn time(second: i64) -> Timestamp {
         assert_ok!(Timestamp::from_second(second))

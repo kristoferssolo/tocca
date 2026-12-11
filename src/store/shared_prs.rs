@@ -2,8 +2,10 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 
-use crate::store::time::{format_timestamp, parse_timestamp};
-use crate::store::{Result, Store, StoreError};
+use crate::store::{
+    Result, Store, StoreError,
+    time::{format_timestamp, parse_timestamp},
+};
 
 impl Store {
     /// Record that pull request `(repo, number)` was shared to the review channel at `shared_at`

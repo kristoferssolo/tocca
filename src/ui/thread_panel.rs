@@ -1,17 +1,20 @@
 //! The selected thread: a header, its contexts, and a note composer.
 
 use dioxus::prelude::*;
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
+use jiff::{Timestamp, tz::TimeZone};
 
-use crate::api::StandupDraft;
-use crate::domain::{Action, Context, Message, Note, Thread, ThreadId};
-use crate::ui::badge::{Badge, BadgeMark};
-use crate::ui::icons::{Glyph, Icon};
-use crate::ui::sidebar::MarkButtons;
-use crate::ui::time;
-use crate::ui::view::{self, ContextIcon};
-use crate::ui::{AppState, Standup};
+use crate::{
+    api::StandupDraft,
+    domain::{Action, Context, Message, Note, Thread, ThreadId},
+    ui::{
+        AppState, Standup,
+        badge::{Badge, BadgeMark},
+        icons::{Glyph, Icon},
+        sidebar::MarkButtons,
+        time,
+        view::{self, ContextIcon},
+    },
+};
 
 #[component]
 pub fn ThreadPanel() -> Element {

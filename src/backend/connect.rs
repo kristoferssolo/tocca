@@ -1,17 +1,19 @@
-use std::env;
-use std::io;
-use std::time::Duration;
+use std::{env, io, time::Duration};
 
-use crate::backend::{Backend, FIXTURES_VAR, Live};
-use crate::config::{
-    Config, ConfigError, GitHubConfig, JiraConfig, SecretError, SecretStore, SecretToken,
-    SlackConfig, TokenKind,
+use crate::{
+    backend::{Backend, FIXTURES_VAR, Live},
+    config::{
+        Config, ConfigError, GitHubConfig, JiraConfig, SecretError, SecretStore, SecretToken,
+        SlackConfig, TokenKind,
+    },
+    sources::{
+        github::GitHubError,
+        jira::{JiraClient, JiraError},
+        slack::{SlackClient, SlackError, SlackSource},
+    },
+    store::Store,
+    sync::{GitHubSource, GitHubSourceConfig, JiraSource, PollConfig, SyncService},
 };
-use crate::sources::github::GitHubError;
-use crate::sources::jira::{JiraClient, JiraError};
-use crate::sources::slack::{SlackClient, SlackError, SlackSource};
-use crate::store::Store;
-use crate::sync::{GitHubSource, GitHubSourceConfig, JiraSource, PollConfig, SyncService};
 
 /// Loads the config and Keychain, connects, and starts polling
 pub async fn start() -> Backend {
@@ -211,9 +213,7 @@ fn capitalize(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-    use std::collections::HashMap;
-    use std::path::Path;
+    use std::{assert_matches, collections::HashMap, path::Path};
 
     use claims::{assert_err, assert_ok, assert_some};
     use rstest::{fixture, rstest};

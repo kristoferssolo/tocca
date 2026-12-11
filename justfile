@@ -19,6 +19,9 @@ ci: fmt check
 [group("checks")]
 check: fmt-check lint clippy test doc
 
+# `imports_granularity` in rustfmt.toml is unstable, so formatting uses a pinned
+# nightly rustfmt while builds stay on the toolchain in rust-toolchain.toml.
+rustfmt_toolchain := "nightly-2026-11-19"
 # sleek reads stdin when invoked without arguments
 sqlx_fmt := 'sqrub --quiet --min-hashes 1 --formatter sleek src'
 database_url := env("DATABASE_URL", "sqlite://target/tocca.sqlite3")
@@ -28,7 +31,7 @@ database_url := env("DATABASE_URL", "sqlite://target/tocca.sqlite3")
 [group("checks")]
 fmt:
     {{ sqlx_fmt }}
-    cargo fmt --all
+    cargo +{{ rustfmt_toolchain }} fmt --all
     dx fmt
     {{ sqlx_fmt }}
     oxfmt --write
@@ -40,7 +43,7 @@ fmt:
 fmt-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo fmt --all -- --check
+    cargo +{{ rustfmt_toolchain }} fmt --all -- --check
     {{ sqlx_fmt }} --check
     oxfmt --check
     status=0
@@ -143,4 +146,5 @@ clean:
 [group("maintenance")]
 setup:
     rustup toolchain install
+    rustup toolchain install {{ rustfmt_toolchain }} --profile minimal --component rustfmt
     toolchain="$(rustup show active-toolchain)"; RUSTUP_TOOLCHAIN="${toolchain%% *}" mise install

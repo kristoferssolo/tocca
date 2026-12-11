@@ -1,15 +1,18 @@
 //! The thread list: the user's moves on top, the other states collapsed below.
 
 use dioxus::prelude::*;
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
+use jiff::{Timestamp, tz::TimeZone};
 
-use crate::domain::{Thread, ThreadId, ThreadState};
-use crate::ui::badge::{Badge, BadgeMark};
-use crate::ui::icons::{Glyph, Icon};
-use crate::ui::time;
-use crate::ui::view::{self, Groups};
-use crate::ui::{AppState, Standup};
+use crate::{
+    domain::{Thread, ThreadId, ThreadState},
+    ui::{
+        AppState, Standup,
+        badge::{Badge, BadgeMark},
+        icons::{Glyph, Icon},
+        time,
+        view::{self, Groups},
+    },
+};
 
 #[component]
 pub fn Sidebar() -> Element {

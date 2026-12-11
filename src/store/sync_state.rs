@@ -3,8 +3,10 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::store::time::{format_timestamp, parse_timestamp};
-use crate::store::{Result, Source, Store};
+use crate::store::{
+    Result, Source, Store,
+    time::{format_timestamp, parse_timestamp},
+};
 
 /// Persisted sync status for one external source
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

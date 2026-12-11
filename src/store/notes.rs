@@ -1,8 +1,12 @@
 use jiff::Timestamp;
 
-use crate::domain::{Note, NoteId, ThreadId};
-use crate::store::time::{format_timestamp, parse_timestamp};
-use crate::store::{Result, Store};
+use crate::{
+    domain::{Note, NoteId, ThreadId},
+    store::{
+        Result, Store,
+        time::{format_timestamp, parse_timestamp},
+    },
+};
 
 #[derive(Debug)]
 struct NoteRow {
@@ -181,8 +185,10 @@ mod tests {
     use claims::{assert_none, assert_ok, assert_ok_eq, assert_some_eq};
     use rstest::{fixture, rstest};
 
-    use crate::domain::TicketKey;
-    use crate::store::{TempStore, open_temp_store};
+    use crate::{
+        domain::TicketKey,
+        store::{TempStore, open_temp_store},
+    };
 
     use super::*;
 

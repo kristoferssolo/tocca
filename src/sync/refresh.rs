@@ -1,15 +1,20 @@
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, PoisonError},
+    time::Duration,
+};
 
-use tokio::sync::watch;
-use tokio::task::JoinSet;
+use tokio::{sync::watch, task::JoinSet};
 
-use crate::store::{Source, StoreError};
-use crate::sync::error::{Result, SourceError, SyncError};
-use crate::sync::source::{ErasedContextSource, SourceFetch};
-use crate::sync::state::AppliedSourceUpdate;
-use crate::sync::{RefreshReport, SourceOutcome, SyncServiceInner};
+use crate::{
+    store::{Source, StoreError},
+    sync::{
+        RefreshReport, SourceOutcome, SyncServiceInner,
+        error::{Result, SourceError, SyncError},
+        source::{ErasedContextSource, SourceFetch},
+        state::AppliedSourceUpdate,
+    },
+};
 
 pub(super) type RefreshResult = std::result::Result<RefreshReport, Arc<StoreError>>;
 
@@ -222,12 +227,14 @@ mod tests {
     use jiff::Timestamp;
     use tokio::sync::{Barrier, Notify};
 
-    use crate::domain::{
-        Checks, Context, Person, PrRole, PrState, PullRequest, ReviewDecision, StatusCategory,
-        ThreadId, Ticket, TicketKey,
+    use crate::{
+        domain::{
+            Checks, Context, Person, PrRole, PrState, PullRequest, ReviewDecision, StatusCategory,
+            ThreadId, Ticket, TicketKey,
+        },
+        store::Store,
+        sync::{ContextSource, PullRequestRef, SourceFetch, SyncService},
     };
-    use crate::store::Store;
-    use crate::sync::{ContextSource, PullRequestRef, SourceFetch, SyncService};
 
     use super::*;
 

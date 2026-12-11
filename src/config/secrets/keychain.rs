@@ -1,8 +1,6 @@
-use std::env;
-use std::str;
+use std::{env, str};
 
-use security_framework::base;
-use security_framework::os::macos::keychain::SecKeychain;
+use security_framework::{base, os::macos::keychain::SecKeychain};
 use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound};
 
 use crate::config::secrets::{SecretError, SecretStore, SecretToken, TokenKind};

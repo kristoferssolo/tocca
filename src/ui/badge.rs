@@ -3,8 +3,10 @@
 
 use dioxus::prelude::*;
 
-use crate::domain::{Context, Thread};
-use crate::ui::icons::{Glyph, Icon};
+use crate::{
+    domain::{Context, Thread},
+    ui::icons::{Glyph, Icon},
+};
 
 /// The mark in front of a thread's project.
 #[derive(Debug, Clone, PartialEq, Eq)]

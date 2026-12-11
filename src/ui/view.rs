@@ -1,18 +1,21 @@
 //! What the sidebar and the thread panel show for a thread, kept apart from
 //! the components so it can be tested without rendering.
 
-use std::cmp::Reverse;
-use std::mem::{Discriminant, discriminant};
-
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
-
-use crate::api::SourceStatus;
-use crate::domain::{
-    Action, ChannelKind, Checks, Context, Message, PrRole, PrState, PullRequest, ReviewDecision,
-    SlackThread, Thread, ThreadContext, ThreadState, Turn,
+use std::{
+    cmp::Reverse,
+    mem::{Discriminant, discriminant},
 };
-use crate::ui::time;
+
+use jiff::{Timestamp, tz::TimeZone};
+
+use crate::{
+    api::SourceStatus,
+    domain::{
+        Action, ChannelKind, Checks, Context, Message, PrRole, PrState, PullRequest,
+        ReviewDecision, SlackThread, Thread, ThreadContext, ThreadState, Turn,
+    },
+    ui::time,
+};
 
 /// The kinds of context a sidebar row shows one icon for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

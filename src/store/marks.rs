@@ -1,8 +1,12 @@
 use std::collections::HashMap;
 
-use crate::domain::{Mark, ThreadId};
-use crate::store::time::{format_timestamp, parse_timestamp};
-use crate::store::{Result, Store, StoreError};
+use crate::{
+    domain::{Mark, ThreadId},
+    store::{
+        Result, Store, StoreError,
+        time::{format_timestamp, parse_timestamp},
+    },
+};
 
 const MARK_KIND_SNOOZED: &str = "snoozed";
 const MARK_KIND_SETTLED: &str = "settled";
@@ -112,8 +116,10 @@ mod tests {
     use jiff::Timestamp;
     use rstest::{fixture, rstest};
 
-    use crate::domain::TicketKey;
-    use crate::store::{TempStore, open_temp_store};
+    use crate::{
+        domain::TicketKey,
+        store::{TempStore, open_temp_store},
+    };
 
     use super::*;
 

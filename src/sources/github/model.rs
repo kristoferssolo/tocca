@@ -1,10 +1,10 @@
 use jiff::Timestamp;
 use serde::Deserialize;
 
-use crate::domain::{
-    Checks, Message, Person, PrRole, PrState, PullRequest, ReviewDecision, TicketKey,
+use crate::{
+    domain::{Checks, Message, Person, PrRole, PrState, PullRequest, ReviewDecision, TicketKey},
+    sources::github::GitHubError,
 };
-use crate::sources::github::GitHubError;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

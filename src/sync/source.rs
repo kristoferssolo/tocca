@@ -1,9 +1,10 @@
-use std::future::Future;
-use std::pin::Pin;
+use std::{future::Future, pin::Pin};
 
-use crate::domain::{Context, ThreadId, TicketKey};
-use crate::store::Source;
-use crate::sync::error::SourceError;
+use crate::{
+    domain::{Context, ThreadId, TicketKey},
+    store::Source,
+    sync::error::SourceError,
+};
 
 /// Reference to a pull request by repository (`owner/name`) and number
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

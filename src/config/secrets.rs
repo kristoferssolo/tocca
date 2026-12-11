@@ -1,6 +1,4 @@
-use std::fmt;
-use std::io;
-use std::str::FromStr;
+use std::{fmt, io, str::FromStr};
 
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -180,9 +178,7 @@ fn read_and_store(
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-    use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::{assert_matches, cell::RefCell, collections::HashMap};
 
     use claims::{assert_err, assert_ok};
     use rstest::{fixture, rstest};

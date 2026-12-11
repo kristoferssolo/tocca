@@ -1,11 +1,15 @@
 use jiff::Timestamp;
 use serde::Serialize;
 
-use crate::domain::Context;
-use crate::store::contexts::{replace_contexts_in_tx, serialize_snapshot};
-use crate::store::shared_prs::encode_pr_number;
-use crate::store::time::format_timestamp;
-use crate::store::{Result, Source, Store};
+use crate::{
+    domain::Context,
+    store::{
+        Result, Source, Store,
+        contexts::{replace_contexts_in_tx, serialize_snapshot},
+        shared_prs::encode_pr_number,
+        time::format_timestamp,
+    },
+};
 
 #[derive(Serialize)]
 struct SharedPrEntry<'a> {
@@ -124,8 +128,10 @@ mod tests {
     use claims::{assert_err, assert_ok, assert_ok_eq, assert_some, assert_some_eq};
     use rstest::{fixture, rstest};
 
-    use crate::domain::{StatusCategory, Ticket, TicketKey};
-    use crate::store::{SyncState, TempStore, open_temp_store};
+    use crate::{
+        domain::{StatusCategory, Ticket, TicketKey},
+        store::{SyncState, TempStore, open_temp_store},
+    };
 
     use super::*;
 

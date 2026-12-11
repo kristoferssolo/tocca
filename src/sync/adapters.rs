@@ -181,8 +181,10 @@ mod tests {
     use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
     use reqwest::Url;
     use serde_json::json;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
 
     use super::*;
 

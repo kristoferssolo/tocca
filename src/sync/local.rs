@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 
-use crate::domain::{Mark, Note, NoteId, ThreadId};
-use crate::sync::SyncService;
-use crate::sync::error::Result;
-use crate::sync::state::InboxSnapshot;
+use crate::{
+    domain::{Mark, Note, NoteId, ThreadId},
+    sync::{SyncService, error::Result, state::InboxSnapshot},
+};
 
 impl SyncService {
     /// Snooze `thread_id` until `until`, persist the mark, rebuild, and notify
@@ -141,8 +141,10 @@ impl SyncService {
 mod tests {
     use claims::{assert_none, assert_ok, assert_some};
 
-    use crate::domain::{Context, StatusCategory, ThreadState, Ticket, TicketKey};
-    use crate::store::{Source, Store};
+    use crate::{
+        domain::{Context, StatusCategory, ThreadState, Ticket, TicketKey},
+        store::{Source, Store},
+    };
 
     use super::*;
 

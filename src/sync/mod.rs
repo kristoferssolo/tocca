@@ -17,32 +17,41 @@ mod refresh;
 mod source;
 mod state;
 
-use std::collections::BTreeMap;
-use std::fmt;
-use std::sync::{Arc, Mutex as StdMutex, PoisonError};
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, Mutex as StdMutex, PoisonError},
+    time::Duration,
+};
 
 use jiff::Timestamp;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
-use crate::store::{Source, Store};
-pub use crate::sync::actions::ActionOutcome;
 #[cfg(feature = "github")]
 pub use crate::sync::adapters::{
     DEFAULT_GITHUB_MERGED_WITHIN_DAYS, GitHubSource, GitHubSourceConfig,
 };
 #[cfg(feature = "jira")]
 pub use crate::sync::adapters::{DEFAULT_JIRA_DONE_WITHIN_DAYS, JiraSource};
-pub use crate::sync::builder::SyncServiceBuilder;
-pub use crate::sync::error::{Result, SourceError, SyncError};
-pub use crate::sync::polling::{PollConfig, PollHandle};
-use crate::sync::refresh::RefreshSlot;
-pub use crate::sync::source::{
-    ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceFetch, TicketTransitioner,
+pub use crate::sync::{
+    actions::ActionOutcome,
+    builder::SyncServiceBuilder,
+    error::{Result, SourceError, SyncError},
+    polling::{PollConfig, PollHandle},
+    source::{
+        ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceFetch,
+        TicketTransitioner,
+    },
+    state::{InboxSnapshot, InboxSubscription},
 };
-use crate::sync::source::{ErasedContextSource, ErasedReviewSharer, ErasedTicketTransitioner};
-use crate::sync::state::{CachedInputs, RebuildConfig};
-pub use crate::sync::state::{InboxSnapshot, InboxSubscription};
+use crate::{
+    store::{Source, Store},
+    sync::{
+        refresh::RefreshSlot,
+        source::{ErasedContextSource, ErasedReviewSharer, ErasedTicketTransitioner},
+        state::{CachedInputs, RebuildConfig},
+    },
+};
 
 /// Default per-source timeout applied to fetches and remote actions
 pub const DEFAULT_SOURCE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -220,8 +229,10 @@ impl fmt::Debug for SyncService {
 
 #[cfg(test)]
 mod tests {
-    use std::future::{Future, ready};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{
+        future::{Future, ready},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     use claims::{assert_ok, assert_some, assert_some_eq};
 

@@ -77,11 +77,13 @@ mod tests {
     use jiff::Timestamp;
     use rstest::rstest;
 
-    use crate::domain::{
-        ChannelKind, Checks, Mark, Message, Note, NoteId, Person, PrRole, PrState, PullRequest,
-        ReviewDecision, SlackThread, StatusCategory, Thread, ThreadState, Ticket, Turn,
+    use crate::{
+        domain::{
+            ChannelKind, Checks, Mark, Message, Note, NoteId, Person, PrRole, PrState, PullRequest,
+            ReviewDecision, SlackThread, StatusCategory, Thread, ThreadState, Ticket, Turn,
+        },
+        engine::{Input, WorkflowConfig, build_threads},
     };
-    use crate::engine::{Input, WorkflowConfig, build_threads};
 
     fn time(second: i64) -> Timestamp {
         assert_ok!(Timestamp::from_second(second))

@@ -3,12 +3,14 @@ use std::time::Duration;
 use jiff::Timestamp;
 use thiserror::Error;
 
-use crate::api::StandupDraft;
-use crate::config::StandupConfig;
-use crate::domain::Thread;
-use crate::standup::{
-    Claude, MeetingSchedule, RunError, ScheduleError, build_input, meeting_window, parse_reply,
-    render_prompt,
+use crate::{
+    api::StandupDraft,
+    config::StandupConfig,
+    domain::Thread,
+    standup::{
+        Claude, MeetingSchedule, RunError, ScheduleError, build_input, meeting_window, parse_reply,
+        render_prompt,
+    },
 };
 
 /// Open work without an update for this long is reported as a blocker
@@ -73,13 +75,13 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-    use std::future::ready;
-    use std::path::PathBuf;
+    use std::{assert_matches, future::ready, path::PathBuf};
 
     use claims::{assert_err, assert_ok, assert_some};
-    use jiff::civil::{Time, Weekday};
-    use jiff::tz::TimeZone;
+    use jiff::{
+        civil::{Time, Weekday},
+        tz::TimeZone,
+    };
     use rstest::{fixture, rstest};
 
     use super::*;

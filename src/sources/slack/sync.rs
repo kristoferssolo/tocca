@@ -1,9 +1,11 @@
 use std::borrow::Cow;
 
-use crate::domain::Context;
-use crate::store::Source;
-use crate::sync::{
-    ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceError, SourceFetch,
+use crate::{
+    domain::Context,
+    store::Source,
+    sync::{
+        ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceError, SourceFetch,
+    },
 };
 
 use super::{SlackClient, SlackError, review::ReviewPost};
@@ -97,10 +99,12 @@ mod tests {
         matchers::{body_json, header, method, path, query_param, query_param_is_missing},
     };
 
-    use crate::domain::{ChannelKind, ThreadId, ThreadState};
-    use crate::sources::slack::tests::{ME, client, fixture_json, ok_json, server};
-    use crate::store::Store;
-    use crate::sync::SyncServiceBuilder;
+    use crate::{
+        domain::{ChannelKind, ThreadId, ThreadState},
+        sources::slack::tests::{ME, client, fixture_json, ok_json, server},
+        store::Store,
+        sync::SyncServiceBuilder,
+    };
 
     use super::*;
 

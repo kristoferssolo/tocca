@@ -15,14 +15,18 @@ use jiff::Timestamp;
 use thiserror::Error;
 use tokio::sync::OnceCell;
 
-use crate::api::{Inbox, NoteAdded, SourceStatus, StandupDraft};
-pub use crate::backend::connect::{Tokens, connect};
-pub use crate::backend::standup::StandupError;
-use crate::config::StandupConfig;
-use crate::domain::{Action, NoteId, ThreadId};
-use crate::fixtures;
-use crate::store::Source;
-use crate::sync::{InboxSnapshot, PollConfig, PollHandle, SyncError, SyncService};
+pub use crate::backend::{
+    connect::{Tokens, connect},
+    standup::StandupError,
+};
+use crate::{
+    api::{Inbox, NoteAdded, SourceStatus, StandupDraft},
+    config::StandupConfig,
+    domain::{Action, NoteId, ThreadId},
+    fixtures,
+    store::Source,
+    sync::{InboxSnapshot, PollConfig, PollHandle, SyncError, SyncService},
+};
 
 /// Set in a debug build to browse the invented threads in [`crate::fixtures`]
 /// instead of real data, without a config file or tokens
@@ -296,16 +300,14 @@ const fn source_name(source: Source) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-    use std::path::Path;
+    use std::{assert_matches, path::Path};
 
     use claims::{assert_err, assert_ok, assert_some};
     use rstest::{fixture, rstest};
     use tempfile::TempDir;
 
     use super::*;
-    use crate::config::Config;
-    use crate::domain::ThreadState;
+    use crate::{config::Config, domain::ThreadState};
 
     struct Fixture {
         backend: Backend,

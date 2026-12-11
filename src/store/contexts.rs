@@ -2,8 +2,10 @@ use std::borrow::Cow;
 
 use serde::Serialize;
 
-use crate::domain::Context;
-use crate::store::{Result, Source, Store, StoreError};
+use crate::{
+    domain::Context,
+    store::{Result, Source, Store, StoreError},
+};
 
 #[derive(Serialize)]
 struct SnapshotEntry<'a> {
@@ -179,11 +181,13 @@ mod tests {
     use jiff::Timestamp;
     use rstest::{fixture, rstest};
 
-    use crate::domain::{
-        ChannelKind, Checks, Message, Note, NoteId, Person, PrRole, PrState, PullRequest,
-        ReviewDecision, SlackThread, StatusCategory, Ticket, TicketKey,
+    use crate::{
+        domain::{
+            ChannelKind, Checks, Message, Note, NoteId, Person, PrRole, PrState, PullRequest,
+            ReviewDecision, SlackThread, StatusCategory, Ticket, TicketKey,
+        },
+        store::{TempStore, open_temp_store},
     };
-    use crate::store::{TempStore, open_temp_store};
 
     use super::*;
 

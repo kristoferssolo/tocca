@@ -36,12 +36,16 @@ use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
 
-use crate::domain::{
-    Action, Checks, Context, Mark, PrRole, PrState, PullRequest, ReviewDecision, StatusCategory,
-    Thread, ThreadContext, ThreadId, ThreadState, Ticket, Turn,
+use crate::{
+    domain::{
+        Action, Checks, Context, Mark, PrRole, PrState, PullRequest, ReviewDecision,
+        StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket, Turn,
+    },
+    engine::{
+        grouping::group_contexts,
+        presentation::{project, title, updated_at},
+    },
 };
-use crate::engine::grouping::group_contexts;
-use crate::engine::presentation::{project, title, updated_at};
 
 /// Jira status names used by the transition actions
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,11 +251,14 @@ mod tests {
     use claims::{assert_ok, assert_some};
     use rstest::rstest;
 
-    use crate::domain::Checks::{Failing, Passing};
-    use crate::domain::PrRole::{Author, Reviewer};
-    use crate::domain::PrState::{Closed, Draft, Merged, Open};
-    use crate::domain::ReviewDecision::{Approved, ChangesRequested, Pending};
-    use crate::domain::{Message, Person, TicketKey};
+    use crate::domain::{
+        Checks::{Failing, Passing},
+        Message, Person,
+        PrRole::{Author, Reviewer},
+        PrState::{Closed, Draft, Merged, Open},
+        ReviewDecision::{Approved, ChangesRequested, Pending},
+        TicketKey,
+    };
 
     fn time(second: i64) -> Timestamp {
         assert_ok!(Timestamp::from_second(second))

@@ -1,15 +1,18 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::domain::{Context, Mark, Note, NoteId, PullRequest, Thread, ThreadId};
-use crate::engine::{Input, WorkflowConfig, build_threads};
-use crate::store::{Source, Store, SyncState};
-use crate::sync::error::Result;
-use crate::sync::source::PullRequestRef;
+use crate::{
+    domain::{Context, Mark, Note, NoteId, PullRequest, Thread, ThreadId},
+    engine::{Input, WorkflowConfig, build_threads},
+    store::{Source, Store, SyncState},
+    sync::{error::Result, source::PullRequestRef},
+};
 
 /// Immutable snapshot of derived threads and per-source sync status
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

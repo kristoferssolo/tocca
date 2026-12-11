@@ -1,11 +1,15 @@
 use std::sync::{Arc, PoisonError};
 
-use crate::domain::Action;
-use crate::store::Source;
-use crate::sync::error::{Result, SourceError, SyncError};
-use crate::sync::source::SharePullRequest;
-use crate::sync::state::InboxSnapshot;
-use crate::sync::{SourceOutcome, SyncService};
+use crate::{
+    domain::Action,
+    store::Source,
+    sync::{
+        SourceOutcome, SyncService,
+        error::{Result, SourceError, SyncError},
+        source::SharePullRequest,
+        state::InboxSnapshot,
+    },
+};
 
 /// Result of executing a remote [`Action`] and refreshing its source
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,19 +171,25 @@ impl SyncService {
 
 #[cfg(test)]
 mod tests {
-    use std::future::{Future, ready};
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{
+        future::{Future, ready},
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
     use claims::{assert_err, assert_none, assert_ok, assert_some, assert_some_eq};
     use jiff::Timestamp;
 
-    use crate::domain::{
-        Checks, Context, Person, PrRole, PrState, PullRequest, ReviewDecision, StatusCategory,
-        Ticket, TicketKey,
+    use crate::{
+        domain::{
+            Checks, Context, Person, PrRole, PrState, PullRequest, ReviewDecision, StatusCategory,
+            Ticket, TicketKey,
+        },
+        store::Store,
+        sync::{ContextSource, ReviewSharer, SourceFetch, TicketTransitioner},
     };
-    use crate::store::Store;
-    use crate::sync::{ContextSource, ReviewSharer, SourceFetch, TicketTransitioner};
 
     use super::*;
 

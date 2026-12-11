@@ -1,12 +1,11 @@
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
-use tokio::time::Instant;
+use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
-use crate::store::Source;
-use crate::sync::{SourceOutcome, SyncService};
+use crate::{
+    store::Source,
+    sync::{SourceOutcome, SyncService},
+};
 
 /// Schedule and backoff configuration for background polling
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,17 +238,23 @@ fn add_duration(instant: Instant, duration: Duration) -> Instant {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::future::{Future, ready};
-    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::{
+        collections::VecDeque,
+        future::{Future, ready},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicI64, AtomicUsize, Ordering},
+        },
+    };
 
     use claims::{assert_ok, assert_some};
     use jiff::Timestamp;
     use rstest::rstest;
 
-    use crate::store::Store;
-    use crate::sync::{ContextSource, SourceError, SourceFetch};
+    use crate::{
+        store::Store,
+        sync::{ContextSource, SourceError, SourceFetch},
+    };
 
     use super::*;
 

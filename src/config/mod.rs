@@ -3,19 +3,20 @@
 mod file;
 mod secrets;
 
-use std::env;
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use jiff::civil::{Time, Weekday};
-use jiff::tz::TimeZone;
+use jiff::{
+    civil::{Time, Weekday},
+    tz::TimeZone,
+};
 use thiserror::Error;
 use url::Url;
 
-use crate::config::file::FileConfig;
-use crate::engine::WorkflowConfig;
+use crate::{config::file::FileConfig, engine::WorkflowConfig};
 
 #[cfg(target_os = "macos")]
 pub use crate::config::secrets::LoginKeychain;

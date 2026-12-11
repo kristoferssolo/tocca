@@ -1,5 +1,4 @@
-use jiff::Timestamp;
-use jiff::fmt::temporal::DateTimePrinter;
+use jiff::{Timestamp, fmt::temporal::DateTimePrinter};
 
 use crate::store::{Result, StoreError};
 

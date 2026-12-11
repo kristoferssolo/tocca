@@ -3,19 +3,19 @@
 mod graphql;
 mod model;
 
-use std::collections::HashSet;
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
-use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use reqwest::StatusCode;
 use thiserror::Error;
 
-use crate::domain::{PrRole, PullRequest};
-use crate::sources::github::graphql::{
-    GraphQlClient, SearchData, SearchVariables, ThreadData, ThreadVariables,
+use crate::{
+    domain::{PrRole, PullRequest},
+    sources::github::{
+        graphql::{GraphQlClient, SearchData, SearchVariables, ThreadData, ThreadVariables},
+        model::{Page, PullRequestNode, ReviewThread, State},
+    },
 };
-use crate::sources::github::model::{Page, PullRequestNode, ReviewThread, State};
 
 /// Reusable client for one GitHub account and organization
 pub struct GitHubClient {
@@ -273,8 +273,10 @@ mod tests {
     use claims::{assert_err, assert_ok};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
-    use wiremock::matchers::{body_json, header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_json, header, method, path},
+    };
 
     use crate::domain::{Checks, PrState, ReviewDecision, TicketKey};
 

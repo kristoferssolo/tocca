@@ -9,13 +9,16 @@ mod builders;
 
 use jiff::Timestamp;
 
-use crate::domain::{
-    Action, ChannelKind, Checks, Context, Note, NoteId, PrRole, PrState, PullRequest,
-    ReviewDecision, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, TicketKey, Turn,
-};
-use crate::fixtures::builders::{
-    Clock, ORG, anete, dace, edgars, elza, me, message, mine, pull_request, rihards, slack,
-    slack_thread, theirs, thread, ticket,
+use crate::{
+    domain::{
+        Action, ChannelKind, Checks, Context, Note, NoteId, PrRole, PrState, PullRequest,
+        ReviewDecision, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, TicketKey,
+        Turn,
+    },
+    fixtures::builders::{
+        Clock, ORG, anete, dace, edgars, elza, me, message, mine, pull_request, rihards, slack,
+        slack_thread, theirs, thread, ticket,
+    },
 };
 
 /// Builds the fixture threads with ages relative to `now`, or `None` when a

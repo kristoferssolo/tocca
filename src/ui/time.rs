@@ -1,7 +1,6 @@
 //! Short time labels for the sidebar and messages, and the snooze deadline.
 
-use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
 /// Short age such as `5m`, `6h`, or `3d`. Future times read as `now`.
 #[must_use]

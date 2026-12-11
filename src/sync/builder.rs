@@ -1,25 +1,31 @@
-use std::collections::BTreeMap;
-use std::fmt;
-use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, Mutex as StdMutex},
+    time::Duration,
+};
 
 use jiff::Timestamp;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
-use crate::engine::WorkflowConfig;
-use crate::store::{Source, Store};
 #[cfg(feature = "github")]
 use crate::sync::adapters::GitHubSource;
 #[cfg(feature = "jira")]
 use crate::sync::adapters::JiraSource;
-use crate::sync::error::Result;
-use crate::sync::refresh::RefreshSlot;
-use crate::sync::source::{
-    ContextSource, ErasedContextSource, ErasedReviewSharer, ErasedTicketTransitioner, ReviewSharer,
-    TicketTransitioner,
+use crate::{
+    engine::WorkflowConfig,
+    store::{Source, Store},
+    sync::{
+        ClockFn, DEFAULT_SOURCE_TIMEOUT, SyncService, SyncServiceInner,
+        error::Result,
+        refresh::RefreshSlot,
+        source::{
+            ContextSource, ErasedContextSource, ErasedReviewSharer, ErasedTicketTransitioner,
+            ReviewSharer, TicketTransitioner,
+        },
+        state::{CachedInputs, RebuildConfig},
+    },
 };
-use crate::sync::state::{CachedInputs, RebuildConfig};
-use crate::sync::{ClockFn, DEFAULT_SOURCE_TIMEOUT, SyncService, SyncServiceInner};
 
 /// Builder for configuring and initializing a [`SyncService`]
 pub struct SyncServiceBuilder {
