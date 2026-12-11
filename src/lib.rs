@@ -10,6 +10,7 @@ pub mod domain;
 pub mod engine;
 #[cfg(feature = "server")]
 pub mod fixtures;
+pub mod mrkdwn;
 pub mod sources;
 #[cfg(feature = "standup")]
 pub mod standup;

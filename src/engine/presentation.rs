@@ -1,4 +1,7 @@
-use crate::domain::{Context, Ticket};
+use crate::{
+    domain::{Context, Ticket},
+    mrkdwn,
+};
 use jiff::Timestamp;
 
 const SLACK_TITLE_CHARS: usize = 80;
@@ -19,7 +22,8 @@ pub(super) fn title(contexts: &[&Context], ticket: Option<&Ticket>) -> String {
         Context::Slack(slack) => slack.messages.first(),
         _ => None,
     }) {
-        let mut chars = message.text.chars();
+        let text = mrkdwn::plain(&message.text);
+        let mut chars = text.chars();
         let mut title: String = chars.by_ref().take(SLACK_TITLE_CHARS).collect();
         if chars.next().is_some() {
             title.pop();
