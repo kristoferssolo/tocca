@@ -35,10 +35,6 @@ zeroize = { version = "1.9", optional = true }
 [target.'cfg(unix)'.dependencies]
 rpassword = { version = "7.5", optional = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-security-framework = { version = "3.7", optional = true }
-security-framework-sys = { version = "2.17", optional = true }
-
 [features]
 default = ["desktop"]
 # The desktop app runs its server functions in its own process, so it includes
@@ -55,16 +51,7 @@ store = ["dep:serde_json", "dep:sqlx", "dep:thiserror", "dep:tokio"]
 github = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 jira = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 standup = ["dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio"]
-config = [
-  "dep:rpassword",
-  "dep:security-framework",
-  "dep:security-framework-sys",
-  "dep:serde_path_to_error",
-  "dep:thiserror",
-  "dep:toml",
-  "dep:url",
-  "dep:zeroize",
-]
+config = ["dep:rpassword", "dep:serde_path_to_error", "dep:thiserror", "dep:toml", "dep:url", "dep:zeroize"]
 slack = ["dep:reqwest", "dep:serde_json", "dep:thiserror", "dep:tokio"]
 sync = ["store", "dep:thiserror", "dep:tokio", "tokio/macros", "tokio/rt", "tokio/sync", "tokio/time"]
 

@@ -135,15 +135,18 @@ pub enum SecretError {
     #[error("could not find the home directory to locate the login Keychain")]
     NoHomeDirectory,
     #[cfg(target_os = "macos")]
-    #[error("could not open the login Keychain")]
-    OpenKeychain(#[source] security_framework::base::Error),
+    #[error("could not run /usr/bin/security for the {kind} token")]
+    KeychainTool {
+        kind: TokenKind,
+        #[source]
+        source: io::Error,
+    },
     #[cfg(target_os = "macos")]
-    #[error("could not {operation} the {kind} token in the login Keychain")]
+    #[error("could not {operation} the {kind} token in the login Keychain: {detail}")]
     Keychain {
         operation: &'static str,
         kind: TokenKind,
-        #[source]
-        source: security_framework::base::Error,
+        detail: String,
     },
 }
 
