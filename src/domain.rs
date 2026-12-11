@@ -1,0 +1,313 @@
+//! Types shared by the sources, the engine, the store, and the UI.
+//!
+//! A [`Thread`] gathers everything about one piece of work: a Jira ticket with
+//! the pull requests and Slack threads that mention its key, or a standalone
+//! review request, Slack question, or note. Each context in a thread says whose
+//! [`Turn`] it is, and the engine derives the thread's [`ThreadState`] from
+//! those turns and from the user's [`Mark`], if any.
+//!
+//! Every type here crosses the client/server boundary in server functions, so
+//! all of them are serializable.
+
+use std::fmt;
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+/// Jira issue key, such as `OPS-4712`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct TicketKey(String);
+
+impl TicketKey {
+    /// Parses a whole key: an uppercase project prefix, a dash, and a number.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let (project, number) = text.split_once('-')?;
+        let mut project_chars = project.chars();
+        let starts_with_letter = project_chars.next().is_some_and(|c| c.is_ascii_uppercase());
+        let project_is_valid = starts_with_letter
+            && project_chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+        let number_is_valid = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
+        (project_is_valid && number_is_valid).then(|| Self(text.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for TicketKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// Stable identifier of a thread. The store keys marks and notes by it, so the
+/// format of each constructor must not change once data exists.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ThreadId(String);
+
+impl ThreadId {
+    /// The thread of a Jira ticket and everything that mentions its key.
+    #[must_use]
+    pub fn for_ticket(key: &TicketKey) -> Self {
+        Self(format!("ticket:{key}"))
+    }
+
+    /// The thread of a pull request that mentions no ticket.
+    #[must_use]
+    pub fn for_pull_request(repo: &str, number: u64) -> Self {
+        Self(format!("pr:{repo}#{number}"))
+    }
+
+    /// The thread of a Slack thread that mentions no ticket.
+    #[must_use]
+    pub fn for_slack_thread(channel_id: &str, thread_ts: &str) -> Self {
+        Self(format!("slack:{channel_id}/{thread_ts}"))
+    }
+
+    /// The thread of a note that is not attached to any other thread.
+    #[must_use]
+    pub fn for_note(note: &NoteId) -> Self {
+        Self(format!("note:{}", note.0))
+    }
+
+    /// Rebuilds an id read back from storage.
+    #[must_use]
+    pub const fn from_stored(id: String) -> Self {
+        Self(id)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ThreadId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// Identifier of a hand-written note.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct NoteId(pub String);
+
+/// Whose move it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Turn {
+    /// The user owes something: a reply, a review, a fix, or a status change.
+    Mine,
+    /// Someone else owes the next move.
+    Theirs,
+    /// Nothing is left to do.
+    Done,
+}
+
+/// Someone on the other end of a context, as the source names them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Person {
+    /// Source-specific id: a GitHub login, Jira account id, or Slack user id.
+    pub id: String,
+    pub name: String,
+}
+
+/// One message in a Slack thread or one review comment on a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub author: Person,
+    pub from_me: bool,
+    pub text: String,
+    pub at: Timestamp,
+    pub url: Option<String>,
+}
+
+/// Jira's status category, which stays stable when status names change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StatusCategory {
+    ToDo,
+    InProgress,
+    Done,
+}
+
+/// A Jira issue assigned to the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ticket {
+    pub key: TicketKey,
+    pub summary: String,
+    /// Status name as Jira shows it, such as `In review`.
+    pub status: String,
+    pub category: StatusCategory,
+    pub url: String,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PrState {
+    Draft,
+    Open,
+    Merged,
+    Closed,
+}
+
+/// Combined state of a pull request's status checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Checks {
+    None,
+    Pending,
+    Passing,
+    Failing,
+}
+
+/// The latest review decision on a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReviewDecision {
+    Pending,
+    ChangesRequested,
+    Approved,
+}
+
+/// How the user relates to a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PrRole {
+    Author,
+    /// `requested` is false once the user has reviewed and no new review was
+    /// requested since.
+    Reviewer {
+        requested: bool,
+    },
+}
+
+/// A pull request the user wrote or was asked to review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequest {
+    /// `owner/name`, such as `acme/api`.
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub author: Person,
+    pub role: PrRole,
+    pub state: PrState,
+    pub checks: Checks,
+    pub review: ReviewDecision,
+    /// Review comments and threads that still wait on the user's reply.
+    pub unanswered: Vec<Message>,
+    /// The ticket named in the branch or title, if any.
+    pub ticket: Option<TicketKey>,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChannelKind {
+    Channel,
+    DirectMessage,
+    Group,
+}
+
+/// A Slack thread the user takes part in or was mentioned in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlackThread {
+    pub channel_id: String,
+    /// Display name, such as `proj-consents`, or the other person for a DM.
+    pub channel_name: String,
+    pub kind: ChannelKind,
+    pub thread_ts: String,
+    pub permalink: String,
+    /// The most recent messages, oldest first.
+    pub messages: Vec<Message>,
+    /// The ticket named in the thread, if any.
+    pub ticket: Option<TicketKey>,
+}
+
+/// Something the user wrote down, such as an office conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub id: NoteId,
+    /// The thread the note is attached to; `None` makes it a thread of its own.
+    pub thread: Option<ThreadId>,
+    pub text: String,
+    pub created_at: Timestamp,
+}
+
+/// One piece of a thread, as fetched from its source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Context {
+    Ticket(Ticket),
+    PullRequest(PullRequest),
+    Slack(SlackThread),
+    Note(Note),
+}
+
+/// A context together with whose move it is in that context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadContext {
+    pub context: Context,
+    pub turn: Turn,
+}
+
+/// A one-click fix the app offers for a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Action {
+    /// Move a ticket whose status fell behind its pull request.
+    TransitionTicket { key: TicketKey, to_status: String },
+    /// Post a pull request to the review channel.
+    ShareForReview { repo: String, number: u64 },
+}
+
+/// A state the user set by hand. It outranks the derived state until it
+/// expires or the thread changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Mark {
+    Snoozed { until: Timestamp },
+    Settled { at: Timestamp },
+}
+
+/// Where a thread shows up in the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThreadState {
+    /// At least one context is the user's move.
+    Inbox,
+    /// Every open context waits on someone else.
+    Waiting,
+    Snoozed {
+        until: Timestamp,
+    },
+    Settled {
+        at: Timestamp,
+    },
+}
+
+/// Everything about one piece of work, ready for the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Thread {
+    pub id: ThreadId,
+    pub title: String,
+    /// Repository or channel shown above the title, such as `api`.
+    pub project: Option<String>,
+    pub contexts: Vec<ThreadContext>,
+    pub state: ThreadState,
+    pub actions: Vec<Action>,
+    pub updated_at: Timestamp,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticket_key_parses_whole_keys_only() {
+        assert_eq!(
+            TicketKey::parse("OPS-4712").map(|key| key.to_string()),
+            Some("OPS-4712".to_owned())
+        );
+        assert!(TicketKey::parse("SE2-1").is_some());
+        for invalid in [
+            "ops-4712", "OPS-", "-4712", "OPS-47a", "2OPS-1", "OPS4712", "",
+        ] {
+            assert_eq!(TicketKey::parse(invalid), None, "{invalid}");
+        }
+    }
+}

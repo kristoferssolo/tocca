@@ -46,10 +46,11 @@ clippy:
     cargo clippy --all-targets -- --deny warnings
     cargo clippy --all-targets --no-default-features --features server -- --deny warnings
 
+# The server build compiles every module, including the server-only ones.
 # Run the test suite
 [group("checks")]
 test *ARGS:
-    cargo nextest run --no-tests=warn {{ ARGS }}
+    cargo nextest run --no-default-features --features server --no-tests=warn {{ ARGS }}
 
 # Build documentation, including private items
 [group("checks")]

@@ -8,13 +8,19 @@ edition = "2024"
 
 [dependencies]
 dioxus = { version = "0.7", features = ["fullstack"] }
+jiff = { version = "1.1.1", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
 
 [features]
 default = ["desktop"]
 web = ["dioxus/web"]
 desktop = ["dioxus/desktop"]
 mobile = ["dioxus/mobile"]
-server = ["dioxus/server"]
+server = ["dioxus/server", "store", "github", "jira"]
+# Server-only modules. Each one turns on its own optional dependencies.
+store = []
+github = []
+jira = []
 
 [lints.clippy]
 # `asset!` expands to a volatile access of a `&[u8]`, which this lint rejects.
