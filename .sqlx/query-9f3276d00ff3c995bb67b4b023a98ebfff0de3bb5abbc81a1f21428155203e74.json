@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                PRAGMA foreign_keys\n                ",
+  "describe": {
+    "columns": [
+      {
+        "name": "foreign_keys",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9f3276d00ff3c995bb67b4b023a98ebfff0de3bb5abbc81a1f21428155203e74"
+}

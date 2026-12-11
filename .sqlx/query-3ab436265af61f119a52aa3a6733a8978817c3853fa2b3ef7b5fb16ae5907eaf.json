@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                last_synced_at,\n                last_error\n            FROM\n                sync_state\n            WHERE\n                source = ?1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "last_synced_at",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sync_state",
+            "name": "last_synced_at"
+          }
+        }
+      },
+      {
+        "name": "last_error",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sync_state",
+            "name": "last_error"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "3ab436265af61f119a52aa3a6733a8978817c3853fa2b3ef7b5fb16ae5907eaf"
+}

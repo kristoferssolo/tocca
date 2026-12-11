@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                repo,\n                pr_number,\n                shared_at\n            FROM\n                shared_prs\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "repo",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "shared_prs",
+            "name": "repo"
+          }
+        }
+      },
+      {
+        "name": "pr_number",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "shared_prs",
+            "name": "pr_number"
+          }
+        }
+      },
+      {
+        "name": "shared_at",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "shared_prs",
+            "name": "shared_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4a5e6f465d3fd2609e055956f58d2344fcf4bae647a827e0462b633df41f3e10"
+}

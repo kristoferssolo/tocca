@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                PRAGMA synchronous\n                ",
+  "describe": {
+    "columns": [
+      {
+        "name": "synchronous",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c301a35569aa51cf632711e1551e82c93aff7f46d7a50beb33ac1cd62783ddc4"
+}

@@ -111,6 +111,25 @@ version = "0.7.11"
 backend = "cargo:dioxus-cli"
 specifiers = ["0.7.11"]
 
+[[tools."cargo:sleek"]]
+version = "0.5.0"
+backend = "cargo:sleek"
+specifiers = ["0.5.0"]
+
+[[tools."cargo:sqlx-cli"]]
+version = "0.9.1"
+backend = "cargo:sqlx-cli"
+specifiers = ["0.9.1"]
+
+[tools."cargo:sqlx-cli".options]
+default-features = "false"
+features = "sqlite,rustls"
+
+[[tools."cargo:sqrub"]]
+version = "0.2.0"
+backend = "cargo:sqrub"
+specifiers = ["0.2.0"]
+
 [[tools.just]]
 version = "1.59.0"
 backend = "aqua:casey/just"

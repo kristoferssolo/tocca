@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                SELECT\n                    lower(journal_mode) AS \"journal_mode!: String\"\n                FROM\n                    pragma_journal_mode\n                ",
+  "describe": {
+    "columns": [
+      {
+        "name": "journal_mode!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "407077a4c2ebf646b378cda4710113cbec6d5daf618b56114b03d74ff3b39a17"
+}

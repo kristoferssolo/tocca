@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO\n                sync_state (source, last_synced_at, last_error)\n            VALUES\n                (?1, ?2, NULL) ON CONFLICT (source) DO\n            UPDATE\n            SET\n                last_synced_at = excluded.last_synced_at,\n                last_error = NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "6d04d473e1d874152f8ca2c46321fd43ae6a29591cad8b3b0487ad380c69c1e4"
+}

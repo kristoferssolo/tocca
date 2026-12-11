@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO\n                thread_marks (thread_id, kind, mark_at)\n            VALUES\n                (?1, ?2, ?3) ON CONFLICT (thread_id) DO\n            UPDATE\n            SET\n                kind = excluded.kind,\n                mark_at = excluded.mark_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "657c4bf5514a7b33cdd01bc0a56f9e025fc8c143593e7eb417e907facac04e36"
+}

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                PRAGMA cache_size\n                ",
+  "describe": {
+    "columns": [
+      {
+        "name": "cache_size",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ec8bd0a48cb63a6011216af08b063cc8dc3de1d29d80bcfa8b2d6d62cb358c6b"
+}

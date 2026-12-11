@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO\n                shared_prs (repo, pr_number, shared_at)\n            VALUES\n                (?1, ?2, ?3) ON CONFLICT (repo, pr_number) DO\n            UPDATE\n            SET\n                shared_at = excluded.shared_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "209f360a3139105bf0719868f48adaea25fa28619f0457fae43c810075bc2141"
+}

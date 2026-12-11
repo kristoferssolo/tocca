@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO\n                notes (id, thread_id, text, created_at)\n            VALUES\n                (lower(hex(randomblob(16))), ?1, ?2, ?3)\n            RETURNING\n                id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notes",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d072dd5981641f22d89dfb43e2bea770a07f71dc2f7b1d8f8ba910b779c6d46e"
+}

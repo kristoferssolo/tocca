@@ -12,7 +12,9 @@ jiff = { version = "1.1.1", features = ["serde"] }
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"], optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite"], optional = true }
 thiserror = { version = "2.0.21", optional = true }
+tokio = { version = "1.54.1", default-features = false, features = ["fs"], optional = true }
 
 [features]
 default = ["desktop"]
@@ -21,7 +23,7 @@ desktop = ["dioxus/desktop"]
 mobile = ["dioxus/mobile"]
 server = ["dioxus/server", "store", "github", "jira"]
 # Server-only modules. Each one turns on its own optional dependencies.
-store = []
+store = ["dep:serde_json", "dep:sqlx", "dep:thiserror", "dep:tokio"]
 github = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 jira = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 
@@ -47,5 +49,6 @@ as_conversions = "deny"
 [dev-dependencies]
 claims = "0.8.0"
 rstest = "0.29.1"
-tokio = { version = "1.54.1", features = ["macros", "rt"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 wiremock = "0.6.5"

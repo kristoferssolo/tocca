@@ -3,6 +3,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 alias b := build
 alias c := check
 alias f := fmt
+alias m := migrate
 alias r := run
 alias t := test
 
@@ -18,11 +19,18 @@ ci: fmt check
 [group("checks")]
 check: fmt-check clippy test doc
 
-# Format Rust and the markup inside `rsx!` macros
+# sleek reads stdin when invoked without arguments
+sqlx_fmt := 'sqrub --quiet --min-hashes 1 --formatter sleek src'
+database_url := env("DATABASE_URL", "sqlite://target/tocca.sqlite3")
+
+# The second SQL pass restores indentation after rustfmt.
+# Format Rust, `rsx!` markup, and inline SQL; if SQL changes, run `just prepare` and commit `.sqlx`
 [group("checks")]
 fmt:
+    {{ sqlx_fmt }}
     cargo fmt --all
     dx fmt
+    {{ sqlx_fmt }}
 
 # `dx fmt --check` rewrites the files it reports (dioxus-cli 0.7.11), so each
 # file is compared with what the formatter prints for it instead.
@@ -32,6 +40,7 @@ fmt-check:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo fmt --all -- --check
+    {{ sqlx_fmt }} --check
     status=0
     while IFS= read -r -d '' file; do
         diff --unified "$file" <(dx fmt --file - < "$file") || status=1
@@ -81,6 +90,24 @@ bundle:
 [group("development")]
 watch:
     bacon
+
+# Create the database if missing and apply pending migrations
+[group("db")]
+migrate:
+    mkdir -p target
+    DATABASE_URL={{ quote(database_url) }} cargo sqlx database create
+    DATABASE_URL={{ quote(database_url) }} cargo sqlx migrate run
+
+# Regenerate the offline SQLx query cache (.sqlx)
+[group("db")]
+prepare: migrate
+    DATABASE_URL={{ quote(database_url) }} cargo sqlx prepare -- --all-targets --no-default-features --features server
+
+# Drop, recreate, and re-migrate the database
+[group("db")]
+db-reset:
+    mkdir -p target
+    DATABASE_URL={{ quote(database_url) }} cargo sqlx database reset -y
 
 # Show dependency updates without modifying Cargo.lock
 [group("dependencies")]

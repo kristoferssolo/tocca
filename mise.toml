@@ -7,3 +7,7 @@ cargo-nextest = "0.9.152"
 "cargo:cargo-audit" = "0.23.0"
 # `dx`: serves, builds, and bundles the app, and formats `rsx!` markup
 "cargo:dioxus-cli" = "0.7.11"
+# Regenerates the `.sqlx` offline query cache with `cargo sqlx prepare`
+"cargo:sqlx-cli" = { version = "0.9.1", default-features = false, features = "sqlite,rustls" }
+"cargo:sleek" = "0.5.0"
+"cargo:sqrub" = "0.2.0"

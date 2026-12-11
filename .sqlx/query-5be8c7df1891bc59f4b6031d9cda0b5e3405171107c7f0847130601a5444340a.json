@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                PRAGMA temp_store\n                ",
+  "describe": {
+    "columns": [
+      {
+        "name": "temp_store",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5be8c7df1891bc59f4b6031d9cda0b5e3405171107c7f0847130601a5444340a"
+}

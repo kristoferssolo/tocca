@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            DELETE FROM\n                notes\n            WHERE\n                id = ?1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "bb6ae1d949b3f18c16dc7a8c37dd39c4028a706e89b4d03615a78844bc679b64"
+}

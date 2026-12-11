@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            DELETE FROM\n                thread_marks\n            WHERE\n                thread_id = ?1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "3709c3618a61f80b2156a442ce0db9d1b975673d7eafa6fbdd90254dc4fbdf95"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                SELECT\n                    name\n                FROM\n                    sqlite_master\n                WHERE\n                    type = 'table'\n                    AND name NOT LIKE '\\_%' ESCAPE '\\'\n                ORDER BY\n                    name ASC\n                ",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sqlite_master",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "09a58f121b78f26f8aca7347bbe395d8cad2306208c8e5923633f351f1494220"
+}
