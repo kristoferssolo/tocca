@@ -2,7 +2,7 @@
 
 use crate::{
     api::StandupDraft,
-    domain::{Action, Context, Message, Note, Thread, ThreadId},
+    domain::{Action, Context, Message, Note, SlackThread, Thread, ThreadId},
     ui::{
         AppState, Standup,
         badge::{Badge, BadgeMark},
@@ -101,22 +101,19 @@ fn ContextBlock(context: Context, action: Option<Action>) -> Element {
                 }
             }
         }
-        Context::Slack(slack) => {
-            let unanswered = view::unanswered(&slack).to_vec();
-            rsx! {
-                div {
-                    ContextHeader {
-                        icon,
-                        name: slack.channel_name,
-                        url: slack.permalink,
-                        mono: false,
-                        status,
-                        action,
-                    }
-                    Messages { messages: unanswered }
+        Context::Slack(slack) => rsx! {
+            div {
+                ContextHeader {
+                    icon,
+                    name: slack.channel_name.clone(),
+                    url: slack.permalink.clone(),
+                    mono: false,
+                    status,
+                    action,
                 }
+                SlackConversation { slack }
             }
-        }
+        },
         Context::Note(note) => rsx! {
             NoteRow { icon, note }
         },
@@ -230,13 +227,87 @@ fn Messages(messages: Vec<Message>) -> Element {
     let now = Timestamp::now();
     rsx! {
         for (index, message) in messages.into_iter().enumerate() {
-            div {
-                key: "{index}",
-                class: "flex items-baseline gap-3 pt-2.5 pl-6",
-                span { class: "w-14 shrink-0 truncate text-sidebar-muted", "{message.author.name}" }
-                span { class: "min-w-0 flex-1 leading-normal", "{message.text}" }
-                span { class: "shrink-0 text-xs text-muted", {time::age(message.at, now)} }
+            MessageRow { key: "{index}", message, now }
+        }
+    }
+}
+
+/// A Slack conversation under its header. Earlier messages fold behind a
+/// toggle in threads someone else started; a divider marks where the
+/// unanswered messages begin, and a link stands in for dropped ones.
+#[component]
+fn SlackConversation(slack: SlackThread) -> Element {
+    let mut open = use_signal(|| false);
+    let now = Timestamp::now();
+    let history = view::slack_history(&slack);
+    let show_earlier = !history.fold || open();
+    let earlier_count = history.earlier.len();
+    let divider_at =
+        (show_earlier && earlier_count > 0 && !history.new.is_empty()).then_some(earlier_count);
+    let hidden = earlier_count.saturating_add(slack.skipped);
+    let fold_label = if open() {
+        "Hide earlier messages".to_owned()
+    } else if hidden == 1 {
+        "1 earlier message".to_owned()
+    } else {
+        format!("{hidden} earlier messages")
+    };
+    let visible = slack
+        .messages
+        .iter()
+        .cloned()
+        .enumerate()
+        .skip(if show_earlier { 0 } else { earlier_count });
+    rsx! {
+        if history.fold {
+            button {
+                r#type: "button",
+                class: "flex cursor-pointer items-center gap-1.5 pt-2.5 pl-6 text-muted hover:text-text",
+                aria_expanded: open(),
+                onclick: move |_| open.toggle(),
+                span { class: "chevron inline-flex",
+                    Icon { glyph: Glyph::ChevronRight }
+                }
+                "{fold_label}"
             }
+        }
+        for (index, message) in visible {
+            div { key: "{index}",
+                if divider_at == Some(index) {
+                    div { class: "flex items-center gap-2.5 pt-3 pl-6 text-xs text-link",
+                        span { class: "h-px flex-1 bg-link/25" }
+                        "New"
+                        span { class: "h-px flex-1 bg-link/25" }
+                    }
+                }
+                MessageRow { message, now }
+                if index == 0 && slack.skipped > 0 {
+                    a {
+                        class: "block pt-2.5 pl-6 text-xs text-muted hover:text-text",
+                        href: "{slack.permalink}",
+                        "{slack.skipped} more in Slack"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One message: author, full text, and age. The user's own are dimmed.
+#[component]
+fn MessageRow(message: Message, now: Timestamp) -> Element {
+    let author = if message.from_me {
+        "You"
+    } else {
+        &message.author.name
+    };
+    rsx! {
+        div {
+            class: "flex items-baseline gap-3 pt-2.5 pl-6",
+            class: if message.from_me { "text-sidebar-muted" },
+            span { class: "w-28 shrink-0 truncate text-sidebar-muted", "{author}" }
+            span { class: "min-w-0 flex-1 leading-normal whitespace-pre-line", "{message.text}" }
+            span { class: "shrink-0 text-xs text-muted", {time::age(message.at, now)} }
         }
     }
 }

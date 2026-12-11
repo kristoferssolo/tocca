@@ -196,6 +196,34 @@ pub fn unanswered(slack: &SlackThread) -> &[Message] {
     slack.messages.get(start..).unwrap_or_default()
 }
 
+/// A Slack conversation as the thread panel shows it: the `earlier`
+/// messages, then the unanswered `new` ones.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SlackHistory<'a> {
+    pub earlier: &'a [Message],
+    pub new: &'a [Message],
+    /// Hide `earlier` behind a toggle. A thread the user started shows in
+    /// full, and so does one with nothing new.
+    pub fold: bool,
+}
+
+#[must_use]
+pub fn slack_history(slack: &SlackThread) -> SlackHistory<'_> {
+    let new = unanswered(slack);
+    let (earlier, _) = slack
+        .messages
+        .split_at(slack.messages.len().saturating_sub(new.len()));
+    let started_by_me = slack
+        .messages
+        .first()
+        .is_some_and(|message| message.from_me);
+    SlackHistory {
+        earlier,
+        new,
+        fold: !started_by_me && !new.is_empty() && !earlier.is_empty(),
+    }
+}
+
 /// Threads sorted into the sidebar's sections.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Groups {
@@ -433,7 +461,10 @@ impl Toast {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{domain::NoteId, fixtures};
+    use crate::{
+        domain::{NoteId, Person},
+        fixtures,
+    };
     use claims::{assert_ok, assert_some};
     use rstest::rstest;
 
@@ -459,6 +490,46 @@ mod tests {
             panic!("expected a Slack context");
         };
         assert_eq!(unanswered(slack).len(), 2);
+    }
+
+    #[rstest]
+    #[case::started_by_me(&[true, false, false], 1, 2, false)]
+    #[case::started_by_someone_else(&[false, true, false], 2, 1, true)]
+    #[case::nothing_new(&[false, true], 2, 0, false)]
+    #[case::never_replied(&[false, false], 0, 2, false)]
+    fn slack_history_folds_only_others_threads_with_news(
+        #[case] from_me: &[bool],
+        #[case] earlier: usize,
+        #[case] new: usize,
+        #[case] fold: bool,
+    ) {
+        let slack = SlackThread {
+            channel_id: "C-TOWERS".to_owned(),
+            channel_name: "tower-planning".to_owned(),
+            kind: ChannelKind::Channel,
+            thread_ts: "1.000100".to_owned(),
+            permalink: "https://example.test/slack/towers".to_owned(),
+            messages: from_me
+                .iter()
+                .map(|&from_me| Message {
+                    author: Person {
+                        id: "pat".to_owned(),
+                        name: "Pat".to_owned(),
+                    },
+                    from_me,
+                    text: "How tall is the tower?".to_owned(),
+                    at: ts("2026-12-10T12:00:00Z"),
+                    url: None,
+                })
+                .collect(),
+            ticket: None,
+            skipped: 0,
+        };
+        let history = slack_history(&slack);
+        assert_eq!(
+            (history.earlier.len(), history.new.len(), history.fold),
+            (earlier, new, fold)
+        );
     }
 
     #[test]
