@@ -197,13 +197,17 @@ impl SlackClient {
         let permalink = self.permalink(&conversation.id, link_ts).await?;
         let ticket = messages::ticket(&messages, &self.project_prefixes());
         let messages = messages::most_recent(messages, MAX_MESSAGES);
-        let names = self
-            .names(
-                messages
-                    .iter()
-                    .filter_map(|message| message.user.as_deref()),
-            )
-            .await?;
+        let user_ids: Vec<_> = messages
+            .iter()
+            .flat_map(|message| {
+                message
+                    .user
+                    .as_deref()
+                    .into_iter()
+                    .chain(message.mentions())
+            })
+            .collect();
+        let names = self.names(user_ids).await?;
         let messages = messages
             .into_iter()
             .map(|message| messages::message(message, &names, &self.user_id))
@@ -442,7 +446,7 @@ mod tests {
                     permalink: permalink("C0BILLING", "1796990400.000100"),
                     messages: vec![sent(
                         &lin,
-                        "<@U0ME> can you check the DEMO-42 export?",
+                        "@sam can you check the DEMO-42 export?",
                         "2026-12-11T12:00:00.0001Z"
                     )],
                     ticket: demo("DEMO-42"),

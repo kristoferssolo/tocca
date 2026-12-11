@@ -8,7 +8,7 @@
 //!   `groups:read`, `im:read`, `mpim:read`.
 //! - `conversations.history` and `conversations.replies` read messages:
 //!   `channels:history`, `groups:history`, `im:history`, `mpim:history`.
-//! - `users.info` names authors and DM partners: `users:read`.
+//! - `users.info` names authors, mentioned users, and DM partners: `users:read`.
 //! - `chat.getPermalink` links to a thread: no scope.
 //! - `chat.postMessage` shares a pull request for review: `chat:write`.
 //!
@@ -21,6 +21,8 @@ mod conversations;
 mod error;
 mod messages;
 mod review;
+#[cfg(feature = "sync")]
+mod sync;
 mod threads;
 mod users;
 
@@ -38,6 +40,8 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+#[cfg(feature = "sync")]
+pub use crate::sources::slack::sync::SlackSource;
 pub use crate::sources::slack::{
     error::SlackError,
     review::{SharedPullRequest, SharedPullRequests},

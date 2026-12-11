@@ -116,13 +116,30 @@ fn pull_request_url(url: &str) -> Option<(String, u64)> {
 
 /// The review post: the pull request's title, linked to it. Slack needs `&`,
 /// `<`, and `>` escaped in message text, and shows them unescaped.
-fn review_text(pull_request: &PullRequest) -> String {
-    let title = pull_request
-        .title
+fn review_text(title: &str, url: &str) -> String {
+    let title = title
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    format!("<{}|{title}>", pull_request.url)
+    format!("<{url}|{title}>")
+}
+
+pub(super) struct ReviewPost<'a> {
+    pub(super) repo: &'a str,
+    pub(super) number: u64,
+    pub(super) title: &'a str,
+    pub(super) url: &'a str,
+}
+
+impl<'a> From<&'a PullRequest> for ReviewPost<'a> {
+    fn from(pr: &'a PullRequest) -> Self {
+        Self {
+            repo: &pr.repo,
+            number: pr.number,
+            title: &pr.title,
+            url: &pr.url,
+        }
+    }
 }
 
 /// Body of `chat.postMessage`.
@@ -171,7 +188,7 @@ impl SlackClient {
         channel_id: &str,
         pull_request: &PullRequest,
     ) -> Result<SharedPullRequest, SlackError> {
-        self.share_since(channel_id, pull_request, self.oldest())
+        self.share_since(channel_id, pull_request.into(), self.oldest())
             .await
     }
 
@@ -184,31 +201,36 @@ impl SlackClient {
         SharedPullRequests::from_messages(&messages)
     }
 
-    async fn share_since(
+    pub(super) async fn share_since(
         &self,
         channel_id: &str,
-        pull_request: &PullRequest,
+        post: ReviewPost<'_>,
         oldest: Timestamp,
     ) -> Result<SharedPullRequest, SlackError> {
-        let PullRequest { repo, number, .. } = pull_request;
+        let ReviewPost {
+            repo,
+            number,
+            title,
+            url,
+        } = post;
         let shared = self.shared_since(channel_id, oldest).await?;
-        if let Some(known) = shared.get(repo, *number) {
+        if let Some(known) = shared.get(repo, number) {
             return Err(SlackError::AlreadyShared {
-                repo: repo.clone(),
-                number: *number,
+                repo: repo.to_owned(),
+                number,
                 shared_at: known.shared_at,
             });
         }
         let body = PostMessage {
             channel: channel_id,
-            text: review_text(pull_request),
+            text: review_text(title, url),
             unfurl_links: false,
             unfurl_media: false,
         };
         let posted: Posted = self.post(POST_MESSAGE, &body).await?;
         Ok(SharedPullRequest {
-            repo: repo.clone(),
-            number: *number,
+            repo: repo.to_owned(),
+            number,
             shared_at: error::timestamp(&posted.ts)?,
         })
     }
@@ -333,12 +355,12 @@ mod tests {
     #[rstest]
     fn review_text_links_the_unchanged_title(mut pull_request: PullRequest) {
         assert_eq!(
-            review_text(&pull_request),
+            review_text(&pull_request.title, &pull_request.url),
             "<https://github.com/northwind/billing-api/pull/400|DEMO-60: Map pre-offer status>"
         );
         pull_request.title = "Use <T> & | in titles".to_owned();
         assert_eq!(
-            review_text(&pull_request),
+            review_text(&pull_request.title, &pull_request.url),
             "<https://github.com/northwind/billing-api/pull/400|Use &lt;T&gt; &amp; | in titles>"
         );
     }
@@ -404,7 +426,7 @@ mod tests {
 
         let posted = assert_ok!(
             client(&server)
-                .share_since("C0REVIEW", &pull_request, oldest())
+                .share_since("C0REVIEW", (&pull_request).into(), oldest())
                 .await
         );
 
@@ -430,7 +452,7 @@ mod tests {
         pull_request.number = 365;
 
         assert_matches!(
-            client(&server).share_since("C0REVIEW", &pull_request, oldest()).await,
+            client(&server).share_since("C0REVIEW", (&pull_request).into(), oldest()).await,
             Err(SlackError::AlreadyShared { repo, number: 365, shared_at })
                 if repo == "Northwind/Billing-API"
                     && shared_at == at("2026-12-11T08:00:00.0004Z")
@@ -452,7 +474,7 @@ mod tests {
 
         assert_matches!(
             client(&server)
-                .share_since("C0REVIEW", &pull_request, oldest())
+                .share_since("C0REVIEW", (&pull_request).into(), oldest())
                 .await,
             Err(SlackError::NotInChannel {
                 method: "chat.postMessage"

@@ -60,6 +60,13 @@ impl SlackMessage {
             || self.text.contains(&format!("<@{user_id}|"))
     }
 
+    /// User ids mentioned in the Slack text, including legacy labelled mentions.
+    pub fn mentions(&self) -> impl Iterator<Item = &str> {
+        self.text
+            .split_inclusive('>')
+            .filter_map(|segment| mention(segment).map(|(_, id)| id))
+    }
+
     /// Whether the thread under this parent may involve `user_id`, judging by
     /// the parent alone. A cut-short `reply_users` list counts as maybe.
     pub fn may_involve_thread(&self, user_id: &str) -> bool {
@@ -106,8 +113,40 @@ pub fn most_recent(mut messages: Vec<SlackMessage>, count: usize) -> Vec<SlackMe
     messages.split_off(messages.len().saturating_sub(count))
 }
 
-/// Maps a message, naming its author from `names`, which holds the display
-/// names of user ids. A bot without a user id is named as it posted.
+fn mention(segment: &str) -> Option<(&str, &str)> {
+    let (before, wrapped) = segment.strip_suffix('>')?.rsplit_once("<@")?;
+    let (id, _) = wrapped.split_once('|').unwrap_or((wrapped, ""));
+    if !id.starts_with(['U', 'W'])
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((before, id))
+}
+
+fn render_mentions(text: String, names: &HashMap<String, String>) -> String {
+    if !text.contains("<@") {
+        return text;
+    }
+    let mut rendered = String::with_capacity(text.len());
+    for segment in text.split_inclusive('>') {
+        if let Some((before, id)) = mention(segment)
+            && let Some(name) = names.get(id)
+        {
+            rendered.push_str(before);
+            rendered.push('@');
+            rendered.push_str(name);
+        } else {
+            rendered.push_str(segment);
+        }
+    }
+    rendered
+}
+
+/// Maps a message, using `names` for authors and direct user mentions.
+/// A bot without a user id is named as it posted.
 pub fn message(
     message: SlackMessage,
     names: &HashMap<String, String>,
@@ -130,7 +169,7 @@ pub fn message(
     Ok(Message {
         author,
         from_me,
-        text: message.text,
+        text: render_mentions(message.text, names),
         at,
         url: None,
     })
