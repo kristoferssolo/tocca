@@ -96,8 +96,8 @@ Components are the building blocks of apps
 - Component are functions annotated with the `#[component]` macro.
 - The function name must start with a capital letter or contain an underscore.
 - A component re-renders only under two conditions:
-    1. Its props change (as determined by `PartialEq`).
-    2. An internal reactive state it depends on is updated.
+  1. Its props change (as determined by `PartialEq`).
+  2. An internal reactive state it depends on is updated.
 
 ```rust
 #[component]

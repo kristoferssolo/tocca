@@ -14,9 +14,20 @@ reqwest = { version = "0.12.28", default-features = false, features = ["json", "
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", optional = true }
 serde_path_to_error = { version = "0.1.20", optional = true }
-sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite"], optional = true }
+sqlx = { version = "0.9", default-features = false, features = [
+  "macros",
+  "migrate",
+  "runtime-tokio",
+  "sqlite",
+], optional = true }
 thiserror = { version = "2.0.21", optional = true }
-tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-util", "macros", "process", "time"], optional = true }
+tokio = { version = "1.54.1", default-features = false, features = [
+  "fs",
+  "io-util",
+  "macros",
+  "process",
+  "time",
+], optional = true }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"], optional = true }
 url = { version = "2.5.9", optional = true }
 zeroize = { version = "1.9.2", optional = true }
@@ -44,7 +55,16 @@ store = ["dep:serde_json", "dep:sqlx", "dep:thiserror", "dep:tokio"]
 github = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 jira = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 standup = ["dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio"]
-config = ["dep:rpassword", "dep:security-framework", "dep:security-framework-sys", "dep:serde_path_to_error", "dep:thiserror", "dep:toml", "dep:url", "dep:zeroize"]
+config = [
+  "dep:rpassword",
+  "dep:security-framework",
+  "dep:security-framework-sys",
+  "dep:serde_path_to_error",
+  "dep:thiserror",
+  "dep:toml",
+  "dep:url",
+  "dep:zeroize",
+]
 slack = ["dep:reqwest", "dep:serde_json", "dep:thiserror", "dep:tokio"]
 
 [lints.clippy]

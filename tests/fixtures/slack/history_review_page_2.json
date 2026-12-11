@@ -15,7 +15,13 @@
       "ts": "1796972400.000500",
       "username": "GitHub",
       "bot_id": "B0GITHUB",
-      "bot_profile": { "id": "B0GITHUB", "app_id": "A0GITHUB", "name": "GitHub", "deleted": false, "team_id": "T0NORTHWIND" }
+      "bot_profile": {
+        "id": "B0GITHUB",
+        "app_id": "A0GITHUB",
+        "name": "GitHub",
+        "deleted": false,
+        "team_id": "T0NORTHWIND"
+      }
     }
   ],
   "has_more": false,
