@@ -30,6 +30,7 @@ const FAVICON: Asset = asset!("/assets/favicon.ico");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const SIDEBAR_MOTION_JS: Asset = asset!("/assets/sidebar-motion.js");
 const TOOLTIP_JS: Asset = asset!("/assets/tooltip.js");
+const THREAD_SCROLL_JS: Asset = asset!("/assets/thread-scroll.js");
 
 /// Waits as long as the Undo toast stays up. A webview timer works on every
 /// renderer, where a Rust timer would need a runtime per platform.
@@ -44,6 +45,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: TAILWIND_CSS }
         document::Script { src: SIDEBAR_MOTION_JS }
         document::Script { src: TOOLTIP_JS }
+        document::Script { src: THREAD_SCROLL_JS }
         match inbox() {
             None => rsx! {},
             Some(Ok(inbox)) => rsx! {

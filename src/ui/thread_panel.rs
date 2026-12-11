@@ -23,6 +23,7 @@ pub fn ThreadPanel() -> Element {
     let thread = selected_thread();
     let target = thread.as_ref().map(|thread| thread.id.clone());
     let standup = state.standup.read().clone();
+    let scroll_key = target.as_ref().map(ThreadId::to_string);
     if standup != Standup::Closed {
         return rsx! {
             main { class: "fade-in flex min-w-0 flex-1 flex-col bg-canvas",
@@ -32,7 +33,10 @@ pub fn ThreadPanel() -> Element {
     }
     rsx! {
         main { class: "flex min-w-0 flex-1 flex-col bg-canvas",
-            div { class: "min-h-0 flex-1 overflow-y-auto",
+            // `thread-scroll.js` keeps each thread's scroll position by this key.
+            div {
+                class: "min-h-0 flex-1 overflow-y-auto",
+                "data-scroll-key": scroll_key,
                 if let Some(thread) = thread {
                     div { class: "mx-auto max-w-[720px] space-y-7 px-10 pt-7 pb-6",
                         for context in &thread.contexts {
