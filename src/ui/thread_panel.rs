@@ -287,7 +287,7 @@ fn Composer(target: Option<ThreadId>) -> Element {
                 button {
                     r#type: "button",
                     class: "btn-icon",
-                    title: "Save note",
+                    "data-tip": "Save note",
                     aria_label: "Save note",
                     onclick: move |_| submit.call(()),
                     Icon { glyph: Glyph::ArrowUp }

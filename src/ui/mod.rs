@@ -27,6 +27,7 @@ use std::{cell::RefCell, future::Future, rc::Rc, sync::Arc};
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const SIDEBAR_MOTION_JS: Asset = asset!("/assets/sidebar-motion.js");
+const TOOLTIP_JS: Asset = asset!("/assets/tooltip.js");
 
 /// Waits as long as the Undo toast stays up. A webview timer works on every
 /// renderer, where a Rust timer would need a runtime per platform.
@@ -40,6 +41,7 @@ pub fn App() -> Element {
         document::Link { rel: "icon", href: FAVICON }
         document::Stylesheet { href: TAILWIND_CSS }
         document::Script { src: SIDEBAR_MOTION_JS }
+        document::Script { src: TOOLTIP_JS }
         match inbox() {
             None => rsx! {},
             Some(Ok(inbox)) => rsx! {

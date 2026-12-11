@@ -47,7 +47,8 @@ pub fn Sidebar() -> Element {
                 button {
                     r#type: "button",
                     class: "btn-icon ml-auto",
-                    title: standup_label,
+                    "data-tip": standup_label,
+                    "data-tip-side": "bottom",
                     aria_label: standup_label,
                     disabled: drafting,
                     onclick: move |_| state.draft_standup(),
@@ -56,7 +57,8 @@ pub fn Sidebar() -> Element {
                 button {
                     r#type: "button",
                     class: "btn-icon",
-                    title: "New note",
+                    "data-tip": "New note",
+                    "data-tip-side": "bottom",
                     aria_label: "New note",
                     onclick: move |_| state.select(None),
                     Icon { glyph: Glyph::Plus }
@@ -124,7 +126,7 @@ fn Status() -> Element {
                 button {
                     r#type: "button",
                     class: "btn-text min-w-0 truncate",
-                    title: "{sync_title}",
+                    "data-tip": "{sync_title}",
                     disabled: (state.syncing)(),
                     onclick: move |_| state.refresh(),
                     "{sync}"
@@ -166,7 +168,7 @@ fn ThreadRow(thread: Arc<Thread>) -> Element {
                     for icon in icons {
                         span {
                             class: if icon.mine { "text-text" } else { "text-faint" },
-                            title: "{icon.label}",
+                            "data-tip": "{icon.label}",
                             Icon { glyph: icon.icon.into() }
                         }
                     }
@@ -177,7 +179,7 @@ fn ThreadRow(thread: Arc<Thread>) -> Element {
                 button {
                     r#type: "button",
                     class: "btn-icon",
-                    title: "Snooze until tomorrow",
+                    "data-tip": "Snooze until tomorrow",
                     aria_label: "Snooze until tomorrow",
                     onclick: move |_| state.snooze(snooze_id.clone()),
                     Icon { glyph: Glyph::Clock }
@@ -185,7 +187,8 @@ fn ThreadRow(thread: Arc<Thread>) -> Element {
                 button {
                     r#type: "button",
                     class: "btn-icon",
-                    title: "Settle",
+                    "data-tip": "Settle",
+                    "data-tip-side": "right",
                     aria_label: "Settle",
                     onclick: move |_| state.settle(settle_id.clone()),
                     Icon { glyph: Glyph::Check }
@@ -269,7 +272,8 @@ fn GroupRow(thread: Arc<Thread>, label: String) -> Element {
                 button {
                     r#type: "button",
                     class: "btn-icon row-actions h-[22px] w-[22px]",
-                    title: "Back to inbox",
+                    "data-tip": "Back to inbox",
+                    "data-tip-side": "right",
                     aria_label: "Back to inbox",
                     onclick: move |_| state.reopen(reopen_id.clone()),
                     Icon { glyph: Glyph::Undo }

@@ -217,6 +217,36 @@
       opacity 180ms ease-out,
       visibility 0s linear 220ms;
   }
+
+  /* The shared tooltip from `assets/tooltip.js`, styled like t3code's */
+  .tooltip {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 50;
+    max-width: 320px;
+    padding: 4px 8px;
+    border: 1px solid rgb(255 255 255 / 8%);
+    border-radius: 6px;
+    background: #111;
+    color: var(--color-text);
+    font-size: 12px;
+    line-height: 1.35;
+    white-space: pre-line;
+    pointer-events: none;
+    transition:
+      opacity 100ms ease-out,
+      scale 100ms ease-out;
+  }
+  .tooltip:not([data-visible]) {
+    opacity: 0;
+    scale: 0.98;
+    visibility: hidden;
+    transition:
+      opacity 100ms ease-out,
+      scale 100ms ease-out,
+      visibility 0s linear 100ms;
+  }
 }
 
 @keyframes pop-a {
