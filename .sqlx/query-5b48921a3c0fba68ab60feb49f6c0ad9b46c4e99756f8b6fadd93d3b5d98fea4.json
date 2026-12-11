@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                INSERT\n                    OR IGNORE INTO shared_prs (repo, pr_number, shared_at)\n                SELECT\n                    json_extract(value, '$.repo'),\n                    json_extract(value, '$.number'),\n                    ?1\n                FROM\n                    json_each(?2)\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "5b48921a3c0fba68ab60feb49f6c0ad9b46c4e99756f8b6fadd93d3b5d98fea4"
+}

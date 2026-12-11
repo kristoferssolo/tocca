@@ -102,7 +102,7 @@ impl Store {
     }
 }
 
-fn encode_pr_number(number: u64) -> Result<i64> {
+pub(super) fn encode_pr_number(number: u64) -> Result<i64> {
     i64::try_from(number).map_err(|_| StoreError::PrNumberOutOfRange { number })
 }
 

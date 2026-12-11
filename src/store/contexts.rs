@@ -31,38 +31,7 @@ impl Store {
         // Acquire the WAL write lock up front so concurrent syncs wait on
         // busy_timeout instead of failing with SQLITE_BUSY_SNAPSHOT mid-write.
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-
-        sqlx::query!(
-            r#"
-            DELETE FROM
-                cached_contexts
-            WHERE
-                source = ?1
-            "#,
-            source_name,
-        )
-        .execute(&mut *tx)
-        .await?;
-
-        if let Some(batch_json) = batch_json {
-            sqlx::query!(
-                r#"
-                INSERT INTO
-                    cached_contexts (source, context_key, payload)
-                SELECT
-                    ?1,
-                    json_extract(value, '$.key'),
-                    json_extract(value, '$.context')
-                FROM
-                    json_each(?2)
-                "#,
-                source_name,
-                batch_json,
-            )
-            .execute(&mut *tx)
-            .await?;
-        }
-
+        replace_contexts_in_tx(&mut tx, source_name, batch_json.as_deref()).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -114,7 +83,46 @@ impl Store {
     }
 }
 
-fn serialize_snapshot(source: Source, contexts: &[Context]) -> Result<Option<String>> {
+pub(super) async fn replace_contexts_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    source_name: &str,
+    batch_json: Option<&str>,
+) -> Result<()> {
+    sqlx::query!(
+        r#"
+        DELETE FROM
+            cached_contexts
+        WHERE
+            source = ?1
+        "#,
+        source_name,
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    if let Some(batch_json) = batch_json {
+        sqlx::query!(
+            r#"
+            INSERT INTO
+                cached_contexts (source, context_key, payload)
+            SELECT
+                ?1,
+                json_extract(value, '$.key'),
+                json_extract(value, '$.context')
+            FROM
+                json_each(?2)
+            "#,
+            source_name,
+            batch_json,
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
+}
+
+pub(super) fn serialize_snapshot(source: Source, contexts: &[Context]) -> Result<Option<String>> {
     if contexts.is_empty() {
         return Ok(None);
     }

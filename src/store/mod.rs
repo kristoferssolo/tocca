@@ -6,6 +6,7 @@ mod error;
 mod marks;
 mod notes;
 mod shared_prs;
+mod snapshot;
 mod source;
 mod sync_state;
 mod time;
@@ -89,8 +90,13 @@ impl Store {
         } else {
             FILE_POOL_MAX_CONNECTIONS
         };
+        // Keep local SQLite connections open and skip network-style pings so
+        // page/statement caches stay warm and acquires stay lock-free.
         let pool = SqlitePoolOptions::new()
             .max_connections(max_connections)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .test_before_acquire(false)
             .connect_with(options)
             .await?;
 

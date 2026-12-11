@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO\n                cached_contexts (source, context_key, payload)\n            SELECT\n                ?1,\n                json_extract(value, '$.key'),\n                json_extract(value, '$.context')\n            FROM\n                json_each(?2)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "c58173e3bf89cd830469117672f1aee5919db73697ef3c52d1e79e915e10151f"
+}

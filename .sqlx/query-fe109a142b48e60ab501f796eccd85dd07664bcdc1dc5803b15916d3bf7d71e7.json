@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        DELETE FROM\n            cached_contexts\n        WHERE\n            source = ?1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "fe109a142b48e60ab501f796eccd85dd07664bcdc1dc5803b15916d3bf7d71e7"
+}
