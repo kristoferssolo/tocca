@@ -2,8 +2,12 @@
 //!
 //! Tickets, PRs, and Slack threads that name the same Jira key share a thread
 //! even when the ticket is absent. An explicit key takes precedence over a key
-//! found in a PR title or in Slack messages. Other contexts have their own
-//! threads. Notes attach to existing threads, including standalone notes.
+//! found in a PR title or in Slack messages. Without a Jira key, a Slack thread
+//! joins the group of the first PR reference that resolves to a fetched PR,
+//! scanning the available messages from oldest to newest and each message from
+//! left to right. Bare repository names must resolve to a single PR. Unlinked
+//! contexts have their own threads. Notes attach to existing threads, including
+//! standalone notes.
 //!
 //! In-progress tickets are the user's move unless an authored PR is open
 //! (including drafts). Backlog tickets wait, and completed tickets are done.

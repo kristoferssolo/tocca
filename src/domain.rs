@@ -1,10 +1,10 @@
 //! Types shared by the sources, the engine, the store, and the UI.
 //!
 //! A [`Thread`] gathers everything about one piece of work: a Jira ticket with
-//! the pull requests and Slack threads that mention its key, or a standalone
-//! review request, Slack question, or note. Each context in a thread says whose
-//! [`Turn`] it is, and the engine derives the thread's [`ThreadState`] from
-//! those turns and from the user's [`Mark`], if any.
+//! the pull requests and Slack threads linked to it, or a pull request with
+//! its Slack discussions. Slack questions and notes can also form standalone
+//! threads. Each context says whose [`Turn`] it is, and the engine derives
+//! the thread's [`ThreadState`] from those turns and the user's [`Mark`], if any.
 //!
 //! Every type here crosses the client/server boundary in server functions, so
 //! all of them are serializable.
@@ -82,7 +82,7 @@ impl ThreadId {
         Self(format!("pr:{repo}#{number}"))
     }
 
-    /// The thread of a Slack thread that mentions no ticket.
+    /// The thread of a Slack conversation without a linked ticket or pull request.
     #[must_use]
     pub fn for_slack_thread(channel_id: &str, thread_ts: &str) -> Self {
         Self(format!("slack:{channel_id}/{thread_ts}"))
@@ -219,6 +219,24 @@ pub struct PullRequest {
     /// The ticket named in the branch or title, if any.
     pub ticket: Option<TicketKey>,
     pub updated_at: Timestamp,
+}
+
+/// Reads the repository and number from a GitHub pull request URL, including
+/// links to subpages, queries, or fragments.
+pub(crate) fn pull_request_url(url: &str) -> Option<(&str, u64)> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    let path = rest.strip_prefix("github.com/")?.split(['?', '#']).next()?;
+    let (repo_end, _) = path.match_indices('/').nth(1)?;
+    let (repo, rest) = path.split_at_checked(repo_end)?;
+    let (owner, name) = repo.split_once('/')?;
+    let number = rest.strip_prefix("/pull/")?.split('/').next()?;
+    if owner.is_empty() || name.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((repo, number.parse().ok()?))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

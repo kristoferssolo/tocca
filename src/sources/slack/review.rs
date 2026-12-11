@@ -1,8 +1,9 @@
-//! The review channel: which pull requests were posted there, and posting
-//! one.
+//! Tracks which pull requests were posted to the review channel and posts new
+//! shares. The normal Slack thread fetch handles inbox contexts, with each
+//! top-level channel post belonging to its own Slack thread.
 
 use crate::{
-    domain::PullRequest,
+    domain::{PullRequest, pull_request_url},
     sources::slack::{SlackClient, SlackError, error, messages::SlackMessage},
 };
 use jiff::Timestamp;
@@ -56,10 +57,10 @@ impl SharedPullRequests {
             }
             let at = error::timestamp(&message.ts)?;
             for (repo, number) in links {
-                match shared.iter_mut().find(|known| known.is(&repo, number)) {
+                match shared.iter_mut().find(|known| known.is(repo, number)) {
                     Some(known) => known.shared_at = known.shared_at.min(at),
                     None => shared.push(SharedPullRequest {
-                        repo,
+                        repo: repo.to_owned(),
                         number,
                         shared_at: at,
                     }),
@@ -83,33 +84,10 @@ impl<'a> IntoIterator for &'a SharedPullRequests {
 /// The `(owner/name, number)` of every GitHub pull request URL in a
 /// message's text. Slack wraps links as `<url>` or `<url|label>`, so `<`,
 /// `>`, `|`, and whitespace separate them from the rest.
-fn pull_request_links(text: &str) -> Vec<(String, u64)> {
+fn pull_request_links(text: &str) -> Vec<(&str, u64)> {
     text.split(|c: char| matches!(c, '<' | '>' | '|') || c.is_whitespace())
         .filter_map(pull_request_url)
         .collect()
-}
-
-/// Reads `https://github.com/owner/name/pull/365`, allowing further path
-/// segments such as `/files`, a query, or a fragment.
-fn pull_request_url(url: &str) -> Option<(String, u64)> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let rest = rest.strip_prefix("www.").unwrap_or(rest);
-    let path = rest.strip_prefix("github.com/")?;
-    let path = path.split(['?', '#']).next()?;
-    let mut segments = path.split('/');
-    let (owner, name, kind, number) = (
-        segments.next()?,
-        segments.next()?,
-        segments.next()?,
-        segments.next()?,
-    );
-    let is_number = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
-    if owner.is_empty() || name.is_empty() || kind != "pull" || !is_number {
-        return None;
-    }
-    Some((format!("{owner}/{name}"), number.parse().ok()?))
 }
 
 /// The review post: the pull request's title, linked to it. Slack needs `&`,
@@ -317,12 +295,7 @@ mod tests {
         #[case] text: &str,
         #[case] expected: Vec<(&str, u64)>,
     ) {
-        let links = pull_request_links(text);
-        let links: Vec<(&str, u64)> = links
-            .iter()
-            .map(|(repo, number)| (repo.as_str(), *number))
-            .collect();
-        assert_eq!(links, expected);
+        assert_eq!(pull_request_links(text), expected);
     }
 
     #[test]
