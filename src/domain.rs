@@ -346,6 +346,9 @@ pub struct Thread {
     pub contexts: Vec<ThreadContext>,
     pub state: ThreadState,
     pub actions: Vec<Action>,
+    /// Actions the sync service applies on its own. They are not offered to
+    /// the user and do not make the thread the user's move.
+    pub automatic: Vec<Action>,
     pub updated_at: Timestamp,
 }
 

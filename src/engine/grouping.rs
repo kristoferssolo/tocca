@@ -164,6 +164,8 @@ mod tests {
                 shared_for_review: &HashSet::new(),
                 jira_projects: &["TWR"],
                 workflow: &WorkflowConfig::default(),
+                auto_transitions: &HashMap::new(),
+                auto_settle_on_merge: true,
             },
             time(20),
         )

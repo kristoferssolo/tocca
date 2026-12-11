@@ -108,6 +108,7 @@ pub fn thread(
         contexts,
         state,
         actions: Vec::new(),
+        automatic: Vec::new(),
         updated_at,
     }
 }

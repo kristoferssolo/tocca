@@ -31,6 +31,7 @@ pub struct SyncServiceBuilder {
     store: Store,
     jira_projects: Vec<String>,
     workflow: WorkflowConfig,
+    auto_settle_on_merge: bool,
     source_timeout: Duration,
     sources: BTreeMap<Source, Arc<dyn ErasedContextSource>>,
     ticket_transitioner: Option<Arc<dyn ErasedTicketTransitioner>>,
@@ -46,6 +47,7 @@ impl SyncServiceBuilder {
             store,
             jira_projects: Vec::new(),
             workflow: WorkflowConfig::default(),
+            auto_settle_on_merge: true,
             source_timeout: DEFAULT_SOURCE_TIMEOUT,
             sources: BTreeMap::new(),
             ticket_transitioner: None,
@@ -69,6 +71,14 @@ impl SyncServiceBuilder {
     #[must_use]
     pub fn workflow(mut self, workflow: WorkflowConfig) -> Self {
         self.workflow = workflow;
+        self
+    }
+
+    /// Choose whether a thread settles when its authored pull requests merge.
+    /// Defaults to `true`.
+    #[must_use]
+    pub const fn auto_settle_on_merge(mut self, enabled: bool) -> Self {
+        self.auto_settle_on_merge = enabled;
         self
     }
 
@@ -170,6 +180,7 @@ impl SyncServiceBuilder {
         let rebuild_config = RebuildConfig {
             jira_projects: self.jira_projects,
             workflow: self.workflow,
+            auto_settle_on_merge: self.auto_settle_on_merge,
         };
         let initial = inputs.initial_snapshot(&rebuild_config, (self.clock)());
         let (watch_tx, _watch_rx) = watch::channel(initial);
@@ -200,6 +211,7 @@ impl fmt::Debug for SyncServiceBuilder {
             .debug_struct("SyncServiceBuilder")
             .field("jira_projects", &self.jira_projects)
             .field("workflow", &self.workflow)
+            .field("auto_settle_on_merge", &self.auto_settle_on_merge)
             .field("source_timeout", &self.source_timeout)
             .field("sources", &self.sources.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()

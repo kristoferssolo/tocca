@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Context, Mark, Note, NoteId, PullRequest, Thread, ThreadId},
+    domain::{Context, Mark, Note, NoteId, PullRequest, Thread, ThreadId, TicketKey},
     engine::{Input, WorkflowConfig, build_threads},
     store::{Source, Store, SyncState},
     sync::{error::Result, source::PullRequestRef},
@@ -68,6 +68,7 @@ impl InboxSubscription {
 pub(super) struct RebuildConfig {
     pub jira_projects: Vec<String>,
     pub workflow: WorkflowConfig,
+    pub auto_settle_on_merge: bool,
 }
 
 #[derive(Debug)]
@@ -91,6 +92,7 @@ pub(super) struct CachedInputs {
     contexts: Vec<Context>,
     marks: HashMap<ThreadId, Mark>,
     shared_for_review: HashSet<ThreadId>,
+    auto_transitions: HashMap<TicketKey, Timestamp>,
     sync_states: HashMap<Source, SyncState>,
 }
 
@@ -114,6 +116,7 @@ impl CachedInputs {
             contexts,
             marks: loaded.marks,
             shared_for_review,
+            auto_transitions: loaded.auto_transitions,
             sync_states: loaded.sync_states,
         })
     }
@@ -128,6 +131,8 @@ impl CachedInputs {
                 shared_for_review: &self.shared_for_review,
                 jira_projects: &jira_projects,
                 workflow: &config.workflow,
+                auto_transitions: &self.auto_transitions,
+                auto_settle_on_merge: config.auto_settle_on_merge,
             },
             now,
         )
@@ -445,11 +450,13 @@ mod tests {
             contexts,
             marks: HashMap::new(),
             shared_for_review: HashSet::new(),
+            auto_transitions: HashMap::new(),
             sync_states: HashMap::new(),
         };
         let config = RebuildConfig {
             jira_projects: vec!["OPS".to_owned()],
             workflow: WorkflowConfig::default(),
+            auto_settle_on_merge: true,
         };
 
         for _ in 0..WARMUP {
@@ -505,11 +512,13 @@ mod tests {
             contexts: vec![bench_ticket(1, now), bench_ticket(2, now)],
             marks: HashMap::new(),
             shared_for_review: HashSet::new(),
+            auto_transitions: HashMap::new(),
             sync_states: HashMap::new(),
         };
         let config = RebuildConfig {
             jira_projects: vec!["OPS".to_owned()],
             workflow: WorkflowConfig::default(),
+            auto_settle_on_merge: true,
         };
         let initial = inputs.initial_snapshot(&config, now);
         let (watch_tx, _rx) = watch::channel(Arc::clone(&initial));

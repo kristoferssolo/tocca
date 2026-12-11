@@ -746,6 +746,7 @@ mod tests {
                         key,
                         to_status: "In review".to_owned(),
                     }],
+                    automatic: Vec::new(),
                     updated_at: at,
                 })
             })

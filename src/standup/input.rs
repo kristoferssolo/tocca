@@ -227,6 +227,7 @@ mod tests {
             }],
             state: ThreadState::Inbox,
             actions: Vec::new(),
+            automatic: Vec::new(),
             updated_at,
         }
     }
