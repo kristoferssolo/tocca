@@ -222,7 +222,7 @@ fn ContextHeader(
     }
 }
 
-/// Messages that still wait on the user, indented under their context.
+/// Messages that still wait on the user, under their context.
 #[component]
 fn Messages(messages: Vec<Message>) -> Element {
     let now = Timestamp::now();
@@ -236,6 +236,7 @@ fn Messages(messages: Vec<Message>) -> Element {
                 message,
                 now,
                 header,
+                rule: header && index > 0,
             }
         }
     }
@@ -262,12 +263,10 @@ fn SlackConversation(slack: SlackThread) -> Element {
         format!("{hidden} earlier messages")
     };
     let first_visible = if show_earlier { 0 } else { earlier_count };
-    // Messages after a fold, a divider, or a gap repeat their author
-    let header = |index: usize| {
-        index == first_visible
-            || divider_at == Some(index)
-            || (slack.skipped > 0 && index == 1)
-            || view::starts_group(&slack.messages, index)
+    // Messages after a fold, a divider, or a gap repeat their author, and
+    // only the groups that follow another group get a rule above them.
+    let follows_break = |index: usize| {
+        index == first_visible || divider_at == Some(index) || (slack.skipped > 0 && index == 1)
     };
     let visible = slack
         .messages
@@ -275,12 +274,16 @@ fn SlackConversation(slack: SlackThread) -> Element {
         .cloned()
         .enumerate()
         .skip(first_visible)
-        .map(|(index, message)| (index, message, header(index)));
+        .map(|(index, message)| {
+            let starts = view::starts_group(&slack.messages, index);
+            let rule = starts && !follows_break(index);
+            (index, message, starts || follows_break(index), rule)
+        });
     rsx! {
         if history.fold {
             button {
                 r#type: "button",
-                class: "flex cursor-pointer items-center gap-1.5 pt-2.5 pl-6 text-muted hover:text-text",
+                class: "flex cursor-pointer items-center gap-1.5 pt-3 text-muted hover:text-text",
                 aria_expanded: open(),
                 onclick: move |_| open.toggle(),
                 span { class: "chevron inline-flex",
@@ -289,19 +292,24 @@ fn SlackConversation(slack: SlackThread) -> Element {
                 "{fold_label}"
             }
         }
-        for (index, message, header) in visible {
+        for (index, message, header, rule) in visible {
             div { key: "{index}",
                 if divider_at == Some(index) {
-                    div { class: "flex items-center gap-2.5 pt-3 pl-6 text-xs text-link",
+                    div { class: "flex items-center gap-2.5 pt-4 text-xs text-link",
                         span { class: "h-px flex-1 bg-link/25" }
                         "New"
                         span { class: "h-px flex-1 bg-link/25" }
                     }
                 }
-                MessageRow { message, now, header }
+                MessageRow {
+                    message,
+                    now,
+                    header,
+                    rule,
+                }
                 if index == 0 && slack.skipped > 0 {
                     a {
-                        class: "block pt-2.5 pl-6 text-xs text-muted hover:text-text",
+                        class: "block pt-3 text-xs text-muted hover:text-text",
                         href: "{slack.permalink}",
                         "{slack.skipped} more in Slack"
                     }
@@ -311,24 +319,32 @@ fn SlackConversation(slack: SlackThread) -> Element {
     }
 }
 
-/// One message, under an author line with its age when it starts a group.
-/// The user's own messages are dimmed.
+/// One message, under an author line with its age when it starts a group of
+/// messages, and below a rule when that group follows another. The user's own
+/// messages are dimmed.
 #[component]
-fn MessageRow(message: Message, now: Timestamp, header: bool) -> Element {
+fn MessageRow(message: Message, now: Timestamp, header: bool, rule: bool) -> Element {
     let author = if message.from_me {
         "You"
     } else {
         &message.author.name
     };
     let blocks = mrkdwn::parse(&message.text);
+    let spacing = match (header, rule) {
+        (true, true) => "mt-4 border-t border-border-strong pt-4",
+        (true, false) => "pt-3",
+        (false, _) => "pt-1.5",
+    };
     rsx! {
         div {
-            class: "pl-6 leading-relaxed [overflow-wrap:anywhere]",
-            class: if header { "pt-3.5" } else { "pt-1" },
-            class: if message.from_me { "text-sidebar-muted" },
+            class: "flex flex-col gap-1.5 text-[14px] leading-[1.6] [overflow-wrap:anywhere]",
+            class: "{spacing}",
+            class: if message.from_me { "text-text/80" },
             if header {
-                div { class: "flex items-baseline gap-2 pb-0.5",
-                    span { class: if message.from_me { "font-medium" } else { "font-semibold text-title" },
+                div { class: "flex items-baseline gap-2",
+                    span {
+                        class: "font-semibold",
+                        class: if message.from_me { "text-sidebar-muted" } else { "text-title" },
                         "{author}"
                     }
                     span { class: "text-xs text-muted", {time::age(message.at, now)} }
@@ -341,35 +357,48 @@ fn MessageRow(message: Message, now: Timestamp, header: bool) -> Element {
     }
 }
 
-/// One line, list item, quote, or code block of a Slack message.
+/// One line, list item, quote, or code block of a Slack message. List
+/// markers hang in their own column, and nested items sit under the text of
+/// the item above.
 #[component]
 fn MessageBlock(block: Block) -> Element {
     match block {
-        Block::Line(spans) => rsx! {
-            div {
-                Spans { spans }
+        Block::Line(spans) => {
+            let heading = spans
+                .iter()
+                .all(|span| matches!(span, Span::Text { style, .. } if style.bold));
+            rsx! {
+                div { class: if heading { "text-[15px]" },
+                    Spans { spans }
+                }
             }
-        },
+        }
         Block::Quote(spans) => rsx! {
             div { class: "border-l-2 border-faint pl-3 text-sidebar-muted",
                 Spans { spans }
             }
         },
-        Block::Item { marker, spans } => rsx! {
-            div { class: "flex gap-2",
-                span { class: "min-w-3 shrink-0 text-muted tabular-nums", "{marker}" }
+        Block::Item {
+            marker,
+            spans,
+            nested,
+        } => rsx! {
+            div {
+                class: "grid gap-x-1",
+                class: if nested { "ml-[26px] grid-cols-[18px_1fr] text-sidebar-muted" } else { "grid-cols-[22px_1fr]" },
+                span { class: "text-muted tabular-nums", "{marker}" }
                 div { class: "min-w-0",
                     Spans { spans }
                 }
             }
         },
         Block::Code(code) => rsx! {
-            pre { class: "my-1 overflow-x-auto rounded-md bg-control px-3 py-2 font-mono text-xs leading-relaxed",
+            pre { class: "my-0.5 overflow-x-auto rounded-lg border border-selected bg-hover px-3.5 py-2.5 font-mono text-xs leading-[1.6] text-text/85",
                 "{code}"
             }
         },
         Block::Gap => rsx! {
-            div { class: "h-2" }
+            div { class: "h-1" }
         },
     }
 }
@@ -389,7 +418,11 @@ fn Spans(spans: Vec<Span>) -> Element {
                     }
                 },
                 Span::Code(code) => rsx! {
-                    code { key: "{index}", class: "rounded bg-control px-1 py-px font-mono text-xs", "{code}" }
+                    code {
+                        key: "{index}",
+                        class: "rounded bg-control px-[5px] py-px font-mono text-xs",
+                        "{code}"
+                    }
                 },
                 Span::Link { label, url } => rsx! {
                     a { key: "{index}", class: "text-link hover:underline", href: "{url}", "{label}" }

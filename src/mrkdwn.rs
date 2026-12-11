@@ -12,10 +12,12 @@
 pub enum Block {
     Line(Vec<Span>),
     Quote(Vec<Span>),
-    /// A list line with its marker, such as `•` or `2.`.
+    /// A list line with its marker, such as `•` or `2.`. A `nested` item
+    /// sits one level in, under the item before it.
     Item {
         marker: String,
         spans: Vec<Span>,
+        nested: bool,
     },
     Code(String),
     /// An empty line between paragraphs.
@@ -69,7 +71,7 @@ pub fn plain(text: &str) -> String {
     for block in parse(text) {
         let line = match block {
             Block::Line(spans) | Block::Quote(spans) => spans_text(&spans),
-            Block::Item { marker, spans } => format!("{marker} {}", spans_text(&spans)),
+            Block::Item { marker, spans, .. } => format!("{marker} {}", spans_text(&spans)),
             Block::Code(code) => code.split_whitespace().collect::<Vec<_>>().join(" "),
             Block::Gap => continue,
         };
@@ -120,29 +122,45 @@ fn line_block(line: &str) -> Block {
     if let Some(quoted) = line.strip_prefix("&gt;") {
         return Block::Quote(spans(quoted.trim_start()));
     }
-    if let Some((marker, rest)) = list_item(line.trim_start()) {
+    let unindented = line.trim_start();
+    if let Some((marker, rest, nested)) = list_item(unindented) {
+        let nested = nested || unindented.len() < line.len();
+        let marker = if nested && marker == "•" {
+            "◦".to_owned()
+        } else {
+            marker
+        };
         return Block::Item {
             marker,
             spans: spans(rest),
+            nested,
         };
     }
     Block::Line(spans(line))
 }
 
-/// `• item`, `- item`, `◦ item`, or `3. item`, with the marker normalized to
-/// a bullet for unordered lists.
-fn list_item(line: &str) -> Option<(String, &str)> {
-    for bullet in ["• ", "◦ ", "▪ ", "- ", "* "] {
+/// `• item`, `- item`, `3. item`, or `b. item`: the marker, the text, and
+/// whether the item is nested. Slack draws nested bullets as `◦` and `▪`, and
+/// lettered items answer the numbered one above. Bullets come back as `•`.
+fn list_item(line: &str) -> Option<(String, &str, bool)> {
+    for (bullet, nested) in [
+        ("• ", false),
+        ("- ", false),
+        ("* ", false),
+        ("◦ ", true),
+        ("▪ ", true),
+    ] {
         if let Some(rest) = line.strip_prefix(bullet) {
-            return Some(("•".to_owned(), rest.trim_start()));
+            return Some(("•".to_owned(), rest.trim_start(), nested));
         }
     }
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-    let (number, rest) = line.split_at_checked(digits)?;
+    let letter = usize::from(digits == 0 && line.starts_with(|c: char| c.is_ascii_lowercase()));
+    let (label, rest) = line.split_at_checked(digits.max(letter))?;
     let rest = rest
         .strip_prefix(". ")
         .or_else(|| rest.strip_prefix(") "))?;
-    (!number.is_empty()).then(|| (format!("{number}."), rest.trim_start()))
+    (!label.is_empty()).then(|| (format!("{label}."), rest.trim_start(), letter > 0))
 }
 
 fn spans(line: &str) -> Vec<Span> {
@@ -328,6 +346,7 @@ mod tests {
                 Block::Item {
                     marker: "1.".to_owned(),
                     spans: vec![text("first")],
+                    nested: false,
                 },
                 Block::Item {
                     marker: "•".to_owned(),
@@ -338,10 +357,39 @@ mod tests {
                             ..Style::default()
                         },
                     }],
+                    nested: false,
                 },
                 Block::Code("let x = 1;".to_owned()),
             ]
         );
+    }
+
+    #[rstest]
+    #[case::numbered("2. Scope", "2.", false)]
+    #[case::lettered("a. 5 → smaller", "a.", true)]
+    #[case::lettered_paren("b) later", "b.", true)]
+    #[case::slack_nested_bullet("◦ detail", "◦", true)]
+    #[case::indented_bullet("    • detail", "◦", true)]
+    #[case::indented_number("   1. step", "1.", true)]
+    fn marks_nested_list_items(#[case] line: &str, #[case] marker: &str, #[case] nested: bool) {
+        let blocks = parse(line);
+        let Some(Block::Item {
+            marker: parsed,
+            nested: parsed_nested,
+            ..
+        }) = blocks.first()
+        else {
+            panic!("expected a list item in {blocks:?}");
+        };
+        assert_eq!((parsed.as_str(), *parsed_nested), (marker, nested));
+    }
+
+    #[rstest]
+    #[case::sentence("a sentence. Not a list")]
+    #[case::abbreviation("e.g. this one")]
+    #[case::capital("A. Capital letters stay text")]
+    fn keeps_lookalike_lines_as_text(#[case] line: &str) {
+        assert!(matches!(parse(line).as_slice(), [Block::Line(_)]));
     }
 
     #[test]
