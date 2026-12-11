@@ -18,11 +18,11 @@ use crate::sources::github::graphql::{
 use crate::sources::github::model::{Page, PullRequestNode, ReviewThread, State};
 
 /// Reusable client for one GitHub account and organization
-pub struct GitHubClient<'a> {
+pub struct GitHubClient {
     graphql: GraphQlClient,
-    organization: &'a str,
-    login: &'a str,
-    ticket_projects: &'a [&'a str],
+    organization: String,
+    login: String,
+    ticket_projects: Vec<String>,
 }
 
 /// An error fetching pull requests or review threads
@@ -59,7 +59,7 @@ pub enum GitHubError {
     InvalidLookback(#[source] jiff::Error),
 }
 
-impl<'a> GitHubClient<'a> {
+impl GitHubClient {
     /// Builds a client for an API base such as `https://api.github.com`.
     /// The client appends `/graphql` and sends `token` as a bearer token.
     ///
@@ -69,11 +69,27 @@ impl<'a> GitHubClient<'a> {
     pub fn new(
         token: &str,
         api_base: &str,
-        organization: &'a str,
-        login: &'a str,
-        ticket_projects: &'a [&'a str],
+        organization: &str,
+        login: &str,
+        ticket_projects: &[&str],
     ) -> Result<Self, GitHubError> {
-        if ![organization, login].into_iter().all(|identifier| {
+        Self::from_owned_config(
+            token,
+            api_base,
+            organization.to_owned(),
+            login.to_owned(),
+            ticket_projects.iter().copied().map(str::to_owned).collect(),
+        )
+    }
+
+    pub(crate) fn from_owned_config(
+        token: &str,
+        api_base: &str,
+        organization: String,
+        login: String,
+        ticket_projects: Vec<String>,
+    ) -> Result<Self, GitHubError> {
+        if ![&organization, &login].into_iter().all(|identifier| {
             !identifier.is_empty()
                 && identifier
                     .bytes()
@@ -110,6 +126,7 @@ impl<'a> GitHubClient<'a> {
     }
 
     async fn fetch_since(&self, cutoff: Timestamp) -> Result<Vec<PullRequest>, GitHubError> {
+        let ticket_projects: Vec<&str> = self.ticket_projects.iter().map(String::as_str).collect();
         let mut seen = HashSet::new();
         let mut pull_requests = Vec::new();
         // A PR can match both reviewer searches after a re-request
@@ -119,7 +136,7 @@ impl<'a> GitHubClient<'a> {
             Search::Reviewed,
             Search::Merged { cutoff },
         ] {
-            self.fetch_search(search, &mut seen, &mut pull_requests)
+            self.fetch_search(search, &ticket_projects, &mut seen, &mut pull_requests)
                 .await?;
         }
         Ok(pull_requests)
@@ -128,10 +145,11 @@ impl<'a> GitHubClient<'a> {
     async fn fetch_search(
         &self,
         search: Search,
+        ticket_projects: &[&str],
         seen: &mut HashSet<String>,
         pull_requests: &mut Vec<PullRequest>,
     ) -> Result<(), GitHubError> {
-        let query = search.query(self.organization, self.login);
+        let query = search.query(&self.organization, &self.login);
         let mut cursor = None;
         loop {
             let data: SearchData = self
@@ -151,7 +169,7 @@ impl<'a> GitHubClient<'a> {
                 });
             }
             for mut node in data.search.page.nodes.into_iter().flatten().flatten() {
-                let Some(role) = search.role_for(&node, self.login) else {
+                let Some(role) = search.role_for(&node, &self.login) else {
                     continue;
                 };
                 if !seen.insert(node.id.clone()) {
@@ -168,8 +186,8 @@ impl<'a> GitHubClient<'a> {
                 };
                 pull_requests.push(node.into_pull_request(
                     role,
-                    self.login,
-                    self.ticket_projects,
+                    &self.login,
+                    ticket_projects,
                     threads,
                 ));
             }
@@ -275,7 +293,7 @@ mod tests {
         MockServer::start().await
     }
 
-    fn client(api_base: &str) -> GitHubClient<'static> {
+    fn client(api_base: &str) -> GitHubClient {
         assert_ok!(GitHubClient::new(
             "fixture-token",
             api_base,

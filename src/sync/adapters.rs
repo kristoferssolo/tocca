@@ -81,11 +81,17 @@ impl TicketTransitioner for JiraSource {
 #[cfg(feature = "github")]
 #[derive(Clone)]
 pub struct GitHubSourceConfig {
+    /// Bearer token for the GitHub API
     pub token: String,
+    /// API base URL to which the client appends `/graphql`
     pub api_base: String,
+    /// Organization used to scope pull request searches
     pub organization: String,
+    /// GitHub login used to identify authored and reviewed pull requests
     pub login: String,
+    /// Jira project prefixes to recognize in pull request branches and titles
     pub ticket_projects: Vec<String>,
+    /// Lookback window for merged pull requests
     pub merged_within_days: u32,
 }
 
@@ -103,24 +109,11 @@ impl fmt::Debug for GitHubSourceConfig {
     }
 }
 
-#[cfg(feature = "github")]
-enum GitHubBackend {
-    Owned(GitHubSourceConfig),
-    StaticClient {
-        client: GitHubClient<'static>,
-        merged_within_days: u32,
-    },
-}
-
 /// Adapter bridging [`GitHubClient`] into [`ContextSource`]
-///
-/// [`GitHubClient`] borrows its organization, login, and project prefix slices.
-/// [`GitHubSource::new`] accepts owned runtime configuration, validates it up
-/// front, and constructs a client borrowing from the owned config on each
-/// fetch. [`GitHubSource::from_client`] reuses a `'static` client directly.
 #[cfg(feature = "github")]
 pub struct GitHubSource {
-    backend: GitHubBackend,
+    client: GitHubClient,
+    merged_within_days: u32,
 }
 
 #[cfg(feature = "github")]
@@ -132,27 +125,22 @@ impl GitHubSource {
     /// Returns [`GitHubError`] if the API base URL, token, organization, or
     /// login is invalid.
     pub fn new(config: GitHubSourceConfig) -> std::result::Result<Self, GitHubError> {
-        let project_refs: Vec<&str> = config.ticket_projects.iter().map(String::as_str).collect();
-        let _validated = GitHubClient::new(
+        let client = GitHubClient::from_owned_config(
             &config.token,
             &config.api_base,
-            &config.organization,
-            &config.login,
-            &project_refs,
+            config.organization,
+            config.login,
+            config.ticket_projects,
         )?;
-        Ok(Self {
-            backend: GitHubBackend::Owned(config),
-        })
+        Ok(Self::from_client(client, config.merged_within_days))
     }
 
-    /// Wrap an existing `'static` [`GitHubClient`] directly
+    /// Wrap an existing [`GitHubClient`] with a lookback window for merged pull requests
     #[must_use]
-    pub const fn from_client(client: GitHubClient<'static>, merged_within_days: u32) -> Self {
+    pub const fn from_client(client: GitHubClient, merged_within_days: u32) -> Self {
         Self {
-            backend: GitHubBackend::StaticClient {
-                client,
-                merged_within_days,
-            },
+            client,
+            merged_within_days,
         }
     }
 }
@@ -160,18 +148,10 @@ impl GitHubSource {
 #[cfg(feature = "github")]
 impl fmt::Debug for GitHubSource {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.backend {
-            GitHubBackend::Owned(config) => formatter
-                .debug_struct("GitHubSource")
-                .field("config", config)
-                .finish(),
-            GitHubBackend::StaticClient {
-                merged_within_days, ..
-            } => formatter
-                .debug_struct("GitHubSource")
-                .field("merged_within_days", merged_within_days)
-                .finish_non_exhaustive(),
-        }
+        formatter
+            .debug_struct("GitHubSource")
+            .field("merged_within_days", &self.merged_within_days)
+            .finish_non_exhaustive()
     }
 }
 
@@ -182,26 +162,10 @@ impl ContextSource for GitHubSource {
     }
 
     async fn fetch(&self) -> std::result::Result<SourceFetch, SourceError> {
-        let pull_requests = match &self.backend {
-            GitHubBackend::Owned(config) => {
-                let project_refs: Vec<&str> =
-                    config.ticket_projects.iter().map(String::as_str).collect();
-                let client = GitHubClient::new(
-                    &config.token,
-                    &config.api_base,
-                    &config.organization,
-                    &config.login,
-                    &project_refs,
-                )?;
-                client
-                    .fetch_pull_requests(config.merged_within_days)
-                    .await?
-            }
-            GitHubBackend::StaticClient {
-                client,
-                merged_within_days,
-            } => client.fetch_pull_requests(*merged_within_days).await?,
-        };
+        let pull_requests = self
+            .client
+            .fetch_pull_requests(self.merged_within_days)
+            .await?;
         let contexts = pull_requests
             .into_iter()
             .map(Context::PullRequest)
