@@ -331,7 +331,7 @@ mod tests {
     use super::*;
     use crate::domain::{
         ChannelKind, Checks, Message, Person, PrRole, PrState, ReviewDecision, SlackThread,
-        StatusCategory, Ticket, TicketKey,
+        Staging, StatusCategory, Ticket, TicketKey,
     };
     use claims::assert_ok;
     use std::time::{Duration, Instant};
@@ -384,6 +384,8 @@ mod tests {
             unanswered,
             ticket: TicketKey::parse(&format!("OPS-{idx}")),
             updated_at: at,
+            merged_at: None,
+            staging: Staging::Untracked,
         })
     }
 

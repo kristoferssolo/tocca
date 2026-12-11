@@ -255,7 +255,7 @@ mod tests {
         PrRole::{Author, Reviewer},
         PrState::{Closed, Draft, Merged, Open},
         ReviewDecision::{Approved, ChangesRequested, Pending},
-        TicketKey,
+        Staging, TicketKey,
     };
     use claims::{assert_ok, assert_some};
     use rstest::rstest;
@@ -285,6 +285,8 @@ mod tests {
             unanswered: Vec::new(),
             ticket: None,
             updated_at: time(10),
+            merged_at: None,
+            staging: Staging::Untracked,
         }
     }
 

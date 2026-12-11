@@ -10,7 +10,10 @@
         {
           "id": "PR_loom42",
           "repository": {
-            "nameWithOwner": "paper-grove/loom"
+            "nameWithOwner": "paper-grove/loom",
+            "defaultBranchRef": {
+              "name": "main"
+            }
           },
           "number": 42,
           "title": "Update routing",
@@ -22,6 +25,7 @@
           "state": "OPEN",
           "isDraft": false,
           "headRefName": "routing",
+          "baseRefName": "main",
           "updatedAt": "2026-07-26T14:00:00Z",
           "mergedAt": null,
           "reviewDecision": "REVIEW_REQUIRED",

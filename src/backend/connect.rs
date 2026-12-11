@@ -203,6 +203,7 @@ fn github_source(
             login: login.clone(),
             ticket_projects: config.jira.project_prefixes.clone(),
             merged_within_days: *merged_within_days,
+            staging_workflow: config.staging_workflow.clone(),
         },
     )
 }
@@ -353,7 +354,7 @@ mod tests {
     ) {
         use crate::domain::{
             ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest,
-            ReviewDecision, SlackThread, StatusCategory, Ticket, TicketKey,
+            ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
         };
         let at: jiff::Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         let jira = (1_u32..=150)
@@ -401,6 +402,8 @@ mod tests {
                     }],
                     ticket: TicketKey::parse(&format!("OPS-{idx}")),
                     updated_at: at,
+                    merged_at: None,
+                    staging: Staging::Untracked,
                 })
             })
             .collect();

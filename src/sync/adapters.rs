@@ -92,6 +92,9 @@ pub struct GitHubSourceConfig {
     pub ticket_projects: Vec<String>,
     /// Lookback window for merged pull requests
     pub merged_within_days: u32,
+    /// Workflow file whose successful push runs mark merged pull requests as
+    /// on staging, such as `main.yml`
+    pub staging_workflow: Option<String>,
 }
 
 #[cfg(feature = "github")]
@@ -130,7 +133,8 @@ impl GitHubSource {
             config.organization,
             config.login,
             config.ticket_projects,
-        )?;
+        )?
+        .with_staging_workflow(config.staging_workflow);
         Ok(Self::from_client(client, config.merged_within_days))
     }
 
@@ -151,7 +155,8 @@ impl GitHubSource {
             config.organization,
             config.login,
             config.ticket_projects,
-        )?;
+        )?
+        .with_staging_workflow(config.staging_workflow);
         Ok(Self::from_client(client, config.merged_within_days))
     }
 
@@ -275,6 +280,7 @@ mod tests {
             login: "dev".to_owned(),
             ticket_projects: vec!["OPS".to_owned()],
             merged_within_days: DEFAULT_GITHUB_MERGED_WITHIN_DAYS,
+            staging_workflow: None,
         }));
 
         let err = assert_err!(source.fetch().await);

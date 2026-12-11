@@ -10,7 +10,10 @@
         {
           "id": "PR_relay41",
           "repository": {
-            "nameWithOwner": "paper-grove/relay"
+            "nameWithOwner": "paper-grove/relay",
+            "defaultBranchRef": {
+              "name": "main"
+            }
           },
           "number": 41,
           "title": "APP-999 Clean up delivery",
@@ -22,6 +25,7 @@
           "state": "OPEN",
           "isDraft": true,
           "headRefName": "feature/app-214-delivery",
+          "baseRefName": "main",
           "updatedAt": "2026-07-26T14:00:00Z",
           "mergedAt": null,
           "reviewDecision": null,

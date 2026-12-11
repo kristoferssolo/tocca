@@ -2,8 +2,8 @@
 
 use crate::domain::{
     ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest, ReviewDecision,
-    SlackThread, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket, TicketKey,
-    Turn,
+    SlackThread, Staging, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket,
+    TicketKey, Turn,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -163,6 +163,8 @@ pub fn pull_request(
         unanswered: Vec::new(),
         ticket: None,
         updated_at,
+        merged_at: None,
+        staging: Staging::Untracked,
     }
 }
 

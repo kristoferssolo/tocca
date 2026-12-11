@@ -186,7 +186,7 @@ mod tests {
     use crate::{
         domain::{
             ChannelKind, Checks, Message, Note, NoteId, Person, PrRole, PrState, PullRequest,
-            ReviewDecision, SlackThread, StatusCategory, Ticket, TicketKey,
+            ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
         },
         store::{TempStore, open_temp_store},
     };
@@ -242,6 +242,8 @@ mod tests {
             }],
             ticket: TicketKey::parse("OPS-100"),
             updated_at: ts("2026-04-08T10:05:00Z"),
+            merged_at: None,
+            staging: Staging::Untracked,
         })
     }
 
@@ -264,6 +266,18 @@ mod tests {
             }],
             ticket: None,
         })
+    }
+
+    #[test]
+    fn decodes_pull_requests_cached_before_staging_tracking() {
+        let current = pull_request("acme/api", 7, "Cache");
+        let mut payload = assert_ok!(serde_json::to_value(&current));
+        let fields = assert_some!(payload["PullRequest"].as_object_mut());
+        assert_some!(fields.remove("merged_at"));
+        assert_some!(fields.remove("staging"));
+
+        let decoded = assert_ok!(decode_payloads(&[payload.to_string()]));
+        assert_eq!(decoded, [current]);
     }
 
     #[rstest]

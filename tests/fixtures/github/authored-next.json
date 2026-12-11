@@ -10,7 +10,10 @@
         {
           "id": "PR_relay42",
           "repository": {
-            "nameWithOwner": "paper-grove/relay"
+            "nameWithOwner": "paper-grove/relay",
+            "defaultBranchRef": {
+              "name": "main"
+            }
           },
           "number": 42,
           "title": "app-215 Normalize retries",
@@ -22,6 +25,7 @@
           "state": "OPEN",
           "isDraft": false,
           "headRefName": "fix/retries",
+          "baseRefName": "main",
           "updatedAt": "2026-07-26T14:00:00Z",
           "mergedAt": null,
           "reviewDecision": "CHANGES_REQUESTED",

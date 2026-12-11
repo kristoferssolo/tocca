@@ -156,7 +156,7 @@ mod tests {
     use super::*;
     use crate::domain::{
         ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest,
-        ReviewDecision, SlackThread, StatusCategory, Ticket, TicketKey,
+        ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
     };
     use claims::{assert_ok, assert_ok_eq, assert_some_eq};
     use jiff::Timestamp;
@@ -338,6 +338,8 @@ mod tests {
             unanswered,
             ticket: TicketKey::parse(&format!("OPS-{idx}")),
             updated_at: at,
+            merged_at: None,
+            staging: Staging::Untracked,
         })
     }
 

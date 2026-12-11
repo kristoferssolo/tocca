@@ -349,7 +349,7 @@ mod tests {
         api::SourceStatus,
         domain::{
             Checks, Context, Message, Person, PrRole, PrState, PullRequest, ReviewDecision,
-            StatusCategory, ThreadContext, Ticket, TicketKey, Turn,
+            Staging, StatusCategory, ThreadContext, Ticket, TicketKey, Turn,
         },
     };
     use claims::assert_ok;
@@ -429,6 +429,8 @@ mod tests {
                                 }],
                                 ticket: Some(key.clone()),
                                 updated_at: at,
+                                merged_at: None,
+                                staging: Staging::Untracked,
                             }),
                             turn: Turn::Mine,
                         },

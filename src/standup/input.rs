@@ -183,7 +183,7 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            Checks, Note, NoteId, Person, PrRole, PrState, PullRequest, ReviewDecision,
+            Checks, Note, NoteId, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging,
             StatusCategory, ThreadContext, ThreadId, Ticket, TicketKey,
         },
         standup::{MeetingSchedule, SourceReference, meeting_window},
@@ -341,6 +341,8 @@ mod tests {
                 unanswered: Vec::new(),
                 ticket: TicketKey::parse("APP-8"),
                 updated_at: thread.updated_at,
+                merged_at: None,
+                staging: Staging::Untracked,
             }),
             turn,
         }

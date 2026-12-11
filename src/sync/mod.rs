@@ -236,7 +236,7 @@ impl fmt::Debug for SyncService {
 mod tests {
     use super::*;
     use crate::domain::{
-        Checks, Context, Mark, Person, PrRole, PrState, PullRequest, ReviewDecision,
+        Checks, Context, Mark, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging,
         StatusCategory, ThreadId, ThreadState, Ticket, TicketKey,
     };
     use claims::{assert_ok, assert_some, assert_some_eq};
@@ -290,6 +290,8 @@ mod tests {
             unanswered: Vec::new(),
             ticket: Some(key.clone()),
             updated_at: at,
+            merged_at: None,
+            staging: Staging::Untracked,
         });
         (ticket, pr)
     }

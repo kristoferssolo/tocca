@@ -4,15 +4,19 @@ mod graphql;
 mod model;
 
 use crate::{
-    domain::{PrRole, PullRequest},
+    domain::{PrRole, PullRequest, Staging},
     sources::github::{
         graphql::{GraphQlClient, SearchData, SearchVariables, ThreadData, ThreadVariables},
-        model::{Page, PullRequestNode, ReviewThread, State},
+        model::{Page, PullRequestNode, ReviewThread, State, WorkflowRuns},
     },
 };
+use dioxus::logger::tracing::warn;
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use reqwest::StatusCode;
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
 use thiserror::Error;
 
 /// Reusable client for one GitHub account and organization
@@ -21,6 +25,14 @@ pub struct GitHubClient {
     organization: String,
     login: String,
     ticket_projects: Vec<String>,
+    staging_workflow: Option<String>,
+}
+
+/// An authored, merged PR into its repository's default branch
+struct StagingCandidate {
+    /// Position in the fetched pull requests
+    index: usize,
+    default_branch: String,
 }
 
 /// An error fetching pull requests or review threads
@@ -94,6 +106,7 @@ impl GitHubClient {
             organization,
             login,
             ticket_projects,
+            staging_workflow: None,
         })
     }
 
@@ -112,7 +125,17 @@ impl GitHubClient {
             organization,
             login,
             ticket_projects,
+            staging_workflow: None,
         })
+    }
+
+    /// Tracks merged PRs into the default branch through successful push
+    /// runs of `workflow`, a workflow file name such as `main.yml`.
+    /// `None` leaves every PR [`Staging::Untracked`].
+    #[must_use]
+    pub fn with_staging_workflow(mut self, workflow: Option<String>) -> Self {
+        self.staging_workflow = workflow;
+        self
     }
 
     /// Fetches the user's open and review-related PRs, and their PRs merged
@@ -138,6 +161,7 @@ impl GitHubClient {
         let ticket_projects: Vec<&str> = self.ticket_projects.iter().map(String::as_str).collect();
         let mut seen = HashSet::new();
         let mut pull_requests = Vec::new();
+        let mut candidates = Vec::new();
         // A PR can match both reviewer searches after a re-request
         for search in [
             Search::Authored,
@@ -145,10 +169,99 @@ impl GitHubClient {
             Search::Reviewed,
             Search::Merged { cutoff },
         ] {
-            self.fetch_search(search, &ticket_projects, &mut seen, &mut pull_requests)
+            self.fetch_search(
+                search,
+                &ticket_projects,
+                &mut seen,
+                &mut pull_requests,
+                &mut candidates,
+            )
+            .await?;
+        }
+        if let Some(workflow) = &self.staging_workflow {
+            self.resolve_staging(workflow, candidates, &mut pull_requests)
                 .await?;
         }
         Ok(pull_requests)
+    }
+
+    /// Sets [`Staging`] on each candidate with one runs request per repository
+    async fn resolve_staging(
+        &self,
+        workflow: &str,
+        candidates: Vec<StagingCandidate>,
+        pull_requests: &mut [PullRequest],
+    ) -> Result<(), GitHubError> {
+        let mut by_repo: BTreeMap<&str, (String, Vec<usize>)> = BTreeMap::new();
+        for candidate in candidates {
+            let Some(pr) = pull_requests.get(candidate.index) else {
+                continue;
+            };
+            by_repo
+                .entry(pr.repo.as_str())
+                .or_insert_with(|| (candidate.default_branch, Vec::new()))
+                .1
+                .push(candidate.index);
+        }
+        let mut resolved = Vec::new();
+        for (repo, (branch, indices)) in by_repo {
+            let Some(runs) = self.staging_runs(repo, &branch, workflow).await? else {
+                continue;
+            };
+            let latest_run = runs.latest_created_at();
+            resolved.extend(indices.into_iter().map(|index| (index, latest_run)));
+        }
+        for (index, latest_run) in resolved {
+            let Some(pr) = pull_requests.get_mut(index) else {
+                continue;
+            };
+            let deployed = latest_run
+                .zip(pr.merged_at)
+                .is_some_and(|(run, merged)| run >= merged);
+            pr.staging = if deployed {
+                Staging::Deployed
+            } else {
+                Staging::Pending
+            };
+        }
+        Ok(())
+    }
+
+    /// Fetches the latest successful push run of `workflow` on `branch`.
+    /// Returns `None` when the repository has no such workflow or the token
+    /// cannot read its runs, since that must not fail the sync.
+    async fn staging_runs(
+        &self,
+        repo: &str,
+        branch: &str,
+        workflow: &str,
+    ) -> Result<Option<WorkflowRuns>, GitHubError> {
+        let Some((owner, name)) = repo.split_once('/') else {
+            return Ok(None);
+        };
+        let segments = [
+            "repos",
+            owner,
+            name,
+            "actions",
+            "workflows",
+            workflow,
+            "runs",
+        ];
+        let query = [
+            ("branch", branch),
+            ("event", "push"),
+            ("status", "success"),
+            ("per_page", "1"),
+        ];
+        match self.graphql.get(segments, &query).await {
+            Ok(runs) => Ok(Some(runs)),
+            Err(GitHubError::Http(status @ (StatusCode::NOT_FOUND | StatusCode::FORBIDDEN))) => {
+                warn!(repo, workflow, %status, "Not tracking staging for this repository");
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn fetch_search(
@@ -157,6 +270,7 @@ impl GitHubClient {
         ticket_projects: &[&str],
         seen: &mut HashSet<String>,
         pull_requests: &mut Vec<PullRequest>,
+        candidates: &mut Vec<StagingCandidate>,
     ) -> Result<(), GitHubError> {
         let query = search.query(&self.organization, &self.login);
         let mut cursor = None;
@@ -193,6 +307,15 @@ impl GitHubClient {
                 } else {
                     Vec::new()
                 };
+                if role == PrRole::Author
+                    && node.state == State::Merged
+                    && let Some(branch) = node.default_branch_base()
+                {
+                    candidates.push(StagingCandidate {
+                        index: pull_requests.len(),
+                        default_branch: branch.to_owned(),
+                    });
+                }
                 pull_requests.push(node.into_pull_request(
                     role,
                     &self.login,
@@ -290,14 +413,14 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Checks, PrState, ReviewDecision, TicketKey};
+    use crate::domain::{Checks, PrState, ReviewDecision, Staging, TicketKey};
     use claims::{assert_err, assert_ok};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
     use std::assert_matches;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
-        matchers::{body_json, header, method, path},
+        matchers::{body_json, body_partial_json, header, method, path, query_param},
     };
 
     const AUTHORED: &str = include_str!("../../../tests/fixtures/github/authored.json");
@@ -522,5 +645,195 @@ mod tests {
         mount_search(&server, AUTHORED_QUERY, None, true, response).await;
         let client = client(&format!("{}/api", server.uri()));
         verify_error(assert_err!(client.fetch_pull_requests(7).await));
+    }
+
+    const MERGED_AT: &str = "2026-07-24T12:00:00Z";
+    const STAGING_CUTOFF: &str = "2026-07-20T00:00:00Z";
+
+    fn merged_node(repo: &str, number: u64, base: &str) -> Value {
+        json!({
+            "id": format!("PR_{repo}_{number}"),
+            "repository": {
+                "nameWithOwner": repo,
+                "defaultBranchRef": {"name": "dev"},
+            },
+            "number": number,
+            "title": "Record delivery",
+            "url": format!("https://github.com/{repo}/pull/{number}"),
+            "author": {"login": "fern-owl", "name": "Fern Owl"},
+            "state": "MERGED",
+            "isDraft": false,
+            "headRefName": "fix/delivery",
+            "baseRefName": base,
+            "updatedAt": "2026-07-26T14:00:00Z",
+            "mergedAt": MERGED_AT,
+            "reviewDecision": "APPROVED",
+            "statusCheckRollup": null,
+            "reviewThreads": {
+                "pageInfo": {"hasNextPage": false, "endCursor": null},
+                "nodes": [],
+            },
+        })
+    }
+
+    fn search_page(nodes: &[Value]) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "search": {
+                    "issueCount": nodes.len(),
+                    "pageInfo": {"hasNextPage": false, "endCursor": null},
+                    "nodes": nodes,
+                }
+            }
+        }))
+    }
+
+    /// Answers the merged search with `nodes` and every other search with no results
+    async fn mount_merged(server: &MockServer, nodes: &[Value]) {
+        Mock::given(method("POST"))
+            .and(path("/api/graphql"))
+            .and(body_partial_json(json!({"variables": {
+                "query": "org:paper-grove is:pr is:merged author:fern-owl merged:>=2026-07-20",
+            }})))
+            .respond_with(search_page(nodes))
+            .with_priority(1)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/graphql"))
+            .respond_with(search_page(&[]))
+            .mount(server)
+            .await;
+    }
+
+    async fn mount_runs(server: &MockServer, repo: &str, response: ResponseTemplate, calls: u64) {
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/api/repos/{repo}/actions/workflows/main.yml/runs"
+            )))
+            .and(header("Authorization", "Bearer fixture-token"))
+            .and(query_param("branch", "dev"))
+            .and(query_param("event", "push"))
+            .and(query_param("status", "success"))
+            .and(query_param("per_page", "1"))
+            .respond_with(response)
+            .expect(calls)
+            .mount(server)
+            .await;
+    }
+
+    fn runs(created_at: &[&str]) -> ResponseTemplate {
+        let runs: Vec<_> = created_at
+            .iter()
+            .map(|at| json!({"id": 1, "created_at": at}))
+            .collect();
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"total_count": runs.len(), "workflow_runs": runs}))
+    }
+
+    async fn fetch_staged(server: &MockServer) -> Vec<(String, u64, Staging)> {
+        let client = client(&format!("{}/api", server.uri()))
+            .with_staging_workflow(Some("main.yml".to_owned()));
+        let cutoff = assert_ok!(STAGING_CUTOFF.parse());
+        assert_ok!(client.fetch_since(cutoff).await)
+            .into_iter()
+            .map(|pr| (pr.repo, pr.number, pr.staging))
+            .collect()
+    }
+
+    #[rstest]
+    #[case::run_after_merge(runs(&["2026-07-24T12:05:00Z"]), Staging::Deployed)]
+    #[case::run_at_merge(runs(&[MERGED_AT]), Staging::Deployed)]
+    #[case::run_before_merge(runs(&["2026-07-24T11:59:59Z"]), Staging::Pending)]
+    #[case::no_runs(runs(&[]), Staging::Pending)]
+    #[case::missing_workflow(ResponseTemplate::new(404).set_body_json(json!({"message": "Not Found"})), Staging::Untracked)]
+    #[case::no_actions_access(ResponseTemplate::new(403).set_body_json(json!({"message": "Resource not accessible by personal access token"})), Staging::Untracked)]
+    #[tokio::test]
+    async fn derives_staging_from_the_latest_successful_run(
+        #[future(awt)] server: MockServer,
+        #[case] response: ResponseTemplate,
+        #[case] expected: Staging,
+    ) {
+        mount_merged(&server, &[merged_node("paper-grove/relay", 39, "dev")]).await;
+        mount_runs(&server, "paper-grove/relay", response, 1).await;
+
+        assert_eq!(
+            fetch_staged(&server).await,
+            [("paper-grove/relay".to_owned(), 39, expected)]
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn skips_prs_into_other_branches_and_requests_each_repo_once(
+        #[future(awt)] server: MockServer,
+    ) {
+        mount_merged(
+            &server,
+            &[
+                merged_node("paper-grove/relay", 39, "dev"),
+                merged_node("paper-grove/relay", 40, "dev"),
+                merged_node("paper-grove/relay", 41, "release"),
+                merged_node("paper-grove/loom", 7, "dev"),
+                merged_node("paper-grove/weave", 3, "hotfix"),
+            ],
+        )
+        .await;
+        mount_runs(
+            &server,
+            "paper-grove/relay",
+            runs(&["2026-07-25T08:00:00Z"]),
+            1,
+        )
+        .await;
+        mount_runs(&server, "paper-grove/loom", runs(&[]), 1).await;
+        mount_runs(&server, "paper-grove/weave", runs(&[]), 0).await;
+
+        assert_eq!(
+            fetch_staged(&server).await,
+            [
+                ("paper-grove/relay".to_owned(), 39, Staging::Deployed),
+                ("paper-grove/relay".to_owned(), 40, Staging::Deployed),
+                ("paper-grove/relay".to_owned(), 41, Staging::Untracked),
+                ("paper-grove/loom".to_owned(), 7, Staging::Pending),
+                ("paper-grove/weave".to_owned(), 3, Staging::Untracked),
+            ]
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_rate_limited_runs_request_fails_the_fetch(#[future(awt)] server: MockServer) {
+        mount_merged(&server, &[merged_node("paper-grove/relay", 39, "dev")]).await;
+        mount_runs(
+            &server,
+            "paper-grove/relay",
+            ResponseTemplate::new(403)
+                .append_header("x-ratelimit-remaining", "0")
+                .append_header("x-ratelimit-reset", "1784548800"),
+            1,
+        )
+        .await;
+        let client = client(&format!("{}/api", server.uri()))
+            .with_staging_workflow(Some("main.yml".to_owned()));
+        let cutoff = assert_ok!(STAGING_CUTOFF.parse());
+
+        assert_matches!(
+            assert_err!(client.fetch_since(cutoff).await),
+            GitHubError::RateLimited { .. }
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn requests_no_runs_without_a_staging_workflow(#[future(awt)] server: MockServer) {
+        mount_merged(&server, &[merged_node("paper-grove/relay", 39, "dev")]).await;
+        mount_runs(&server, "paper-grove/relay", runs(&[]), 0).await;
+        let client = client(&format!("{}/api", server.uri()));
+        let cutoff = assert_ok!(STAGING_CUTOFF.parse());
+
+        let pull_requests = assert_ok!(client.fetch_since(cutoff).await);
+        assert_eq!(pull_requests[0].staging, Staging::Untracked);
+        claims::assert_some_eq!(pull_requests[0].merged_at, assert_ok!(MERGED_AT.parse()));
     }
 }

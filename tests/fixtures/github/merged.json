@@ -10,7 +10,10 @@
         {
           "id": "PR_relay39",
           "repository": {
-            "nameWithOwner": "paper-grove/relay"
+            "nameWithOwner": "paper-grove/relay",
+            "defaultBranchRef": {
+              "name": "main"
+            }
           },
           "number": 39,
           "title": "APP-209 Record delivery",
@@ -22,6 +25,7 @@
           "state": "MERGED",
           "isDraft": false,
           "headRefName": "fix/delivery",
+          "baseRefName": "main",
           "updatedAt": "2026-07-26T14:00:00Z",
           "mergedAt": "2026-07-20T12:00:00Z",
           "reviewDecision": "APPROVED",
@@ -37,7 +41,10 @@
         {
           "id": "PR_relay38",
           "repository": {
-            "nameWithOwner": "paper-grove/relay"
+            "nameWithOwner": "paper-grove/relay",
+            "defaultBranchRef": {
+              "name": "main"
+            }
           },
           "number": 38,
           "title": "APP-208 Prepare delivery",
@@ -49,6 +56,7 @@
           "state": "MERGED",
           "isDraft": false,
           "headRefName": "feat/prepare",
+          "baseRefName": "main",
           "updatedAt": "2026-07-26T14:00:00Z",
           "mergedAt": "2026-07-20T11:59:59Z",
           "reviewDecision": "APPROVED",

@@ -173,8 +173,8 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            Checks, Context, Person, PrRole, PrState, PullRequest, ReviewDecision, StatusCategory,
-            Ticket, TicketKey,
+            Checks, Context, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging,
+            StatusCategory, Ticket, TicketKey,
         },
         store::Store,
         sync::{ContextSource, ReviewSharer, SourceFetch, TicketTransitioner},
@@ -221,6 +221,8 @@ mod tests {
             unanswered: Vec::new(),
             ticket: key.and_then(TicketKey::parse),
             updated_at: at,
+            merged_at: None,
+            staging: Staging::Untracked,
         })
     }
 

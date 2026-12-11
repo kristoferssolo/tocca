@@ -670,7 +670,7 @@ mod tests {
     }
 
     fn bench_threads_200() -> Vec<Arc<Thread>> {
-        use crate::domain::{Person, StatusCategory, ThreadId, Ticket, TicketKey, Turn};
+        use crate::domain::{Person, Staging, StatusCategory, ThreadId, Ticket, TicketKey, Turn};
 
         let now = ts("2026-12-11T10:00:00Z");
         (1_u32..=200)
@@ -735,6 +735,8 @@ mod tests {
                                 }],
                                 ticket: Some(key.clone()),
                                 updated_at: at,
+                                merged_at: None,
+                                staging: Staging::Untracked,
                             }),
                             turn: Turn::Mine,
                         },

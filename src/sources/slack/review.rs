@@ -216,7 +216,7 @@ impl SlackClient {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Checks, Person, PrRole, PrState, ReviewDecision},
+        domain::{Checks, Person, PrRole, PrState, ReviewDecision, Staging},
         sources::slack::{
             Page,
             messages::MessagePage,
@@ -261,6 +261,8 @@ mod tests {
             unanswered: Vec::new(),
             ticket: None,
             updated_at: at("2026-12-11T12:00:00Z"),
+            merged_at: None,
+            staging: Staging::Untracked,
         }
     }
 

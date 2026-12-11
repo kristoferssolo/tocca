@@ -1,5 +1,7 @@
 use crate::{
-    domain::{Checks, Message, Person, PrRole, PrState, PullRequest, ReviewDecision, TicketKey},
+    domain::{
+        Checks, Message, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging, TicketKey,
+    },
     sources::github::GitHubError,
 };
 use jiff::Timestamp;
@@ -19,12 +21,23 @@ pub struct PullRequestNode {
     url: String,
     is_draft: bool,
     head_ref_name: String,
+    base_ref_name: String,
     updated_at: Timestamp,
     review_decision: Option<Decision>,
     status_check_rollup: Option<StatusCheckRollup>,
 }
 
 impl PullRequestNode {
+    /// The repository's default branch when this PR targets it
+    pub fn default_branch_base(&self) -> Option<&str> {
+        self.repository
+            .default_branch_ref
+            .as_ref()
+            .map(|branch| branch.name.as_str())
+            .filter(|&name| name == self.base_ref_name)
+    }
+
+    /// Converts the node with [`Staging::Untracked`]; the caller resolves staging
     pub fn into_pull_request(
         self,
         role: PrRole,
@@ -73,6 +86,8 @@ impl PullRequestNode {
             unanswered,
             ticket,
             updated_at: self.updated_at,
+            merged_at: self.merged_at,
+            staging: Staging::Untracked,
         }
     }
 }
@@ -81,6 +96,13 @@ impl PullRequestNode {
 #[serde(rename_all = "camelCase")]
 struct Repository {
     name_with_owner: String,
+    /// `None` for an empty repository
+    default_branch_ref: Option<BranchRef>,
+}
+
+#[derive(Deserialize)]
+struct BranchRef {
+    name: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -139,6 +161,23 @@ impl Actor {
                 id: actor.login,
             },
         )
+    }
+}
+
+/// REST response listing a workflow's runs, newest first
+#[derive(Deserialize)]
+pub struct WorkflowRuns {
+    workflow_runs: Vec<WorkflowRun>,
+}
+
+#[derive(Deserialize)]
+struct WorkflowRun {
+    created_at: Timestamp,
+}
+
+impl WorkflowRuns {
+    pub fn latest_created_at(&self) -> Option<Timestamp> {
+        self.workflow_runs.first().map(|run| run.created_at)
     }
 }
 

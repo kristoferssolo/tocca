@@ -142,7 +142,8 @@ mod tests {
     use crate::{
         domain::{
             ChannelKind, Checks, Mark, Message, Note, NoteId, Person, PrRole, PrState,
-            ReviewDecision, SlackThread, StatusCategory, Thread, ThreadState, Ticket, Turn,
+            ReviewDecision, SlackThread, Staging, StatusCategory, Thread, ThreadState, Ticket,
+            Turn,
         },
         engine::{Input, WorkflowConfig, build_threads},
     };
@@ -185,6 +186,8 @@ mod tests {
             unanswered: Vec::new(),
             ticket,
             updated_at: time(8),
+            merged_at: None,
+            staging: Staging::Untracked,
         })
     }
 

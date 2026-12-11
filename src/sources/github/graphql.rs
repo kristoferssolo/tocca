@@ -5,7 +5,7 @@ use crate::sources::github::{
 use jiff::Timestamp;
 use reqwest::{
     Client, StatusCode, Url,
-    header::{AUTHORIZATION, HeaderMap, HeaderValue, RETRY_AFTER},
+    header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, RETRY_AFTER},
     redirect,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -14,8 +14,10 @@ use std::time::Duration;
 
 const QUERY: &str = include_str!("pull_requests.graphql");
 
+/// Authenticated client for GitHub's GraphQL endpoint and REST API
 pub struct GraphQlClient {
     http: Client,
+    api_base: Url,
     endpoint: Url,
     authorization: HeaderValue,
 }
@@ -35,20 +37,20 @@ impl GraphQlClient {
         token: &str,
         api_base: &str,
     ) -> Result<Self, GitHubError> {
-        let mut endpoint = Url::parse(api_base).map_err(|_| GitHubError::InvalidApiBase)?;
-        if !matches!(endpoint.scheme(), "http" | "https")
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
+        let mut api_base = Url::parse(api_base).map_err(|_| GitHubError::InvalidApiBase)?;
+        if !matches!(api_base.scheme(), "http" | "https")
+            || api_base.query().is_some()
+            || api_base.fragment().is_some()
+            || !api_base.username().is_empty()
+            || api_base.password().is_some()
         {
             return Err(GitHubError::InvalidApiBase);
         }
-        endpoint
+        api_base
             .path_segments_mut()
             .map_err(|()| GitHubError::InvalidApiBase)?
-            .pop_if_empty()
-            .push("graphql");
+            .pop_if_empty();
+        let endpoint = api_url(&api_base, ["graphql"])?;
 
         let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| GitHubError::InvalidToken)?;
@@ -56,9 +58,35 @@ impl GraphQlClient {
 
         Ok(Self {
             http,
+            api_base,
             endpoint,
             authorization,
         })
+    }
+
+    /// Sends a REST `GET` to the path `segments` under the API base. Each
+    /// segment is percent-encoded, so it cannot add path components.
+    pub async fn get<'a, T: DeserializeOwned>(
+        &self,
+        segments: impl IntoIterator<Item = &'a str>,
+        query: &[(&str, &str)],
+    ) -> Result<T, GitHubError> {
+        let response = self
+            .http
+            .get(api_url(&self.api_base, segments)?)
+            .query(query)
+            .header(AUTHORIZATION, self.authorization.clone())
+            .header(ACCEPT, "application/vnd.github+json")
+            .send()
+            .await?;
+        let status = response.status();
+        let rate_limit = RateLimit::from_headers(response.headers());
+        check_status(status, &rate_limit)?;
+        let body = response.bytes().await?;
+        if status == StatusCode::FORBIDDEN {
+            return Err(forbidden(&body, &rate_limit));
+        }
+        Ok(serde_json::from_slice(&body)?)
     }
 
     pub async fn post<T: DeserializeOwned>(
@@ -79,25 +107,14 @@ impl GraphQlClient {
             .await?;
         let status = response.status();
         let rate_limit = RateLimit::from_headers(response.headers());
-        match status {
-            StatusCode::UNAUTHORIZED => return Err(GitHubError::Unauthorized),
-            StatusCode::TOO_MANY_REQUESTS => return Err(rate_limit.error()),
-            StatusCode::FORBIDDEN if rate_limit.indicated() => return Err(rate_limit.error()),
-            StatusCode::FORBIDDEN => {}
-            status if !status.is_success() => return Err(GitHubError::Http(status)),
-            _ => {}
-        }
+        check_status(status, &rate_limit)?;
 
         let body = response.bytes().await?;
-        let decoded = serde_json::from_slice::<Response>(&body);
         if status == StatusCode::FORBIDDEN {
-            return Err(match decoded {
-                Ok(response) if response.is_rate_limit() => rate_limit.error(),
-                _ => GitHubError::Http(status),
-            });
+            return Err(forbidden(&body, &rate_limit));
         }
 
-        let response = decoded?;
+        let response = serde_json::from_slice::<Response>(&body)?;
         if response.is_rate_limit() || (rate_limit.indicated() && response.data.is_none()) {
             return Err(rate_limit.error());
         }
@@ -113,6 +130,37 @@ impl GraphQlClient {
         }
         let data = response.data.ok_or(GitHubError::MissingData("data"))?;
         Ok(serde_json::from_value(data)?)
+    }
+}
+
+fn api_url<'a>(
+    api_base: &Url,
+    segments: impl IntoIterator<Item = &'a str>,
+) -> Result<Url, GitHubError> {
+    let mut url = api_base.clone();
+    url.path_segments_mut()
+        .map_err(|()| GitHubError::InvalidApiBase)?
+        .extend(segments);
+    Ok(url)
+}
+
+/// Rejects statuses that fail whatever the body says. A 403 passes, because
+/// only its body can tell a secondary rate limit from a permission error.
+fn check_status(status: StatusCode, rate_limit: &RateLimit) -> Result<(), GitHubError> {
+    match status {
+        StatusCode::UNAUTHORIZED => Err(GitHubError::Unauthorized),
+        StatusCode::TOO_MANY_REQUESTS => Err(rate_limit.error()),
+        StatusCode::FORBIDDEN if rate_limit.indicated() => Err(rate_limit.error()),
+        StatusCode::FORBIDDEN => Ok(()),
+        status if !status.is_success() => Err(GitHubError::Http(status)),
+        _ => Ok(()),
+    }
+}
+
+fn forbidden(body: &[u8], rate_limit: &RateLimit) -> GitHubError {
+    match serde_json::from_slice::<Response>(body) {
+        Ok(response) if response.is_rate_limit() => rate_limit.error(),
+        _ => GitHubError::Http(StatusCode::FORBIDDEN),
     }
 }
 
@@ -230,7 +278,7 @@ impl RateLimit {
         self.exhausted || self.retry_after.is_some()
     }
 
-    const fn error(self) -> GitHubError {
+    const fn error(&self) -> GitHubError {
         GitHubError::RateLimited {
             retry_after: self.retry_after,
             resets_at: self.resets_at,

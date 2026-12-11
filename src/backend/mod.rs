@@ -483,7 +483,7 @@ mod tests {
     ) {
         use crate::domain::{
             ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest,
-            ReviewDecision, SlackThread, StatusCategory, Ticket, TicketKey,
+            ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
         };
         let at: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         let jira = (1_u32..=150)
@@ -531,6 +531,8 @@ mod tests {
                     }],
                     ticket: TicketKey::parse(&format!("OPS-{idx}")),
                     updated_at: at,
+                    merged_at: None,
+                    staging: Staging::Untracked,
                 })
             })
             .collect();

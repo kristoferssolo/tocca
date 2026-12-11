@@ -190,6 +190,19 @@ pub enum ReviewDecision {
     Approved,
 }
 
+/// Whether a merged pull request's code has reached staging.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Staging {
+    /// Not tracked: the PR is open or closed, someone else wrote it, it does
+    /// not target the default branch, or no staging workflow applies.
+    #[default]
+    Untracked,
+    /// Merged, but no successful staging run has started since the merge.
+    Pending,
+    /// A successful staging run started at or after the merge.
+    Deployed,
+}
+
 /// How the user relates to a pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PrRole {
@@ -219,6 +232,10 @@ pub struct PullRequest {
     /// The ticket named in the branch or title, if any.
     pub ticket: Option<TicketKey>,
     pub updated_at: Timestamp,
+    #[serde(default)]
+    pub merged_at: Option<Timestamp>,
+    #[serde(default)]
+    pub staging: Staging,
 }
 
 /// Reads the repository and number from a GitHub pull request URL, including
