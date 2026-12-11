@@ -13,4 +13,6 @@ pub mod sources;
 pub mod standup;
 #[cfg(feature = "store")]
 pub mod store;
+#[cfg(feature = "sync")]
+pub mod sync;
 pub mod ui;

@@ -1,0 +1,475 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use crate::store::Source;
+use crate::sync::{SourceOutcome, SyncService};
+
+/// Schedule and backoff configuration for background polling
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PollConfig {
+    /// Normal wait between refreshes when a source succeeded
+    pub interval: Duration,
+    /// First retry delay after an error when the source provides no retry hint
+    pub initial_backoff: Duration,
+    /// Upper cap on exponential backoff (explicit `retry_after` hints still apply)
+    pub max_backoff: Duration,
+    /// Whether to run an initial refresh immediately when polling starts
+    pub refresh_immediately: bool,
+}
+
+impl PollConfig {
+    /// Build a polling configuration from the healthy refresh `interval`
+    ///
+    /// Defaults `initial_backoff` to `2 * interval`, `max_backoff` to
+    /// `16 * interval`, and `refresh_immediately` to `true`.
+    #[must_use]
+    pub const fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            initial_backoff: interval.saturating_mul(2),
+            max_backoff: interval.saturating_mul(16),
+            refresh_immediately: true,
+        }
+    }
+
+    /// Override the initial backoff delay used after the first error
+    #[must_use]
+    pub const fn with_initial_backoff(mut self, initial_backoff: Duration) -> Self {
+        self.initial_backoff = initial_backoff;
+        self
+    }
+
+    /// Override the exponential backoff cap
+    #[must_use]
+    pub const fn with_max_backoff(mut self, max_backoff: Duration) -> Self {
+        self.max_backoff = max_backoff;
+        self
+    }
+
+    /// Control whether the loop refreshes immediately or waits one interval first
+    #[must_use]
+    pub const fn with_refresh_immediately(mut self, refresh_immediately: bool) -> Self {
+        self.refresh_immediately = refresh_immediately;
+        self
+    }
+}
+
+/// Handle controlling a running background polling task
+///
+/// Dropping the handle signals the poller to exit. Call [`PollHandle::stop`]
+/// to wait for the task to finish cleanly.
+#[derive(Debug)]
+pub struct PollHandle {
+    shutdown: watch::Sender<bool>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl PollHandle {
+    /// Request the background poller to stop without waiting for it to exit
+    pub fn signal_stop(&self) {
+        let _ = self.shutdown.send(true);
+    }
+
+    /// Stop the background poller and await its clean shutdown
+    pub async fn stop(mut self) {
+        let _ = self.shutdown.send(true);
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for PollHandle {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+    }
+}
+
+struct SourceSchedule {
+    consecutive_failures: u32,
+    next_due: Instant,
+}
+
+impl SyncService {
+    /// Spawn a background polling loop that refreshes sources on `config.interval`
+    ///
+    /// Each source backs off exponentially after errors and honors any
+    /// `retry_after` hint carried by [`crate::sync::SourceError`], so one
+    /// rate-limited source does not delay healthy sources. Stop the loop with
+    /// [`PollHandle::stop`].
+    #[must_use]
+    pub fn start_polling(&self, config: PollConfig) -> PollHandle {
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let service = self.clone();
+        let task = tokio::spawn(run_poll_loop(service, config, shutdown_rx));
+        PollHandle {
+            shutdown: shutdown_tx,
+            task: Some(task),
+        }
+    }
+}
+
+async fn run_poll_loop(
+    service: SyncService,
+    config: PollConfig,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let now = Instant::now();
+    let initial_due = if config.refresh_immediately {
+        now
+    } else {
+        add_duration(now, config.interval)
+    };
+
+    let mut schedules: BTreeMap<Source, SourceSchedule> = service
+        .configured_sources()
+        .into_iter()
+        .map(|source| {
+            (
+                source,
+                SourceSchedule {
+                    consecutive_failures: 0,
+                    next_due: initial_due,
+                },
+            )
+        })
+        .collect();
+
+    if schedules.is_empty() {
+        while !*shutdown_rx.borrow() {
+            if shutdown_rx.changed().await.is_err() {
+                break;
+            }
+        }
+        return;
+    }
+
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+
+        let Some(earliest) = schedules.values().map(|schedule| schedule.next_due).min() else {
+            break;
+        };
+
+        let now = Instant::now();
+        if earliest > now {
+            let wait = earliest.saturating_duration_since(now);
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+
+        let due: Vec<Source> = schedules
+            .iter()
+            .filter_map(|(&source, schedule)| (schedule.next_due <= now).then_some(source))
+            .collect();
+
+        let result = if due.len() == schedules.len() {
+            service.refresh().await
+        } else {
+            service.refresh_sources(&due).await
+        };
+
+        let finished_at = Instant::now();
+        match result {
+            Ok(report) => {
+                for (source, outcome) in report.outcomes {
+                    let Some(schedule) = schedules.get_mut(&source) else {
+                        continue;
+                    };
+                    match outcome {
+                        SourceOutcome::Succeeded { .. } => {
+                            schedule.consecutive_failures = 0;
+                            schedule.next_due = add_duration(finished_at, config.interval);
+                        }
+                        SourceOutcome::Failed { retry_after, .. } => {
+                            schedule.consecutive_failures =
+                                schedule.consecutive_failures.saturating_add(1);
+                            let delay = next_error_delay(
+                                config,
+                                schedule.consecutive_failures,
+                                retry_after,
+                            );
+                            schedule.next_due = add_duration(finished_at, delay);
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                for source in due {
+                    if let Some(schedule) = schedules.get_mut(&source) {
+                        schedule.consecutive_failures =
+                            schedule.consecutive_failures.saturating_add(1);
+                        let delay = next_error_delay(config, schedule.consecutive_failures, None);
+                        schedule.next_due = add_duration(finished_at, delay);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn next_error_delay(
+    config: PollConfig,
+    consecutive_failures: u32,
+    retry_after: Option<Duration>,
+) -> Duration {
+    let shift = consecutive_failures.saturating_sub(1).min(30);
+    let multiplier = 1_u32.checked_shl(shift).unwrap_or(u32::MAX);
+    let max = config.max_backoff.max(config.initial_backoff);
+    let backoff = config.initial_backoff.saturating_mul(multiplier).min(max);
+    retry_after.map_or(backoff, |hint| backoff.max(hint))
+}
+
+fn add_duration(instant: Instant, duration: Duration) -> Instant {
+    instant.checked_add(duration).unwrap_or(instant)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::future::{Future, ready};
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use claims::{assert_ok, assert_some};
+    use jiff::Timestamp;
+    use rstest::rstest;
+
+    use crate::store::Store;
+    use crate::sync::{ContextSource, SourceError, SourceFetch};
+
+    use super::*;
+
+    struct ScriptedSource {
+        source: Source,
+        calls: Arc<AtomicUsize>,
+        responses: Mutex<VecDeque<std::result::Result<SourceFetch, SourceError>>>,
+    }
+
+    impl ContextSource for ScriptedSource {
+        fn source(&self) -> Source {
+            self.source
+        }
+
+        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let next = self
+                .responses
+                .lock()
+                .expect("lock")
+                .pop_front()
+                .unwrap_or_else(|| Ok(SourceFetch::default()));
+            ready(next)
+        }
+    }
+
+    async fn temp_store() -> (tempfile::TempDir, Store) {
+        let dir = assert_ok!(tempfile::tempdir());
+        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        (dir, store)
+    }
+
+    fn ticking_clock(start_sec: i64) -> impl Fn() -> Timestamp + Send + Sync + 'static {
+        let counter = AtomicI64::new(start_sec);
+        move || {
+            let sec = counter.fetch_add(1, Ordering::SeqCst);
+            assert_ok!(Timestamp::from_second(sec))
+        }
+    }
+
+    async fn park_poller() {
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[rstest]
+    #[case::first_failure(1, None, Duration::from_secs(120))]
+    #[case::second_failure(2, None, Duration::from_secs(240))]
+    #[case::third_failure_hits_cap(3, None, Duration::from_secs(480))]
+    #[case::fourth_failure_stays_capped(4, None, Duration::from_secs(480))]
+    #[case::retry_after_overrides_shorter_backoff(
+        1,
+        Some(Duration::from_secs(300)),
+        Duration::from_secs(300)
+    )]
+    #[case::retry_after_honored_above_cap(
+        1,
+        Some(Duration::from_secs(600)),
+        Duration::from_secs(600)
+    )]
+    #[case::shorter_retry_after_keeps_backoff(
+        2,
+        Some(Duration::from_secs(30)),
+        Duration::from_secs(240)
+    )]
+    fn computes_exponential_backoff_and_retry_hints(
+        #[case] failures: u32,
+        #[case] retry_after: Option<Duration>,
+        #[case] expected: Duration,
+    ) {
+        let config = PollConfig::new(Duration::from_secs(60))
+            .with_initial_backoff(Duration::from_secs(120))
+            .with_max_backoff(Duration::from_secs(480));
+        assert_eq!(next_error_delay(config, failures, retry_after), expected);
+    }
+
+    #[tokio::test]
+    async fn backs_off_on_errors_honors_retry_after_and_resets_after_success() {
+        let (_dir, store) = temp_store().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let responses = VecDeque::from([
+            Err(SourceError::new("503 unavailable")),
+            Err(SourceError::rate_limited(
+                "429 too many requests",
+                Some(Duration::from_secs(300)),
+            )),
+            Ok(SourceFetch::default()),
+            Ok(SourceFetch::default()),
+        ]);
+
+        let service = assert_ok!(
+            SyncService::builder(store)
+                .with_clock(ticking_clock(1_765_447_200))
+                .with_source(ScriptedSource {
+                    source: Source::Jira,
+                    calls: Arc::clone(&calls),
+                    responses: Mutex::new(responses),
+                })
+                .build()
+                .await
+        );
+        let mut sub = service.subscribe();
+        assert_eq!(sub.current().revision, 0);
+
+        tokio::time::pause();
+
+        let config = PollConfig::new(Duration::from_secs(60))
+            .with_initial_backoff(Duration::from_secs(120))
+            .with_max_backoff(Duration::from_secs(480))
+            .with_refresh_immediately(true);
+        let handle = service.start_polling(config);
+
+        // Immediate first refresh fails -> backoff is 120s.
+        assert_some!(sub.next_change().await);
+        park_poller().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        tokio::time::advance(Duration::from_secs(119)).await;
+        park_poller().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // At 120s, second refresh runs and fails with retry_after=300s (beats 240s backoff).
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_some!(sub.next_change().await);
+        park_poller().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        tokio::time::advance(Duration::from_secs(299)).await;
+        park_poller().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // At +300s, third refresh succeeds -> resets to normal 60s interval.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_some!(sub.next_change().await);
+        park_poller().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        tokio::time::advance(Duration::from_secs(59)).await;
+        park_poller().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_some!(sub.next_change().await);
+        park_poller().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+
+        handle.stop().await;
+
+        // After clean stop, advancing the clock triggers no further refreshes.
+        tokio::time::advance(Duration::from_secs(600)).await;
+        park_poller().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn rate_limited_source_backs_off_without_delaying_healthy_sources() {
+        let (_dir, store) = temp_store().await;
+        let jira_calls = Arc::new(AtomicUsize::new(0));
+        let github_calls = Arc::new(AtomicUsize::new(0));
+
+        let service = assert_ok!(
+            SyncService::builder(store)
+                .with_clock(ticking_clock(1_765_447_200))
+                .with_source(ScriptedSource {
+                    source: Source::Jira,
+                    calls: Arc::clone(&jira_calls),
+                    responses: Mutex::new(VecDeque::from([
+                        Err(SourceError::rate_limited(
+                            "429",
+                            Some(Duration::from_secs(180)),
+                        )),
+                        Ok(SourceFetch::default()),
+                    ])),
+                })
+                .with_source(ScriptedSource {
+                    source: Source::GitHub,
+                    calls: Arc::clone(&github_calls),
+                    responses: Mutex::new(VecDeque::new()),
+                })
+                .build()
+                .await
+        );
+        let mut sub = service.subscribe();
+        assert_eq!(sub.current().revision, 0);
+
+        tokio::time::pause();
+
+        let handle = service.start_polling(
+            PollConfig::new(Duration::from_secs(60))
+                .with_initial_backoff(Duration::from_secs(120))
+                .with_refresh_immediately(true),
+        );
+
+        assert_some!(sub.next_change().await);
+        park_poller().await;
+        assert_eq!(jira_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(github_calls.load(Ordering::SeqCst), 1);
+
+        // At 60s and 120s, GitHub refreshes while Jira waits for its 180s retry_after.
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_some!(sub.next_change().await);
+        park_poller().await;
+        assert_eq!(jira_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(github_calls.load(Ordering::SeqCst), 2);
+
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_some!(sub.next_change().await);
+        park_poller().await;
+        assert_eq!(jira_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(github_calls.load(Ordering::SeqCst), 3);
+
+        // At 180s, Jira is due again alongside GitHub.
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_some!(sub.next_change().await);
+        park_poller().await;
+        assert_eq!(jira_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(github_calls.load(Ordering::SeqCst), 4);
+
+        handle.stop().await;
+    }
+}
