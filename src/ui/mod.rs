@@ -9,6 +9,7 @@ mod icons;
 mod sidebar;
 mod thread_panel;
 mod time;
+mod title_bar;
 mod view;
 
 use crate::{
@@ -17,7 +18,8 @@ use crate::{
     ui::{
         sidebar::Sidebar,
         thread_panel::ThreadPanel,
-        view::{Phase, Replay, Toast},
+        title_bar::TitleBar,
+        view::{History, Phase, Replay, Toast},
     },
 };
 use dioxus::{core::spawn_forever, prelude::*};
@@ -81,12 +83,43 @@ struct AppState {
     pending_action: Signal<Option<Action>>,
     standup: Signal<Standup>,
     toast: Signal<Toast>,
+    sidebar_open: Signal<bool>,
+    /// Threads selected before and after this one, for Back and Forward
+    history: Signal<History>,
 }
 
 impl AppState {
     fn select(mut self, id: Option<ThreadId>) {
+        let from = self.selected.peek().clone();
+        self.history.write().visit(from, id.as_ref());
         self.selected.set(id);
         self.standup.set(Standup::Closed);
+    }
+
+    fn go_back(self) {
+        self.step(true);
+    }
+
+    fn go_forward(self) {
+        self.step(false);
+    }
+
+    /// Selects the previous or next thread in the history that still exists.
+    fn step(mut self, back: bool) {
+        let current = self.selected.peek().clone();
+        let inbox = self.inbox.peek();
+        let exists = |id: &ThreadId| inbox.threads.iter().any(|thread| &thread.id == id);
+        let mut history = self.history.write();
+        let target = if back {
+            history.back(current, exists)
+        } else {
+            history.forward(current, exists)
+        };
+        drop((history, inbox));
+        if let Some(id) = target {
+            self.selected.set(Some(id));
+            self.standup.set(Standup::Closed);
+        }
     }
 
     fn selected_thread(self) -> Option<Arc<Thread>> {
@@ -216,7 +249,7 @@ impl AppState {
     /// Attaches a note to `thread`, or starts a new thread with it and
     /// selects that thread. `restore` gets the text back if saving fails.
     fn add_note(
-        mut self,
+        self,
         thread: Option<ThreadId>,
         text: String,
         restore: impl FnOnce(String) + 'static,
@@ -226,7 +259,7 @@ impl AppState {
                 Ok(added) => {
                     self.finish(Ok(added.inbox));
                     if thread.is_none() {
-                        self.selected.set(Some(ThreadId::for_note(&added.note.id)));
+                        self.select(Some(ThreadId::for_note(&added.note.id)));
                     }
                 }
                 Err(error) => {
@@ -294,6 +327,8 @@ fn Shell(inbox: Inbox) -> Element {
     let pending_action = use_signal(|| None);
     let standup = use_signal(|| Standup::Closed);
     let toast = use_signal(Toast::default);
+    let sidebar_open = use_signal(|| true);
+    let history = use_signal(History::default);
     let state = use_context_provider(|| AppState {
         inbox,
         selected,
@@ -302,6 +337,8 @@ fn Shell(inbox: Inbox) -> Element {
         pending_action,
         standup,
         toast,
+        sidebar_open,
+        history,
     });
     // Live updates: in-process desktop waits directly on the sync service
     // watch channel with no 25-second timeout; remote clients long-poll.
@@ -335,9 +372,14 @@ fn Shell(inbox: Inbox) -> Element {
         }
     });
     rsx! {
-        div { class: "flex h-screen overflow-hidden bg-canvas text-[13px] leading-[1.45] text-text",
-            Sidebar {}
-            ThreadPanel {}
+        div { class: "flex h-screen flex-col overflow-hidden bg-canvas text-[13px] leading-[1.45] text-text",
+            TitleBar {}
+            div { class: "flex min-h-0 flex-1",
+                if (state.sidebar_open)() {
+                    Sidebar {}
+                }
+                ThreadPanel {}
+            }
         }
     }
 }
@@ -507,6 +549,8 @@ mod tests {
         let pending_action = use_signal(|| None);
         let standup = use_signal(|| Standup::Closed);
         let toast = use_signal(Toast::default);
+        let sidebar_open = use_signal(|| true);
+        let history = use_signal(History::default);
         let state = use_context_provider(|| AppState {
             inbox,
             selected,
@@ -515,6 +559,8 @@ mod tests {
             pending_action,
             standup,
             toast,
+            sidebar_open,
+            history,
         });
         *handle.borrow_mut() = Some(state);
         rsx! {

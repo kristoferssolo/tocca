@@ -2,7 +2,7 @@
 
 use crate::{
     api::SourceStatus,
-    domain::{Thread, ThreadId, ThreadState},
+    domain::{Thread, ThreadState},
     ui::{
         AppState, Standup,
         icons::{Glyph, Icon},
@@ -299,43 +299,6 @@ fn UndoToast() -> Element {
                 class: "btn-text font-medium text-link hover:text-link",
                 onclick: move |_| state.undo(),
                 "Undo"
-            }
-        }
-    }
-}
-
-/// Snooze and Settle for an unmarked thread; Reopen for a snoozed or settled
-/// one.
-#[component]
-pub fn MarkButtons(id: ThreadId, state: ThreadState) -> Element {
-    let app = use_context::<AppState>();
-    if matches!(
-        state,
-        ThreadState::Snoozed { .. } | ThreadState::Settled { .. }
-    ) {
-        return rsx! {
-            button {
-                r#type: "button",
-                class: "btn",
-                onclick: move |_| app.reopen(id.clone()),
-                "Reopen"
-            }
-        };
-    }
-    let snooze_id = id.clone();
-    rsx! {
-        span { class: "flex items-center gap-1.5",
-            button {
-                r#type: "button",
-                class: "btn",
-                onclick: move |_| app.snooze(snooze_id.clone()),
-                "Snooze"
-            }
-            button {
-                r#type: "button",
-                class: "btn",
-                onclick: move |_| app.settle(id.clone()),
-                "Settle"
             }
         }
     }

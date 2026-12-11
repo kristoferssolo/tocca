@@ -1,21 +1,18 @@
-//! The selected thread: a header, its contexts, and a note composer.
+//! The selected thread: its contexts and a note composer.
 
 use crate::{
     api::StandupDraft,
-    domain::{Action, Context, Message, Note, SlackThread, Thread, ThreadId},
+    domain::{Action, Context, Message, Note, SlackThread, ThreadId},
     mrkdwn::{self, Block, Span},
     ui::{
         AppState, Standup,
-        badge::{Badge, BadgeMark},
         icons::{Glyph, Icon},
-        sidebar::MarkButtons,
         time,
         view::{self, ContextIcon},
     },
 };
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
-use std::sync::Arc;
 
 #[component]
 pub fn ThreadPanel() -> Element {
@@ -38,7 +35,6 @@ pub fn ThreadPanel() -> Element {
             div { class: "min-h-0 flex-1 overflow-y-auto",
                 if let Some(thread) = thread {
                     div { class: "mx-auto max-w-[720px] space-y-7 px-10 pt-7 pb-6",
-                        Header { thread: Arc::clone(&thread) }
                         for context in &thread.contexts {
                             ContextBlock {
                                 key: "{view::context_key(&context.context)}",
@@ -50,23 +46,6 @@ pub fn ThreadPanel() -> Element {
                 }
             }
             Composer { key: "{target:?}", target }
-        }
-    }
-}
-
-#[component]
-fn Header(thread: Arc<Thread>) -> Element {
-    let subtitle = view::row_subtitle(&thread);
-    rsx! {
-        div { class: "flex items-center gap-2.5",
-            BadgeMark { badge: Badge::for_thread(&thread) }
-            h1 { class: "min-w-0 truncate text-xl font-semibold tracking-[-0.01em] text-text",
-                "{thread.title}"
-            }
-            span { class: "shrink-0 text-muted", "{subtitle}" }
-            span { class: "ml-auto shrink-0",
-                MarkButtons { id: thread.id.clone(), state: thread.state }
-            }
         }
     }
 }

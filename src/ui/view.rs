@@ -196,6 +196,76 @@ pub fn unanswered(slack: &SlackThread) -> &[Message] {
     slack.messages.get(start..).unwrap_or_default()
 }
 
+/// Threads selected before and after the current one, for Back and Forward.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct History {
+    back: Vec<ThreadId>,
+    forward: Vec<ThreadId>,
+}
+
+impl History {
+    /// Records a selection made other than by Back or Forward, which drops
+    /// the threads ahead.
+    pub fn visit(&mut self, from: Option<ThreadId>, to: Option<&ThreadId>) {
+        if from.as_ref() == to {
+            return;
+        }
+        self.back.extend(from);
+        self.forward.clear();
+    }
+
+    #[must_use]
+    pub const fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    #[must_use]
+    pub const fn can_go_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
+    /// The thread before `current`, skipping ones that no longer `exist`.
+    pub fn back(
+        &mut self,
+        current: Option<ThreadId>,
+        exists: impl Fn(&ThreadId) -> bool,
+    ) -> Option<ThreadId> {
+        step(&mut self.back, &mut self.forward, current, exists)
+    }
+
+    /// The thread after `current`, skipping ones that no longer `exist`.
+    pub fn forward(
+        &mut self,
+        current: Option<ThreadId>,
+        exists: impl Fn(&ThreadId) -> bool,
+    ) -> Option<ThreadId> {
+        step(&mut self.forward, &mut self.back, current, exists)
+    }
+}
+
+fn step(
+    from: &mut Vec<ThreadId>,
+    to: &mut Vec<ThreadId>,
+    current: Option<ThreadId>,
+    exists: impl Fn(&ThreadId) -> bool,
+) -> Option<ThreadId> {
+    let target = std::iter::from_fn(|| from.pop()).find(|id| exists(id))?;
+    to.extend(current);
+    Some(target)
+}
+
+/// The app and address that open a thread where it lives, from its first
+/// context. Notes live only in tocca.
+#[must_use]
+pub fn open_link(thread: &Thread) -> Option<(&'static str, &str)> {
+    match &thread.contexts.first()?.context {
+        Context::Ticket(ticket) => Some(("Jira", &ticket.url)),
+        Context::PullRequest(pr) => Some(("GitHub", &pr.url)),
+        Context::Slack(slack) => Some(("Slack", &slack.permalink)),
+        Context::Note(_) => None,
+    }
+}
+
 /// How long a pause starts a new group of messages under the same author.
 const MESSAGE_GROUP_GAP: SignedDuration = SignedDuration::from_mins(10);
 
@@ -551,6 +621,47 @@ mod tests {
             (history.earlier.len(), history.new.len(), history.fold),
             (earlier, new, fold)
         );
+    }
+
+    fn ticket_id(key: &str) -> ThreadId {
+        ThreadId::for_ticket(&assert_some!(crate::domain::TicketKey::parse(key)))
+    }
+
+    #[test]
+    fn history_steps_back_and_forward_over_visited_threads() {
+        let (first, second, third) = (ticket_id("OPS-1"), ticket_id("OPS-2"), ticket_id("OPS-3"));
+        let mut history = History::default();
+        history.visit(Some(first.clone()), Some(&second));
+        history.visit(Some(second.clone()), Some(&third));
+        history.visit(Some(third.clone()), Some(&third));
+
+        assert_eq!(
+            history.back(Some(third.clone()), |_| true),
+            Some(second.clone())
+        );
+        assert_eq!(
+            history.forward(Some(second.clone()), |_| true),
+            Some(third.clone())
+        );
+        assert!(!history.can_go_forward());
+
+        // A gone thread is skipped, and a new selection drops the way forward.
+        assert_eq!(
+            history.back(Some(third.clone()), |id| id != &second),
+            Some(first.clone())
+        );
+        history.visit(Some(first), Some(&second));
+        assert!(!history.can_go_forward());
+        assert!(history.can_go_back());
+    }
+
+    #[test]
+    fn history_without_an_earlier_thread_stays_put() {
+        let only = ticket_id("OPS-1");
+        let mut history = History::default();
+        history.visit(None, Some(&only));
+        assert_eq!(history.back(Some(only), |_| true), None);
+        assert!(!history.can_go_forward());
     }
 
     #[rstest]
