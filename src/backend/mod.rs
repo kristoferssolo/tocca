@@ -63,6 +63,7 @@ const SOURCES: [Source; 3] = [Source::Jira, Source::GitHub, Source::Slack];
 async fn with_credentials<T: Send + 'static>(
     work: impl FnOnce(&dyn SecretStore) -> Result<T, SecretError> + Send + 'static,
 ) -> Result<T, SecretError> {
+    refuse_in_tests();
     tokio::task::spawn_blocking(move || work(&*open_store()?))
         .await
         .map_err(|_| SecretError::Interrupted)?
@@ -274,6 +275,17 @@ impl Shared {
     }
 }
 
+/// Fails a unit test that reaches for the real backend or credential store,
+/// which would read the user's config file and stored tokens, write tokens,
+/// or open their database. Tests build the backends and stores they need.
+#[cfg(test)]
+fn refuse_in_tests() {
+    panic!("a test reached the real backend or credential store");
+}
+
+#[cfg(not(test))]
+const fn refuse_in_tests() {}
+
 /// The backends of this process, the first built and started on first use
 ///
 /// Generations count from the time the process started, so a web client
@@ -281,6 +293,7 @@ impl Shared {
 /// for an older one.
 pub async fn backends() -> &'static Shared {
     static SHARED: OnceCell<Shared> = OnceCell::const_new();
+    refuse_in_tests();
     SHARED
         .get_or_init(|| async {
             let started = u64::try_from(Timestamp::now().as_millisecond()).unwrap_or(0);
