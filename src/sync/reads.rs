@@ -3,10 +3,14 @@
 
 use crate::{
     domain::{Context, ThreadContext},
+    engine,
     sync::{SyncService, error::Result, state::InboxSnapshot},
 };
 use jiff::Timestamp;
-use std::sync::{Arc, PoisonError};
+use std::{
+    collections::HashSet,
+    sync::{Arc, PoisonError},
+};
 
 impl SyncService {
     /// Marks each context in `seen` read through the latest activity the
@@ -75,6 +79,49 @@ impl SyncService {
             .mutate_and_rebuild(|inputs| inputs.mark_unread(&keys)))
     }
 
+    /// Records a read for each context with an ask that is read without a
+    /// read of its own, such as a ticket from before the first launch or one
+    /// the user answered. An ask counts as unread only until its context is
+    /// first read, so without a read an edit would make it unread. Returns
+    /// the snapshot when any were recorded.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::sync::SyncError::Store`] when the reads cannot be saved.
+    pub(super) async fn record_read_asks(&self) -> Result<Option<Arc<InboxSnapshot>>> {
+        let _mutation = self.inner.mutation_lock.lock().await;
+        let current = self.snapshot();
+        let mut seen = HashSet::new();
+        let mut reads: Vec<(String, Timestamp)> = current
+            .threads
+            .iter()
+            .flat_map(|thread| &thread.contexts)
+            .filter(|context| context.ask.is_some() && context.unread.is_none())
+            .filter_map(|context| {
+                let key = context.context.key();
+                let through = engine::latest_activity(context)?;
+                seen.insert(key.clone()).then_some((key, through))
+            })
+            .collect();
+        {
+            let state = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            reads.retain(|(key, _)| !state.reads().contexts.contains_key(key));
+            drop(state);
+        }
+        if reads.is_empty() {
+            return Ok(None);
+        }
+        self.inner.store.mark_read(&reads).await?;
+        Ok(Some(
+            self.inner
+                .mutate_and_rebuild(|inputs| inputs.mark_read(&reads)),
+        ))
+    }
+
     fn read_since(&self) -> Timestamp {
         self.inner
             .state
@@ -107,11 +154,18 @@ fn matching(
 mod tests {
     use super::*;
     use crate::{
-        domain::{ChannelKind, Message, Person, SlackThread, Thread},
+        domain::{
+            ChannelKind, Discussion, Message, Person, Relations, SlackThread, StatusCategory,
+            Thread, Ticket, TicketKey,
+        },
         store::{Source, Store},
+        sync::{ContextSource, SourceError, SourceFetch},
     };
     use claims::{assert_ok, assert_some};
-    use std::sync::Mutex;
+    use std::{
+        future::{Future, ready},
+        sync::Mutex,
+    };
     use tempfile::{TempDir, tempdir};
 
     const SLACK: &str = "slack:C1/1.0";
@@ -244,6 +298,66 @@ mod tests {
                 .await
         );
         assert_eq!(slack_unread(&read), Some(saw));
+    }
+
+    /// Jira whose tickets a test can change between fetches
+    struct FakeJira(Arc<Mutex<Vec<Context>>>);
+
+    impl ContextSource for FakeJira {
+        fn source(&self) -> Source {
+            Source::Jira
+        }
+
+        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+            ready(Ok(SourceFetch::contexts(
+                self.0.lock().expect("lock").clone(),
+            )))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_edit_does_not_make_an_ask_from_before_the_first_launch_unread() {
+        let dir = assert_ok!(tempdir());
+        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        assert_ok!(store.set_read_since(ts("2026-12-14T09:00:00Z")).await);
+        let assigned = |at: &str| {
+            Context::Ticket(Ticket {
+                key: assert_some!(TicketKey::parse("OPS-7")),
+                summary: "Rotate tokens".to_owned(),
+                status: "To Do".to_owned(),
+                category: StatusCategory::ToDo,
+                url: "https://jira.example.test/browse/OPS-7".to_owned(),
+                updated_at: ts(at),
+                discussion: Discussion::default(),
+                relations: Relations::default(),
+                not_mine: false,
+                unavailable: None,
+            })
+        };
+        let jira = Arc::new(Mutex::new(vec![assigned("2026-12-14T08:00:00Z")]));
+        let service = assert_ok!(
+            SyncService::builder(store)
+                .jira_projects(["OPS"])
+                .with_clock(|| ts("2026-12-14T11:00:00Z"))
+                .with_source(FakeJira(Arc::clone(&jira)))
+                .build()
+                .await
+        );
+        let ask = |snapshot: &InboxSnapshot| {
+            let context = snapshot
+                .threads
+                .iter()
+                .flat_map(|thread| &thread.contexts)
+                .find(|context| matches!(context.context, Context::Ticket(_)));
+            let context = assert_some!(context);
+            (context.ask.is_some(), context.unread)
+        };
+        let report = assert_ok!(service.refresh().await);
+        assert_eq!(ask(&report.snapshot), (true, None));
+
+        *jira.lock().expect("lock") = vec![assigned("2026-12-14T10:30:00Z")];
+        let report = assert_ok!(service.refresh().await);
+        assert_eq!(ask(&report.snapshot), (true, None), "an edit is not news");
     }
 
     #[tokio::test]

@@ -21,7 +21,8 @@ struct Due {
 
 impl SyncService {
     /// Apply automatic transitions and take up the asks of tickets moved past
-    /// to do after a refresh, and return its report with the latest snapshot
+    /// to do after a refresh, forget lapsed statuses, and record reads of
+    /// read asks, then return its report with the latest snapshot
     pub(super) async fn apply_automatic_after(
         &self,
         mut report: RefreshReport,
@@ -33,6 +34,9 @@ impl SyncService {
             report.snapshot = snapshot;
         }
         if let Some(snapshot) = self.prune_context_marks().await? {
+            report.snapshot = snapshot;
+        }
+        if let Some(snapshot) = self.record_read_asks().await? {
             report.snapshot = snapshot;
         }
         Ok(report)
