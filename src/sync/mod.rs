@@ -47,6 +47,7 @@ use crate::{
             ErasedContextSource, ErasedReviewSharer, ErasedTicketFetcher, ErasedTicketLinker,
             ErasedTicketTransitioner,
         },
+        start::TicketMoves,
         state::{CachedInputs, RebuildConfig},
     },
 };
@@ -134,6 +135,7 @@ struct SyncServiceInner {
     refresh_lock: AsyncMutex<()>,
     automatic_lock: AsyncMutex<()>,
     refresh_slot: StdMutex<RefreshSlot>,
+    ticket_moves: StdMutex<TicketMoves>,
 }
 
 impl SyncServiceInner {

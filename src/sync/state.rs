@@ -526,6 +526,43 @@ impl CachedInputs {
         carried
     }
 
+    /// The tickets Start would move by the cache that `incoming` Jira
+    /// contexts show past to do and still the user's, such as after a move
+    /// made in Jira itself.
+    /// A ticket the cache lacks, or that is a placeholder on either side,
+    /// has no known move.
+    pub(super) fn tickets_left_to_do(&self, incoming: &[Context]) -> Vec<TicketKey> {
+        let to_do: HashSet<&TicketKey> = self
+            .contexts
+            .iter()
+            .filter_map(|context| match context {
+                Context::Ticket(ticket)
+                    if ticket.moves_on_start() && ticket.unavailable.is_none() =>
+                {
+                    Some(&ticket.key)
+                }
+                _ => None,
+            })
+            .collect();
+        if to_do.is_empty() {
+            return Vec::new();
+        }
+        incoming
+            .iter()
+            .filter_map(|context| match context {
+                Context::Ticket(ticket)
+                    if ticket.category != StatusCategory::ToDo
+                        && !ticket.not_mine
+                        && ticket.unavailable.is_none()
+                        && to_do.contains(&ticket.key) =>
+                {
+                    Some(ticket.key.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Records that Jira moved `key` to `status`, ahead of the next fetch,
     /// returning whether the ticket is cached
     pub(super) fn start_ticket(&mut self, key: &TicketKey, status: &str) -> bool {

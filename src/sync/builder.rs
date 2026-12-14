@@ -15,6 +15,7 @@ use crate::{
             ErasedTicketLinker, ErasedTicketTransitioner, ReviewSharer, TicketFetcher,
             TicketLinker, TicketTransitioner,
         },
+        start::TicketMoves,
         state::{CachedInputs, RebuildConfig},
     },
 };
@@ -235,6 +236,7 @@ impl SyncServiceBuilder {
             refresh_lock: AsyncMutex::new(()),
             automatic_lock: AsyncMutex::new(()),
             refresh_slot: StdMutex::new(RefreshSlot::Idle),
+            ticket_moves: StdMutex::new(TicketMoves::default()),
         });
         snooze::spawn_expiry_task(&inner);
 

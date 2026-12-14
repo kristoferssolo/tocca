@@ -20,14 +20,17 @@ struct Due {
 }
 
 impl SyncService {
-    /// Apply automatic transitions after a refresh and return its report with
-    /// the latest snapshot
+    /// Apply automatic transitions and take up the asks of tickets moved past
+    /// to do after a refresh, and return its report with the latest snapshot
     pub(super) async fn apply_automatic_after(
         &self,
         mut report: RefreshReport,
     ) -> Result<RefreshReport> {
         if self.apply_automatic_transitions().await? {
             report.snapshot = self.snapshot();
+        }
+        if let Some(snapshot) = self.take_up_moved_tickets().await? {
+            report.snapshot = snapshot;
         }
         if let Some(snapshot) = self.prune_context_marks().await? {
             report.snapshot = snapshot;
