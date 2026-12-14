@@ -39,7 +39,7 @@ use crate::sources::slack::{
 use jiff::Timestamp;
 use reqwest::{
     Client, RequestBuilder, Url,
-    header::{CONTENT_TYPE, RETRY_AFTER},
+    header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, RETRY_AFTER},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -48,6 +48,7 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
+use tokio::time::sleep;
 
 /// The Web API base URL for [`SlackClient::new`].
 pub const API_BASE: &str = "https://slack.com/api";
@@ -74,6 +75,7 @@ pub struct SlackClient {
     /// Base URL without a trailing slash, such as `https://slack.com/api`.
     api_base: String,
     token: String,
+    authorization: Option<HeaderValue>,
     /// The user's Slack id, such as `U024BE7LH`.
     user_id: String,
     /// Jira project prefixes for [`crate::domain::TicketKey::find_in`].
@@ -120,10 +122,19 @@ impl SlackClient {
         projects: Vec<String>,
         lookback: Duration,
     ) -> Self {
+        let token = token.into();
+        let authorization =
+            HeaderValue::from_str(&format!("Bearer {token}"))
+                .ok()
+                .map(|mut value| {
+                    value.set_sensitive(true);
+                    value
+                });
         Self {
             http,
             api_base: api_base.as_str().trim_end_matches('/').to_owned(),
-            token: token.into(),
+            token,
+            authorization,
             user_id: user_id.into(),
             projects,
             lookback,
@@ -165,10 +176,22 @@ impl SlackClient {
         ids: impl IntoIterator<Item = &'a str>,
     ) -> Result<HashMap<String, String>, SlackError> {
         let mut names = HashMap::new();
-        for id in ids {
-            if !names.contains_key(id) {
-                names.insert(id.to_owned(), self.name(id).await?);
+        let mut missing = Vec::new();
+        {
+            let cache = lock(&self.names);
+            for id in ids {
+                if names.contains_key(id) || missing.contains(&id) {
+                    continue;
+                }
+                if let Some(name) = cache.get(id) {
+                    names.insert(id.to_owned(), name.clone());
+                } else {
+                    missing.push(id);
+                }
             }
+        }
+        for id in missing {
+            names.insert(id.to_owned(), self.name(id).await?);
         }
         Ok(names)
     }
@@ -274,7 +297,7 @@ impl SlackClient {
                 }) if wait <= MAX_RETRY_WAIT && retries.next().is_some() => wait,
                 result => return result,
             };
-            tokio::time::sleep(wait).await;
+            sleep(wait).await;
         }
     }
 
@@ -285,7 +308,11 @@ impl SlackClient {
         method: &'static str,
         request: RequestBuilder,
     ) -> Result<T, SlackError> {
-        let response = request.bearer_auth(&self.token).send().await?;
+        let request = match &self.authorization {
+            Some(header) => request.header(AUTHORIZATION, header.clone()),
+            None => request.bearer_auth(&self.token),
+        };
+        let response = request.send().await?;
         let status = response.status();
         if !status.is_success() {
             let retry_after = response
@@ -345,7 +372,7 @@ mod tests {
     use claims::{assert_ok, assert_ok_eq};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
-    use std::assert_matches;
+    use std::{assert_matches, fs};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{header, method, path, query_param},
@@ -356,7 +383,7 @@ mod tests {
 
     pub fn fixture_json(name: &str) -> Value {
         let path = format!("{}/tests/fixtures/slack/{name}", env!("CARGO_MANIFEST_DIR"));
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
     }
 
     pub fn ok_json(body: &Value) -> ResponseTemplate {

@@ -48,11 +48,11 @@ impl SharedPullRequests {
 
     /// Collects the pull request links in `messages`, keeping each one's
     /// earliest post.
-    fn from_messages(messages: &[SlackMessage]) -> Result<Self, SlackError> {
+    pub(super) fn from_messages(messages: &[SlackMessage]) -> Result<Self, SlackError> {
         let mut shared: Vec<SharedPullRequest> = Vec::new();
         for message in messages {
-            let links = pull_request_links(&message.text);
-            if links.is_empty() {
+            let mut links = pull_request_links(&message.text).peekable();
+            if links.peek().is_none() {
                 continue;
             }
             let at = error::timestamp(&message.ts)?;
@@ -84,20 +84,38 @@ impl<'a> IntoIterator for &'a SharedPullRequests {
 /// The `(owner/name, number)` of every GitHub pull request URL in a
 /// message's text. Slack wraps links as `<url>` or `<url|label>`, so `<`,
 /// `>`, `|`, and whitespace separate them from the rest.
-fn pull_request_links(text: &str) -> Vec<(&str, u64)> {
+fn pull_request_links(text: &str) -> impl Iterator<Item = (&str, u64)> {
     text.split(|c: char| matches!(c, '<' | '>' | '|') || c.is_whitespace())
         .filter_map(pull_request_url)
-        .collect()
 }
 
 /// The review post: the pull request's title, linked to it. Slack needs `&`,
 /// `<`, and `>` escaped in message text, and shows them unescaped.
 fn review_text(title: &str, url: &str) -> String {
-    let title = title
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    format!("<{url}|{title}>")
+    let mut out = String::with_capacity(url.len().saturating_add(title.len()).saturating_add(3));
+    out.push('<');
+    out.push_str(url);
+    out.push('|');
+    let mut rest = title;
+    while let Some(pos) = rest.find(['&', '<', '>']) {
+        out.push_str(rest.get(..pos).unwrap_or_default());
+        let after = rest.get(pos..).unwrap_or_default();
+        if let Some(tail) = after.strip_prefix('&') {
+            out.push_str("&amp;");
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix('<') {
+            out.push_str("&lt;");
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix('>') {
+            out.push_str("&gt;");
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.push('>');
+    out
 }
 
 pub(super) struct ReviewPost<'a> {
@@ -168,7 +186,7 @@ impl SlackClient {
             .await
     }
 
-    async fn shared_since(
+    pub(super) async fn shared_since(
         &self,
         channel_id: &str,
         oldest: Timestamp,
@@ -298,7 +316,7 @@ mod tests {
         #[case] text: &str,
         #[case] expected: Vec<(&str, u64)>,
     ) {
-        assert_eq!(pull_request_links(text), expected);
+        assert_eq!(pull_request_links(text).collect::<Vec<_>>(), expected);
     }
 
     #[test]

@@ -135,15 +135,30 @@ fn add_open_work(
         waiting.push("Waiting on someone else's next move".to_owned());
     }
     let reported = !in_progress.is_empty() || !up_next.is_empty() || !waiting.is_empty();
+    if !reported {
+        return false;
+    }
+    let title = redactor.text(&thread.title);
+    let notes = redacted_notes(thread, now, redactor);
     if !in_progress.is_empty() {
-        facts
-            .in_progress
-            .push(fact(thread, &in_progress, now, redactor));
+        facts.in_progress.push(Fact {
+            title: title.clone(),
+            details: redacted_details(&in_progress, redactor),
+            notes: notes.clone(),
+        });
     } else if !up_next.is_empty() {
-        facts.up_next.push(fact(thread, &up_next, now, redactor));
+        facts.up_next.push(Fact {
+            title: title.clone(),
+            details: redacted_details(&up_next, redactor),
+            notes: notes.clone(),
+        });
     }
     if !waiting.is_empty() {
-        let item = fact(thread, &waiting, now, redactor);
+        let item = Fact {
+            title,
+            details: redacted_details(&waiting, redactor),
+            notes,
+        };
         let last_update = thread.updated_at;
         if Duration::try_from(last_update.duration_until(now)).is_ok_and(|age| age > blocker_after)
         {
@@ -151,12 +166,27 @@ fn add_open_work(
         }
         facts.waiting.push(item);
     }
-    reported
+    true
 }
 
 fn fact(thread: &Thread, details: &[String], end: Timestamp, redactor: &mut Redactor<'_>) -> Fact {
-    let title = redactor.text(&thread.title);
-    let details: BTreeSet<_> = details.iter().map(|detail| redactor.text(detail)).collect();
+    Fact {
+        title: redactor.text(&thread.title),
+        details: redacted_details(details, redactor),
+        notes: redacted_notes(thread, end, redactor),
+    }
+}
+
+fn redacted_details(details: &[String], redactor: &mut Redactor<'_>) -> Vec<String> {
+    details
+        .iter()
+        .map(|detail| redactor.text(detail))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn redacted_notes(thread: &Thread, end: Timestamp, redactor: &mut Redactor<'_>) -> Vec<String> {
     let mut notes: Vec<_> = thread
         .contexts
         .iter()
@@ -166,16 +196,11 @@ fn fact(thread: &Thread, details: &[String], end: Timestamp, redactor: &mut Reda
         })
         .collect();
     notes.sort_unstable_by_key(|note| (note.created_at, &note.id));
-    let notes = notes
+    notes
         .into_iter()
         .map(|note| redactor.text(&note.text))
         .filter(|text| !text.is_empty())
-        .collect();
-    Fact {
-        title,
-        details: details.into_iter().collect(),
-        notes,
-    }
+        .collect()
 }
 
 #[cfg(test)]
@@ -183,10 +208,10 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            Checks, Note, NoteId, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging,
-            StatusCategory, ThreadContext, ThreadId, Ticket, TicketKey,
+            Checks, Discussion, Note, NoteId, Person, PrRole, PrState, PullRequest, Relations,
+            ReviewDecision, Staging, StatusCategory, ThreadContext, ThreadId, Ticket, TicketKey,
         },
-        standup::{MeetingSchedule, SourceReference, meeting_window},
+        standup::{MeetingSchedule, PROMPT, SourceReference, meeting_window, render_prompt},
     };
     use claims::{assert_ok, assert_some};
     use rstest::{fixture, rstest};
@@ -222,8 +247,8 @@ mod tests {
                     category: StatusCategory::InProgress,
                     url: "https://jira.example.test/browse/APP-8".to_owned(),
                     updated_at,
-                    discussion: crate::domain::Discussion::default(),
-                    relations: crate::domain::Relations::default(),
+                    discussion: Discussion::default(),
+                    relations: Relations::default(),
                 }),
                 turn: Turn::Mine,
                 manual: None,
@@ -418,8 +443,8 @@ mod tests {
         let input = build_input(slice::from_ref(&thread), &window, THRESHOLD);
         let data = include_str!("../../tests/fixtures/standup/prompt-data.txt");
         assert_eq!(
-            assert_ok!(crate::standup::render_prompt(&input)),
-            format!("{}\n{data}", crate::standup::PROMPT),
+            assert_ok!(render_prompt(&input)),
+            format!("{PROMPT}\n{data}"),
         );
         let references = assert_some!(input.references().first());
         assert_eq!(references.thread_id, thread.id);

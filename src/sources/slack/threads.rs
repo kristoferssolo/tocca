@@ -21,10 +21,12 @@ use crate::{
         PAGE_SIZE, SlackClient, SlackError,
         conversations::{self, Conversation, ConversationPage},
         messages::{self, MessagePage, SlackMessage},
+        review::SharedPullRequests,
     },
 };
 use dioxus::logger::tracing::warn;
 use jiff::Timestamp;
+use std::collections::HashSet;
 
 const REPLIES: &str = "conversations.replies";
 
@@ -44,35 +46,35 @@ struct Plan {
     threads: Vec<String>,
 }
 
-impl Plan {
-    fn read_thread(&mut self, parent: &str) {
-        if !self.threads.iter().any(|known| known == parent) {
-            self.threads.push(parent.to_owned());
-        }
-    }
-}
-
 /// Sorts a conversation's history, newest first as Slack sends it. In a DM
 /// or group DM everything involves the user; in a channel only what the user
 /// wrote or was mentioned in, or a thread the user may have replied to.
 fn plan(direct: bool, history: Vec<SlackMessage>, me: &str) -> Plan {
-    let in_window: Vec<String> = history.iter().map(|message| message.ts.clone()).collect();
+    let in_window: HashSet<String> = history.iter().map(|message| message.ts.clone()).collect();
+    let mut seen_threads: HashSet<String> = HashSet::new();
     let mut plan = Plan::default();
+    let mut read_thread = |parent: &str| {
+        if !seen_threads.contains(parent) {
+            let owned = parent.to_owned();
+            seen_threads.insert(owned.clone());
+            plan.threads.push(owned);
+        }
+    };
     for message in history.into_iter().rev() {
-        let broadcast_parent = message.broadcast_parent().map(str::to_owned);
-        if let Some(parent) = &broadcast_parent {
+        let is_broadcast = if let Some(parent) = message.broadcast_parent() {
             // A parent in the window decides for its thread; an older one has
             // to be read to tell.
             if !in_window.contains(parent) {
-                plan.read_thread(parent);
+                read_thread(parent);
             }
-        } else if message.reply_count > 0 && (direct || message.may_involve_thread(me)) {
-            plan.read_thread(&message.ts);
-        }
-        if !message.is_conversation() {
-            continue;
-        }
-        if broadcast_parent.is_some() || message.reply_count > 0 {
+            true
+        } else {
+            if message.reply_count > 0 && (direct || message.may_involve_thread(me)) {
+                read_thread(&message.ts);
+            }
+            false
+        };
+        if !message.is_conversation() || is_broadcast || message.reply_count > 0 {
             continue;
         }
         if direct {
@@ -156,6 +158,31 @@ impl SlackClient {
     }
 
     async fn threads_since(&self, oldest: Timestamp) -> Result<Vec<SlackThread>, SlackError> {
+        let (threads, _) = self.threads_and_shared_since(oldest, None).await?;
+        Ok(threads)
+    }
+
+    #[cfg(feature = "sync")]
+    pub(super) async fn threads_and_shared_pull_requests(
+        &self,
+        review_channel_id: &str,
+    ) -> Result<(Vec<SlackThread>, SharedPullRequests), SlackError> {
+        let oldest = self.oldest();
+        let (threads, shared) = self
+            .threads_and_shared_since(oldest, Some(review_channel_id))
+            .await?;
+        let shared = match shared {
+            Some(shared) => shared,
+            None => self.shared_since(review_channel_id, oldest).await?,
+        };
+        Ok((threads, shared))
+    }
+
+    async fn threads_and_shared_since(
+        &self,
+        oldest: Timestamp,
+        review_channel_id: Option<&str>,
+    ) -> Result<(Vec<SlackThread>, Option<SharedPullRequests>), SlackError> {
         let query = [
             ("types", conversations::TYPES),
             ("exclude_archived", "true"),
@@ -164,7 +191,9 @@ impl SlackClient {
         let conversations = self
             .get_all::<ConversationPage>(conversations::METHOD, &query)
             .await?;
+        let projects = self.project_prefixes();
         let mut threads = Vec::new();
+        let mut shared = None;
         for conversation in &conversations {
             let history = match self.history(&conversation.id, oldest).await {
                 Ok(history) => history,
@@ -174,17 +203,24 @@ impl SlackClient {
                 }
                 Err(error) => return Err(error),
             };
+            if review_channel_id == Some(conversation.id.as_str()) {
+                shared = Some(SharedPullRequests::from_messages(&history)?);
+            }
             if !history.is_empty() {
-                threads.extend(self.conversation_threads(conversation, history).await?);
+                threads.extend(
+                    self.conversation_threads(conversation, history, &projects)
+                        .await?,
+                );
             }
         }
-        Ok(threads)
+        Ok((threads, shared))
     }
 
     async fn conversation_threads(
         &self,
         conversation: &Conversation,
         history: Vec<SlackMessage>,
+        projects: &[&str],
     ) -> Result<Vec<SlackThread>, SlackError> {
         let Plan {
             top_level,
@@ -197,7 +233,7 @@ impl SlackClient {
         };
         let channel_name = conversation.display_name(other_person);
         let mut threads = Vec::new();
-        let roots = dm_roots(top_level, &self.user_id, &self.project_prefixes());
+        let roots = dm_roots(top_level, &self.user_id, projects);
         for messages in roots
             .into_iter()
             .chain(single.into_iter().map(|message| vec![message]))
@@ -206,7 +242,7 @@ impl SlackClient {
                 continue;
             };
             threads.extend(
-                self.thread(conversation, &channel_name, thread_ts, messages)
+                self.thread(conversation, &channel_name, thread_ts, messages, projects)
                     .await?,
             );
         }
@@ -223,7 +259,7 @@ impl SlackClient {
                     .any(|reply| reply.is_conversation() && reply.involves(&self.user_id));
             if involved {
                 threads.extend(
-                    self.thread(conversation, &channel_name, parent, replies)
+                    self.thread(conversation, &channel_name, parent, replies, projects)
                         .await?,
                 );
             }
@@ -239,6 +275,7 @@ impl SlackClient {
         channel_name: &str,
         thread_ts: String,
         messages: Vec<SlackMessage>,
+        projects: &[&str],
     ) -> Result<Option<SlackThread>, SlackError> {
         let messages: Vec<SlackMessage> = messages
             .into_iter()
@@ -247,8 +284,7 @@ impl SlackClient {
         if messages.is_empty() {
             return Ok(None);
         }
-        let permalink = self.permalink(&conversation.id, &thread_ts).await?;
-        let ticket = messages::ticket(&messages, &self.project_prefixes());
+        let ticket = messages::ticket(&messages, projects);
         let (messages, skipped) = messages::most_recent(messages, MAX_MESSAGES, true);
         let user_ids: Vec<_> = messages
             .iter()
@@ -260,7 +296,10 @@ impl SlackClient {
                     .chain(message.mentions())
             })
             .collect();
-        let names = self.names(user_ids).await?;
+        let (permalink, names) = tokio::try_join!(
+            self.permalink(&conversation.id, &thread_ts),
+            self.names(user_ids)
+        )?;
         let messages = messages
             .into_iter()
             .map(|message| messages::message(message, &names, &self.user_id))

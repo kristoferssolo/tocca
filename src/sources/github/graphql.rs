@@ -9,7 +9,7 @@ use reqwest::{
     redirect,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::value::RawValue;
 use std::time::Duration;
 
 const QUERY: &str = include_str!("pull_requests.graphql");
@@ -129,7 +129,7 @@ impl GraphQlClient {
             });
         }
         let data = response.data.ok_or(GitHubError::MissingData("data"))?;
-        Ok(serde_json::from_value(data)?)
+        Ok(serde_json::from_str(data.get())?)
     }
 }
 
@@ -212,7 +212,7 @@ pub struct ThreadNode {
 
 #[derive(Deserialize)]
 struct Response {
-    data: Option<Value>,
+    data: Option<Box<RawValue>>,
     #[serde(default)]
     errors: Vec<GraphQlError>,
     message: Option<String>,

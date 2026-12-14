@@ -23,10 +23,25 @@ const PROMPT: &str = include_str!("prompt.md");
 ///
 /// Returns an error if the facts cannot be serialized.
 pub fn render_prompt(input: &StandupInput) -> Result<String, serde_json::Error> {
-    let data = serde_json::to_string_pretty(input.facts())?
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e");
-    Ok(format!(
-        "{PROMPT}\n<standup-data>\n{data}\n</standup-data>\n"
-    ))
+    let data = serde_json::to_string_pretty(input.facts())?;
+    let mut out = String::with_capacity(PROMPT.len().saturating_add(data.len()).saturating_add(34));
+    out.push_str(PROMPT);
+    out.push_str("\n<standup-data>\n");
+    let mut rest = data.as_str();
+    while let Some(pos) = rest.find(['<', '>']) {
+        out.push_str(rest.get(..pos).unwrap_or_default());
+        let after = rest.get(pos..).unwrap_or_default();
+        if let Some(tail) = after.strip_prefix('<') {
+            out.push_str("\\u003c");
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix('>') {
+            out.push_str("\\u003e");
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.push_str("\n</standup-data>\n");
+    Ok(out)
 }

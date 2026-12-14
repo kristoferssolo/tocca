@@ -32,10 +32,9 @@ impl ContextSource for SlackSource {
     }
 
     async fn fetch(&self) -> Result<SourceFetch, SourceError> {
-        let threads = self.client.threads().await?;
-        let shared = self
+        let (threads, shared) = self
             .client
-            .shared_pull_requests(&self.review_channel_id)
+            .threads_and_shared_pull_requests(&self.review_channel_id)
             .await?;
         let contexts = threads.into_iter().map(Context::Slack).collect();
         let shared_prs = shared

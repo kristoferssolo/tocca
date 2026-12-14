@@ -44,11 +44,11 @@ impl Writer {
             Event::End(tag) => self.end(tag),
             Event::Text(text) => match self.code.as_mut() {
                 Some(code) => code.push_str(&text),
-                None => self.line.push_str(&escape(&text)),
+                None => push_escaped(&mut self.line, &text),
             },
             Event::Code(code) => {
                 self.line.push('`');
-                self.line.push_str(&escape(&code));
+                push_escaped(&mut self.line, &code);
                 self.line.push('`');
             }
             Event::SoftBreak | Event::HardBreak => self.flush(),
@@ -99,9 +99,15 @@ impl Writer {
     fn end(&mut self, tag: TagEnd) {
         match tag {
             TagEnd::Heading(_) => {
-                let text = std::mem::take(&mut self.line);
-                if !text.trim().is_empty() {
-                    self.line = format!("*{}*", text.trim());
+                let trimmed = self.line.trim();
+                if trimmed.is_empty() {
+                    self.line.clear();
+                } else {
+                    let mut heading = String::with_capacity(trimmed.len().saturating_add(2));
+                    heading.push('*');
+                    heading.push_str(trimmed);
+                    heading.push('*');
+                    self.line = heading;
                 }
                 self.flush();
                 self.lines.push(String::new());
@@ -121,7 +127,11 @@ impl Writer {
                 let code = self.code.take().unwrap_or_default();
                 self.lines.push("```".to_owned());
                 self.lines
-                    .extend(code.trim_end_matches('\n').split('\n').map(escape));
+                    .extend(code.trim_end_matches('\n').split('\n').map(|line| {
+                        let mut escaped = String::with_capacity(line.len());
+                        push_escaped(&mut escaped, line);
+                        escaped
+                    }));
                 self.lines.push("```".to_owned());
                 self.lines.push(String::new());
             }
@@ -162,7 +172,7 @@ impl Writer {
             label.trim()
         };
         self.line.push('<');
-        self.line.push_str(&escape(&url));
+        push_escaped(&mut self.line, &url);
         self.line.push('|');
         self.line.push_str(label);
         self.line.push('>');
@@ -172,18 +182,34 @@ impl Writer {
     /// indent in front. Slack's parser reads indented items as nested, so
     /// each list level adds four spaces.
     fn flush(&mut self) {
-        let text = std::mem::take(&mut self.line);
-        if text.trim().is_empty() {
+        let trimmed = self.line.trim();
+        if trimmed.is_empty() {
+            self.line.clear();
             return;
         }
-        let indent = "    ".repeat(self.lists.len().saturating_sub(1));
-        let lead = match self.marker.take() {
-            Some(marker) => format!("{indent}{marker} "),
-            None if self.lists.is_empty() => String::new(),
-            None => format!("{indent}    "),
-        };
-        let quote = if self.quotes > 0 { "&gt; " } else { "" };
-        self.lines.push(format!("{quote}{lead}{}", text.trim()));
+        let indent_levels = self.lists.len().saturating_sub(1);
+        let marker = self.marker.take();
+        let mut out = String::with_capacity(
+            trimmed
+                .len()
+                .saturating_add(indent_levels.saturating_mul(4))
+                .saturating_add(12),
+        );
+        if self.quotes > 0 {
+            out.push_str("&gt; ");
+        }
+        for _ in 0..indent_levels {
+            out.push_str("    ");
+        }
+        if let Some(marker) = marker {
+            out.push_str(&marker);
+            out.push(' ');
+        } else if !self.lists.is_empty() {
+            out.push_str("    ");
+        }
+        out.push_str(trimmed);
+        self.lines.push(out);
+        self.line.clear();
     }
 
     /// The lines with single empty lines between blocks and none at the ends.
@@ -204,10 +230,25 @@ impl Writer {
     }
 }
 
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+fn push_escaped(out: &mut String, text: &str) {
+    let mut rest = text;
+    while let Some(pos) = rest.find(['&', '<', '>']) {
+        out.push_str(rest.get(..pos).unwrap_or_default());
+        let after = rest.get(pos..).unwrap_or_default();
+        if let Some(tail) = after.strip_prefix('&') {
+            out.push_str("&amp;");
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix('<') {
+            out.push_str("&lt;");
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix('>') {
+            out.push_str("&gt;");
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    out.push_str(rest);
 }
 
 #[cfg(test)]

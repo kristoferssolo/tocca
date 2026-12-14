@@ -1,5 +1,5 @@
 use crate::domain::{Context, Thread, ThreadId, TicketKey};
-use regex::{Captures, Regex};
+use regex::{Captures, Regex, Replacer};
 use std::{borrow::Borrow, collections::BTreeSet, sync::LazyLock};
 
 // Keep the infallible redactor API. The input tests exercise this fixed expression.
@@ -93,12 +93,15 @@ impl<'a> Redactor<'a> {
     }
 
     pub fn text(&mut self, text: &str) -> String {
-        REFERENCE
-            .replace_all(text, |captures: &Captures<'_>| {
-                self.replacement(captures).to_owned()
-            })
-            .trim()
-            .to_owned()
+        struct Redact<'a, 'b>(&'a mut Redactor<'b>);
+
+        impl Replacer for Redact<'_, '_> {
+            fn replace_append(&mut self, caps: &Captures<'_>, dst: &mut String) {
+                dst.push_str(self.0.replacement(caps));
+            }
+        }
+
+        REFERENCE.replace_all(text, Redact(self)).trim().to_owned()
     }
 
     fn replacement<'text>(&mut self, captures: &Captures<'text>) -> &'text str {

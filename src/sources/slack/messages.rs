@@ -6,7 +6,7 @@ use crate::{
     sources::slack::{Page, ResponseMetadata, SlackError, error},
 };
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::{collections::HashMap, mem};
 
 /// A message with the fields tocca reads.
 #[derive(Debug, Clone, Deserialize)]
@@ -75,8 +75,10 @@ impl SlackMessage {
     /// user group, `@here`, or `@channel` do not count.
     pub fn involves(&self, user_id: &str) -> bool {
         self.user.as_deref() == Some(user_id)
-            || self.text.contains(&format!("<@{user_id}>"))
-            || self.text.contains(&format!("<@{user_id}|"))
+            || self.text.split("<@").skip(1).any(|rest| {
+                rest.strip_prefix(user_id)
+                    .is_some_and(|after| after.starts_with(['>', '|']))
+            })
     }
 
     /// User ids mentioned in the Slack text, including legacy labelled mentions.
@@ -96,9 +98,9 @@ impl SlackMessage {
 
     /// What the message says. Forwarded messages and uploads leave `text`
     /// empty, so their attachments, or else their file links, stand in.
-    fn body(&self) -> String {
+    fn take_body(&mut self) -> String {
         if !self.text.trim().is_empty() {
-            return self.text.clone();
+            return mem::take(&mut self.text);
         }
         let attachments: Vec<String> = self
             .attachments
@@ -219,14 +221,14 @@ fn render_mentions(text: String, names: &HashMap<String, String>) -> String {
 /// Maps a message, using `names` for authors and direct user mentions.
 /// A bot without a user id is named as it posted.
 pub fn message(
-    message: SlackMessage,
+    mut message: SlackMessage,
     names: &HashMap<String, String>,
     me: &str,
 ) -> Result<Message, SlackError> {
     let at = error::timestamp(&message.ts)?;
-    let text = message.body();
     let from_me = message.user.as_deref() == Some(me);
     let mentions_me = !from_me && message.involves(me);
+    let text = message.take_body();
     let author = if let Some(id) = message.user {
         let name = names.get(&id).cloned().unwrap_or_else(|| id.clone());
         Person { id, name }
@@ -254,9 +256,9 @@ mod tests {
     use super::*;
     use claims::{assert_none, assert_ok, assert_some_eq};
     use rstest::rstest;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
-    fn parse(value: serde_json::Value) -> SlackMessage {
+    fn parse(value: Value) -> SlackMessage {
         serde_json::from_value(value).unwrap()
     }
 
@@ -273,7 +275,7 @@ mod tests {
     #[case::someone_else(json!({ "user": "U0LIN", "text": "<@U0MEX> ping" }), false)]
     #[case::here(json!({ "user": "U0LIN", "text": "<!here> ping" }), false)]
     fn involvement_is_authorship_or_a_direct_mention(
-        #[case] mut value: serde_json::Value,
+        #[case] mut value: Value,
         #[case] expected: bool,
     ) {
         value["ts"] = json!("1796983200.000100");
@@ -285,7 +287,7 @@ mod tests {
     #[case::cut_short(json!(["U0LIN"]), 6, true)]
     #[case::not_among_repliers(json!(["U0LIN", "U0ADA"]), 2, false)]
     fn threads_may_involve_the_user_through_their_replies(
-        #[case] reply_users: serde_json::Value,
+        #[case] reply_users: Value,
         #[case] reply_users_count: usize,
         #[case] expected: bool,
     ) {
@@ -328,7 +330,7 @@ mod tests {
         "<https://example.test/f/1|Tower plan>"
     )]
     fn messages_without_text_show_what_they_carry(
-        #[case] mut value: serde_json::Value,
+        #[case] mut value: Value,
         #[case] expected: &str,
     ) {
         value["user"] = json!("U0LIN");
@@ -384,7 +386,7 @@ mod tests {
     #[case::profile(json!({ "bot_id": "B0CI", "bot_profile": { "name": "CI" }, "username": "ci-bot" }), "CI")]
     #[case::username(json!({ "bot_id": "B0CI", "username": "ci-bot" }), "ci-bot")]
     #[case::nothing(json!({ "bot_id": "B0CI" }), "B0CI")]
-    fn bots_are_named_as_they_posted(#[case] mut value: serde_json::Value, #[case] name: &str) {
+    fn bots_are_named_as_they_posted(#[case] mut value: Value, #[case] name: &str) {
         value["subtype"] = json!("bot_message");
         value["text"] = json!("Build passed");
         value["ts"] = json!("1796983200.000100");

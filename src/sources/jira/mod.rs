@@ -25,7 +25,7 @@ use crate::{
 };
 use jiff::Timestamp;
 use reqwest::{
-    Client, RequestBuilder, Url,
+    Client, RequestBuilder, Response, Url,
     header::{ACCEPT, RETRY_AFTER},
 };
 use serde::de::DeserializeOwned;
@@ -95,6 +95,7 @@ impl JiraClient {
                 .send_for_json(self.http.post(self.url(SEARCH_PATH)).json(&request))
                 .await?;
             next_page_token = page.next_page_token().map(str::to_owned);
+            tickets.reserve(page.issue_count());
             tickets.extend(page.into_tickets(&self.site));
             if next_page_token.is_none() {
                 return Ok(tickets);
@@ -126,12 +127,12 @@ impl JiraClient {
         &self,
         request: RequestBuilder,
     ) -> Result<T, JiraError> {
-        let body = self.send(request).await?;
+        let body = self.send(request).await?.bytes().await?;
         serde_json::from_slice(&body).map_err(JiraError::Decode)
     }
 
-    /// Signs and sends `request`, returning the body of a successful response.
-    async fn send(&self, request: RequestBuilder) -> Result<Vec<u8>, JiraError> {
+    /// Signs and sends `request`, returning a successful response.
+    async fn send(&self, request: RequestBuilder) -> Result<Response, JiraError> {
         let response = request
             .basic_auth(&self.email, Some(&self.api_token))
             .header(ACCEPT, "application/json")
@@ -139,7 +140,7 @@ impl JiraClient {
             .await?;
         let status = response.status();
         if status.is_success() {
-            return Ok(response.bytes().await?.to_vec());
+            return Ok(response);
         }
         let retry_after = response
             .headers()
@@ -173,7 +174,7 @@ mod tests {
     use claims::{assert_ok, assert_some};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
-    use std::assert_matches;
+    use std::{assert_matches, fs};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{body_json, header, method, path},
@@ -186,7 +187,7 @@ mod tests {
 
     fn fixture_json(name: &str) -> Value {
         let path = format!("{}/tests/fixtures/jira/{name}", env!("CARGO_MANIFEST_DIR"));
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
     }
 
     #[fixture]

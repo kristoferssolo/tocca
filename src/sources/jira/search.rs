@@ -12,7 +12,8 @@ use crate::{
 use dioxus::logger::tracing::warn;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
+use std::fmt;
 
 pub const SEARCH_PATH: &str = "/rest/api/3/search/jql";
 
@@ -76,12 +77,17 @@ impl<'a> SearchRequest<'a> {
 pub struct SearchPage {
     // Decode each entry separately so a malformed issue cannot hide its page
     #[serde(default)]
-    issues: Vec<Value>,
+    issues: Vec<Box<RawValue>>,
     next_page_token: Option<String>,
     is_last: Option<bool>,
 }
 
 impl SearchPage {
+    /// Number of raw issue entries in this page.
+    pub const fn issue_count(&self) -> usize {
+        self.issues.len()
+    }
+
     /// The token for the following page. Jira omits the token on the last
     /// page and also sets `isLast`, so either one ends the search.
     pub fn next_page_token(&self) -> Option<&str> {
@@ -93,14 +99,21 @@ impl SearchPage {
 
     /// Converts valid issues to tickets and warns about skipped issues
     pub fn into_tickets(self, site: &str) -> impl Iterator<Item = Ticket> {
-        self.issues.into_iter().filter_map(move |issue| {
-            let result = Issue::deserialize(&issue)
+        #[derive(Deserialize)]
+        struct IssueKey<'a> {
+            key: Option<&'a str>,
+        }
+
+        self.issues.into_iter().filter_map(move |raw| {
+            let result = serde_json::from_str::<Issue>(raw.get())
                 .map_err(JiraError::Decode)
                 .and_then(|issue| ticket(site, issue));
             match result {
                 Ok(ticket) => Some(ticket),
                 Err(error) => {
-                    let issue_key = issue.get("key").and_then(Value::as_str);
+                    let issue_key = serde_json::from_str::<IssueKey<'_>>(raw.get())
+                        .ok()
+                        .and_then(|only| only.key);
                     warn!(issue_key, ?error, "Skipping malformed Jira issue");
                     None
                 }
@@ -129,11 +142,11 @@ struct IssueFields {
     // Related tickets are decoded one by one, so a malformed one cannot hide
     // the ticket
     #[serde(default)]
-    parent: Option<Value>,
+    parent: Option<Box<RawValue>>,
     #[serde(default)]
-    subtasks: Option<Vec<Value>>,
+    subtasks: Option<Vec<Box<RawValue>>>,
     #[serde(default)]
-    issuelinks: Option<Vec<Value>>,
+    issuelinks: Option<Vec<Box<RawValue>>>,
 }
 
 /// Another issue as `parent`, `subtasks`, and `issuelinks` show it
@@ -278,11 +291,11 @@ fn ticket(site: &str, issue: Issue) -> Result<Ticket, JiraError> {
 fn relations(
     site: &str,
     key: &TicketKey,
-    parent: Option<Value>,
-    subtasks: Vec<Value>,
-    issuelinks: Vec<Value>,
+    parent: Option<Box<RawValue>>,
+    subtasks: Vec<Box<RawValue>>,
+    issuelinks: Vec<Box<RawValue>>,
 ) -> Relations {
-    let skip = |what: &str, error: &dyn std::fmt::Debug| {
+    let skip = |what: &str, error: &dyn fmt::Debug| {
         warn!(
             issue_key = key.as_str(),
             what,
@@ -290,31 +303,32 @@ fn relations(
             "Skipping a malformed Jira relation"
         );
     };
-    let related_from = |value: Value, what: &str| match LinkedIssue::deserialize(&value) {
-        Ok(issue) => related(site, issue).or_else(|| {
-            skip(what, &value);
-            None
-        }),
-        Err(error) => {
-            skip(what, &error);
-            None
-        }
-    };
+    let related_from =
+        |raw: &RawValue, what: &str| match serde_json::from_str::<LinkedIssue>(raw.get()) {
+            Ok(issue) => related(site, issue).or_else(|| {
+                skip(what, &raw.get());
+                None
+            }),
+            Err(error) => {
+                skip(what, &error);
+                None
+            }
+        };
     let parent = parent
-        .filter(|value| !value.is_null())
-        .and_then(|value| related_from(value, "parent"));
+        .filter(|raw| raw.get() != "null")
+        .and_then(|raw| related_from(&raw, "parent"));
     let children = subtasks
         .into_iter()
-        .filter_map(|value| related_from(value, "sub-task"))
+        .filter_map(|raw| related_from(&raw, "sub-task"))
         .collect();
     let links = issuelinks
         .into_iter()
-        .filter_map(|value| {
-            let parsed = IssueLink::deserialize(&value)
+        .filter_map(|raw| {
+            let parsed = serde_json::from_str::<IssueLink>(raw.get())
                 .ok()
                 .and_then(|link| ticket_link(site, link));
             if parsed.is_none() {
-                skip("link", &value);
+                skip("link", &raw.get());
             }
             parsed
         })
@@ -545,7 +559,7 @@ mod tests {
                     category: StatusCategory::ToDo,
                     url: "https://your-domain.atlassian.net/browse/DEMO-57".to_owned(),
                     updated_at: "2026-12-08T07:30:00Z".parse().unwrap(),
-                    discussion: crate::domain::Discussion::default(),
+                    discussion: Discussion::default(),
                     relations: Relations::default(),
                 },
             ]

@@ -8,7 +8,7 @@
 
 use jiff::Timestamp;
 use serde_json::Value;
-use std::slice;
+use std::{fmt::Write, slice};
 
 /// The document `doc` as mrkdwn, with an empty line between blocks.
 #[must_use]
@@ -65,7 +65,11 @@ fn blocks(nodes: &[Value], out: &mut Vec<String>) {
             "bulletList" | "orderedList" => list(node, 0, out),
             "codeBlock" => {
                 out.push("```".to_owned());
-                out.push(escape(&plain(node)));
+                let mut raw = String::new();
+                push_plain(node, &mut raw);
+                let mut escaped = String::with_capacity(raw.len());
+                push_escaped(&mut escaped, &raw);
+                out.push(escaped);
                 out.push("```".to_owned());
             }
             "blockquote" => {
@@ -141,82 +145,165 @@ fn list(node: &Value, depth: usize, out: &mut Vec<String>) {
 }
 
 fn inline(nodes: &[Value]) -> String {
-    nodes.iter().map(inline_node).collect()
+    let mut out = String::new();
+    push_inline(nodes, &mut out);
+    out
 }
 
-fn inline_node(node: &Value) -> String {
+fn push_inline(nodes: &[Value], out: &mut String) {
+    for node in nodes {
+        push_inline_node(node, out);
+    }
+}
+
+fn push_inline_node(node: &Value, out: &mut String) {
     match kind(node) {
-        "text" => marked(node),
-        "hardBreak" => "\n".to_owned(),
+        "text" => push_marked(node, out),
+        "hardBreak" => out.push('\n'),
         "mention" => {
             let name = attr(node, "text").unwrap_or("someone");
-            escape(&format!("@{}", name.trim_start_matches('@')))
+            out.push('@');
+            push_escaped(out, name.trim_start_matches('@'));
         }
-        "emoji" => escape(
+        "emoji" => push_escaped(
+            out,
             attr(node, "text")
                 .or_else(|| attr(node, "shortName"))
                 .unwrap_or_default(),
         ),
         "inlineCard" | "blockCard" | "embedCard" => {
-            attr(node, "url").map_or_else(String::new, |url| format!("<{}>", escape(url)))
+            if let Some(url) = attr(node, "url") {
+                out.push('<');
+                push_escaped(out, url);
+                out.push('>');
+            }
         }
-        "status" => escape(attr(node, "text").unwrap_or_default()),
-        "date" => attr(node, "timestamp")
-            .and_then(|millis| millis.parse().ok())
-            .and_then(|millis| Timestamp::from_millisecond(millis).ok())
-            .map_or_else(String::new, |at| at.strftime("%Y-%m-%d").to_string()),
-        _ => inline(children(node)),
+        "status" => push_escaped(out, attr(node, "text").unwrap_or_default()),
+        "date" => {
+            if let Some(at) = attr(node, "timestamp")
+                .and_then(|millis| millis.parse().ok())
+                .and_then(|millis| Timestamp::from_millisecond(millis).ok())
+            {
+                let _ = write!(out, "{}", at.strftime("%Y-%m-%d"));
+            }
+        }
+        _ => push_inline(children(node), out),
     }
 }
 
 /// A text node with its marks as mrkdwn markers. Spaces stay outside the
 /// markers, where Slack's parser expects them.
-fn marked(node: &Value) -> String {
-    let text = escape(node.get("text").and_then(Value::as_str).unwrap_or_default());
-    let core = text.trim();
-    if core.is_empty() {
-        return text;
-    }
-    let lead_len = text.len().saturating_sub(text.trim_start().len());
-    let (lead, rest) = text.split_at_checked(lead_len).unwrap_or(("", &text));
-    let trail = rest.get(core.len()..).unwrap_or_default();
-    let marks: Vec<&Value> = node
+fn push_marked(node: &Value, out: &mut String) {
+    let raw = node.get("text").and_then(Value::as_str).unwrap_or_default();
+    let marks = node
         .get("marks")
         .and_then(Value::as_array)
-        .map_or_else(Vec::new, |marks| marks.iter().collect());
-    let has = |name: &str| marks.iter().any(|mark| kind(mark) == name);
-    let mut wrapped = if has("code") {
-        format!("`{core}`")
-    } else {
-        core.to_owned()
-    };
-    if let Some(href) = marks
-        .iter()
-        .find(|mark| kind(mark) == "link")
-        .and_then(|mark| attr(mark, "href"))
-    {
-        wrapped = format!("<{}|{wrapped}>", escape(href));
+        .map_or(&[][..], Vec::as_slice);
+    if marks.is_empty() {
+        push_escaped(out, raw);
+        return;
     }
-    for (name, marker) in [("strike", '~'), ("em", '_'), ("strong", '*')] {
-        if has(name) && !has("code") {
-            wrapped = format!("{marker}{wrapped}{marker}");
+
+    let mut code = false;
+    let mut strike = false;
+    let mut em = false;
+    let mut strong = false;
+    let mut href: Option<&str> = None;
+    for mark in marks {
+        match kind(mark) {
+            "code" => code = true,
+            "strike" => strike = true,
+            "em" => em = true,
+            "strong" => strong = true,
+            "link" if href.is_none() => href = attr(mark, "href"),
+            _ => {}
         }
     }
-    format!("{lead}{wrapped}{trail}")
+    if !code && !strike && !em && !strong && href.is_none() {
+        push_escaped(out, raw);
+        return;
+    }
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        push_escaped(out, raw);
+        return;
+    }
+    let lead_len = raw.len().saturating_sub(raw.trim_start().len());
+    let (lead, rest) = raw.split_at_checked(lead_len).unwrap_or(("", raw));
+    let trail = rest.get(trimmed.len()..).unwrap_or_default();
+
+    out.push_str(lead);
+    if !code {
+        if strong {
+            out.push('*');
+        }
+        if em {
+            out.push('_');
+        }
+        if strike {
+            out.push('~');
+        }
+    }
+    if let Some(href) = href {
+        out.push('<');
+        push_escaped(out, href);
+        out.push('|');
+    }
+    if code {
+        out.push('`');
+        push_escaped(out, trimmed);
+        out.push('`');
+    } else {
+        push_escaped(out, trimmed);
+    }
+    if href.is_some() {
+        out.push('>');
+    }
+    if !code {
+        if strike {
+            out.push('~');
+        }
+        if em {
+            out.push('_');
+        }
+        if strong {
+            out.push('*');
+        }
+    }
+    out.push_str(trail);
 }
 
 /// The text of every node under `node`, for code blocks.
-fn plain(node: &Value) -> String {
+fn push_plain(node: &Value, out: &mut String) {
     if let Some(text) = node.get("text").and_then(Value::as_str) {
-        return text.to_owned();
+        out.push_str(text);
+        return;
     }
-    children(node).iter().map(plain).collect()
+    for child in children(node) {
+        push_plain(child, out);
+    }
 }
 
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+fn push_escaped(out: &mut String, text: &str) {
+    let mut rest = text;
+    while let Some(pos) = rest.find(['&', '<', '>']) {
+        out.push_str(rest.get(..pos).unwrap_or_default());
+        let after = rest.get(pos..).unwrap_or_default();
+        if let Some(tail) = after.strip_prefix('&') {
+            out.push_str("&amp;");
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix('<') {
+            out.push_str("&lt;");
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix('>') {
+            out.push_str("&gt;");
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    out.push_str(rest);
 }
 
 #[cfg(test)]
@@ -225,6 +312,12 @@ mod tests {
     use crate::mrkdwn;
     use rstest::rstest;
     use serde_json::json;
+
+    fn inline_node(node: &Value) -> String {
+        let mut out = String::new();
+        push_inline_node(node, &mut out);
+        out
+    }
 
     /// A node of `kind` holding `content`.
     fn node(kind: &str, content: Value) -> Value {
