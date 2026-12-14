@@ -19,6 +19,9 @@ use std::{
 };
 
 const SERVICE: &str = "tocca";
+/// Names another Keychain service in a debug build, so development never
+/// touches the real tokens
+const SERVICE_VAR: &str = "TOCCA_KEYCHAIN_SERVICE";
 const SECURITY: &str = "/usr/bin/security";
 /// `security` exits with this when no matching item exists.
 const ITEM_NOT_FOUND: i32 = 44;
@@ -27,6 +30,7 @@ const ITEM_NOT_FOUND: i32 = 44;
 pub struct LoginKeychain {
     program: PathBuf,
     keychain: PathBuf,
+    service: String,
 }
 
 impl LoginKeychain {
@@ -37,9 +41,11 @@ impl LoginKeychain {
     /// Returns a credential error if the home directory is unavailable.
     pub fn open() -> Result<Self, SecretError> {
         let home = env::home_dir().ok_or(SecretError::NoHomeDirectory)?;
+        let service = service(env::var(SERVICE_VAR).ok(), cfg!(debug_assertions))?;
         Ok(Self {
             program: PathBuf::from(SECURITY),
             keychain: home.join("Library/Keychains/login.keychain-db"),
+            service,
         })
     }
 
@@ -48,7 +54,7 @@ impl LoginKeychain {
             .args([
                 "find-generic-password",
                 "-s",
-                SERVICE,
+                &self.service,
                 "-a",
                 kind.account(),
                 "-w",
@@ -89,7 +95,8 @@ impl SecretStore for LoginKeychain {
             });
         }
         let command = format!(
-            "add-generic-password -U -s {SERVICE} -a {} -w \"{value}\" \"{}\"\n",
+            "add-generic-password -U -s {} -a {} -w \"{value}\" \"{}\"\n",
+            self.service,
             kind.account(),
             self.keychain.display(),
         );
@@ -121,6 +128,27 @@ impl SecretStore for LoginKeychain {
     }
 }
 
+/// A service name that needs no quoting in a `security -i` command
+/// The Keychain service: the `requested` override in a `debug` build,
+/// otherwise the real one
+///
+/// An override that is not a service name is refused rather than ignored, so
+/// a typo cannot point development at the real tokens.
+fn service(requested: Option<String>, debug: bool) -> Result<String, SecretError> {
+    match requested {
+        Some(requested) if debug && is_service_name(&requested) => Ok(requested),
+        Some(_) if debug => Err(SecretError::InvalidService),
+        _ => Ok(SERVICE.to_owned()),
+    }
+}
+
+fn is_service_name(service: &str) -> bool {
+    !service.is_empty()
+        && service
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
 fn keychain_error(operation: &'static str, kind: TokenKind, output: &Output) -> SecretError {
     SecretError::Keychain {
         operation,
@@ -136,6 +164,26 @@ mod tests {
     use rstest::{fixture, rstest};
     use std::{assert_matches, fs, os::unix::fs::PermissionsExt, path::Path};
     use tempfile::TempDir;
+
+    #[rstest]
+    #[case::unset(None, true, Ok("tocca"))]
+    #[case::override_in_debug(Some("tocca-dev"), true, Ok("tocca-dev"))]
+    #[case::ignored_in_release(Some("tocca-dev"), false, Ok("tocca"))]
+    #[case::invalid_in_release(Some("dev/settings"), false, Ok("tocca"))]
+    #[case::invalid_in_debug(Some("dev/settings"), true, Err(()))]
+    #[case::empty_in_debug(Some(""), true, Err(()))]
+    fn a_service_override_applies_only_to_debug_builds(
+        #[case] requested: Option<&str>,
+        #[case] debug: bool,
+        #[case] expected: Result<&str, ()>,
+    ) {
+        let chosen = service(requested.map(str::to_owned), debug);
+
+        match expected {
+            Ok(name) => assert_eq!(assert_ok!(chosen), name),
+            Err(()) => assert_matches!(chosen, Err(SecretError::InvalidService)),
+        }
+    }
 
     /// A stand-in for `security` that keeps one item per account as a file,
     /// and logs its arguments and stdin so tests can see what it was given.
@@ -174,6 +222,7 @@ esac
         LoginKeychain {
             program: dir.join("security"),
             keychain: dir.join("login.keychain-db"),
+            service: SERVICE.to_owned(),
         }
     }
 
@@ -226,6 +275,7 @@ esac
         let store = LoginKeychain {
             program: dir.path().join("missing-security"),
             keychain: dir.path().join("login.keychain-db"),
+            service: SERVICE.to_owned(),
         };
         let error = assert_err!(store.read(TokenKind::Slack));
         assert_matches!(error, SecretError::KeychainTool { .. });

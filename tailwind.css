@@ -888,6 +888,133 @@
     }
   }
 
+  /* The Settings screen: rows with the label on the left and the control on
+     the right, as in t3code's settings, separated by space instead of lines */
+  .settings-heading {
+    padding: 20px 4px 4px;
+    color: var(--color-text);
+    font-weight: 600;
+  }
+  .settings-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 320px);
+    align-items: start;
+    gap: 4px 24px;
+    padding: 5px 4px;
+  }
+  .settings-label {
+    display: block;
+    padding-top: 4px;
+    color: var(--color-text);
+  }
+  .settings-hint {
+    color: var(--color-muted);
+    font-size: 12px;
+  }
+  .settings-control {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .settings-input {
+    width: 100%;
+    height: 28px;
+    min-width: 0;
+    padding: 0 8px;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 6px;
+    background: var(--color-control);
+    color: var(--color-text);
+    font: inherit;
+  }
+  .settings-input::placeholder {
+    color: var(--color-muted);
+    opacity: 0.75;
+  }
+  .settings-input[aria-invalid="true"],
+  .weekdays[aria-invalid="true"] {
+    border-color: var(--color-pr-closed);
+  }
+  .settings-value {
+    overflow: hidden;
+    padding-top: 4px;
+    color: var(--color-sidebar-muted);
+    font: 12px var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .settings-error {
+    color: var(--color-pr-closed);
+    font-size: 12px;
+  }
+  .settings-ok {
+    color: var(--color-ok);
+    font-size: 12px;
+  }
+  .settings-bar {
+    position: sticky;
+    bottom: 0;
+    padding: 8px 0;
+    border-top: 1px solid var(--color-border-strong);
+    background: var(--color-canvas);
+  }
+  .weekdays {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: var(--color-control);
+  }
+  .weekdays > button {
+    padding: 2px 0;
+    border-radius: 6px;
+    color: var(--color-muted);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .weekdays > [aria-pressed="true"] {
+    background: var(--color-control-hover);
+    color: var(--color-text);
+  }
+  .switch {
+    position: relative;
+    width: 28px;
+    height: 16px;
+    margin-top: 6px;
+    border-radius: 8px;
+    background: var(--color-control-hover);
+    cursor: pointer;
+    transition: background-color 120ms ease-out;
+  }
+  .switch::after {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--color-sidebar-muted);
+    content: "";
+    transition:
+      translate 160ms var(--ease-quiet),
+      background-color 120ms ease-out;
+  }
+  .switch[aria-checked="true"] {
+    background: var(--color-accent);
+  }
+  .switch[aria-checked="true"]::after {
+    translate: 12px 0;
+    background: #fff;
+  }
+  @media (max-width: 560px) {
+    .settings-row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
   /* A shelf's header in the bottom bar, as t3code draws its section
      headers: the name, a count, and a chevron that turns down while open */
   .shelf-toggle {

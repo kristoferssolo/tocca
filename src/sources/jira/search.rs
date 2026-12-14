@@ -360,6 +360,8 @@ struct StatusCategoryRef {
 #[serde(rename_all = "camelCase")]
 pub struct Myself {
     pub account_id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 /// Stands in for the ticket `key` the user added when Jira does not return

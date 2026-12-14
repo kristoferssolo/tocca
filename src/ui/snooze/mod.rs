@@ -1,7 +1,7 @@
 //! Snoozing an item: the menu of presets off each snooze button, the custom
-//! snooze dialog, and the editor for the presets. Behavior and copy follow
-//! t3code's snooze menu, `CustomSnoozeDialog`, and snooze options setting;
-//! [`presets`] holds the ported time logic and its license.
+//! snooze dialog, and the editor for the presets in Settings. Behavior and
+//! copy follow t3code's snooze menu, `CustomSnoozeDialog`, and snooze options
+//! setting; [`presets`] holds the ported time logic and its license.
 
 pub mod presets;
 
@@ -10,6 +10,7 @@ use crate::{
     ui::{
         AppState,
         icons::{Glyph, Icon},
+        settings::SNOOZE_ID,
     },
 };
 use dioxus::{core::spawn_forever, prelude::*};
@@ -27,8 +28,6 @@ const SAVE_PRESETS_SCRIPT: &str = "localStorage.setItem('tocca.snooze-presets', 
 
 /// The custom snooze dialog's first field, focused when it opens
 const CUSTOM_FIRST_FIELD: &str = "custom-snooze-date";
-/// The snooze options editor, focused when the dialog opens it
-const OPTIONS_ID: &str = "snooze-options";
 
 const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
 
@@ -414,8 +413,7 @@ fn CustomSnoozeDialog(thread: ThreadId) -> Element {
                         class: "btn-text mr-auto",
                         onclick: move |_| {
                             close();
-                            app.snooze_options.set(true);
-                            focus_after_render(OPTIONS_ID.to_owned());
+                            app.settings.show(Some(SNOOZE_ID));
                         },
                         "Edit snooze options"
                     }
@@ -439,25 +437,14 @@ fn capitalized(word: &str) -> String {
     })
 }
 
-/// The snooze options editor, while it is open.
+/// The Snooze section of Settings: edits the snooze menu's presets, and
+/// every change saves at once, apart from config.toml. Rows sort like the
+/// menu when the section opens and then stay put, so a row never moves under
+/// the pointer. Each row keeps a key, so its field state stays with it when
+/// another row goes.
 #[component]
-pub fn SnoozeOptionsSlot() -> Element {
+pub fn SnoozeOptions() -> Element {
     let app = use_context::<AppState>();
-    if !(app.snooze_options)() {
-        return rsx! {};
-    }
-    rsx! {
-        SnoozeOptions {}
-    }
-}
-
-/// Edits the snooze menu's presets; every change saves at once. Rows sort
-/// like the menu when the editor opens and then stay put, so a row never
-/// moves under the pointer. Each row keeps a key, so its field state stays
-/// with it when another row goes.
-#[component]
-fn SnoozeOptions() -> Element {
-    let mut app = use_context::<AppState>();
     let mut rows = use_signal(|| {
         let mut rows = app
             .snooze_presets
@@ -470,6 +457,28 @@ fn SnoozeOptions() -> Element {
         rows
     });
     let mut next_key = use_signal(|| rows.peek().len());
+    // The presets load from the webview after the app starts, perhaps after
+    // this section first renders on first run, so the rows follow them.
+    use_effect(move || {
+        let stored = app.snooze_presets.read().clone();
+        let shown = rows
+            .peek()
+            .iter()
+            .map(|&(_, preset)| preset)
+            .collect::<Vec<_>>();
+        if presets::same_presets(&shown, &stored) {
+            return;
+        }
+        let first = *next_key.peek();
+        next_key.set(first.saturating_add(stored.len()));
+        let mut fresh = stored
+            .into_iter()
+            .enumerate()
+            .map(|(index, preset)| (first.saturating_add(index), preset))
+            .collect::<Vec<_>>();
+        presets::sort_rows(&mut fresh, &local_now());
+        rows.set(fresh);
+    });
     let mut fresh_key = move || {
         let key = next_key();
         next_key.set(key.saturating_add(1));
@@ -487,38 +496,26 @@ fn SnoozeOptions() -> Element {
     let full = list.len() >= MAX_PRESETS;
     let changed = !presets::same_presets(&list, &DEFAULT_PRESETS);
     rsx! {
-        section {
-            id: OPTIONS_ID,
-            class: "fade-in work-detail mb-4 ml-1.5 outline-none",
-            tabindex: "-1",
-            aria_label: "Snooze options",
-            div { class: "flex items-center gap-2.5 pb-1",
-                h2 { class: "font-semibold text-text", "Snooze options" }
-                span { class: "ml-auto flex items-center gap-1.5",
-                    if changed {
-                        button {
-                            r#type: "button",
-                            class: "btn",
-                            onclick: move |_| {
-                                let mut defaults = DEFAULT_PRESETS
-                                    .into_iter()
-                                    .map(|preset| (fresh_key(), preset))
-                                    .collect::<Vec<_>>();
-                                presets::sort_rows(&mut defaults, &local_now());
-                                save(defaults);
-                            },
-                            "Reset"
-                        }
-                    }
+        section { class: "pb-4", aria_label: "Snooze options",
+            div { class: "flex items-center gap-2.5",
+                h2 { class: "settings-heading", "Snooze" }
+                if changed {
                     button {
                         r#type: "button",
-                        class: "btn",
-                        onclick: move |_| app.snooze_options.set(false),
-                        "Done"
+                        class: "btn btn-small ml-auto mt-3",
+                        onclick: move |_| {
+                            let mut defaults = DEFAULT_PRESETS
+                                .into_iter()
+                                .map(|preset| (fresh_key(), preset))
+                                .collect::<Vec<_>>();
+                            presets::sort_rows(&mut defaults, &local_now());
+                            save(defaults);
+                        },
+                        "Reset"
                     }
                 }
             }
-            ul { class: "snooze-rows",
+            ul { class: "snooze-rows px-1",
                 for (index, (key, preset)) in shown.iter().copied().enumerate() {
                     PresetRow {
                         key: "{key}",
@@ -542,8 +539,8 @@ fn SnoozeOptions() -> Element {
                     }
                 }
             }
-            p { class: "pt-1 text-xs text-muted", "Menu now: {summary}" }
-            div { class: "flex items-center gap-2 pt-1 text-xs text-muted",
+            p { class: "px-1 pt-1 text-xs text-muted", "Menu now: {summary}" }
+            div { class: "flex items-center gap-2 px-1 pt-1 text-xs text-muted",
                 button {
                     r#type: "button",
                     class: "btn-text",
@@ -749,8 +746,10 @@ mod tests {
             threads: Arc::from(Vec::new()),
             sources: Vec::new(),
             setup: Vec::new(),
+            needs_config: false,
             fixtures: false,
             mention_names: Vec::new(),
+            generation: 0,
         });
         *handle.borrow_mut() = Some(state);
         view()
@@ -833,11 +832,11 @@ mod tests {
         assert!(!html.contains(r#"role="menu""#), "{html}");
     }
 
-    /// The row menu, shown while the editor flag is off, to stand in for a
-    /// row that leaves and comes back
+    /// The row menu, shown while Settings is closed, to stand in for a row
+    /// that leaves and comes back
     fn leaving_row() -> Element {
         let state = use_context::<AppState>();
-        if (state.snooze_options)() {
+        if (state.settings.open)() {
             return rsx! {};
         }
         row_menu()
@@ -848,29 +847,34 @@ mod tests {
         let mut screen = Screen::new(leaving_row);
         let open = screen.after(|mut state| state.snooze_menu.set(Some("menu".to_owned())));
         assert!(open.contains(r#"role="menu""#), "{open}");
-        screen.after(|mut state| state.snooze_options.set(true));
-        let back = screen.after(|mut state| state.snooze_options.set(false));
+        screen.after(|mut state| state.settings.open.set(true));
+        let back = screen.after(|mut state| state.settings.open.set(false));
         assert!(back.contains("aria-expanded=false"), "{back}");
         assert!(!back.contains(r#"role="menu""#), "{back}");
     }
 
+    /// The editor, mounted while Settings is open, as the screen mounts it
     fn editor() -> Element {
+        let state = use_context::<AppState>();
+        if !(state.settings.open)() {
+            return rsx! {};
+        }
         rsx! {
-            SnoozeOptionsSlot {}
+            SnoozeOptions {}
         }
     }
 
     #[test]
     fn the_editor_offers_reset_only_for_changed_presets_and_stops_at_the_limit() {
         let mut screen = Screen::new(editor);
-        let defaults = screen.after(|mut state| state.snooze_options.set(true));
+        let defaults = screen.after(|mut state| state.settings.open.set(true));
         assert!(defaults.contains("Snooze options"), "{defaults}");
         assert!(!defaults.contains(">Reset<"), "{defaults}");
         assert!(defaults.contains("Menu now: "), "{defaults}");
         assert!(!defaults.contains("Up to 8 options"), "{defaults}");
 
         let full = screen.after(|mut state| {
-            state.snooze_options.set(false);
+            state.settings.open.set(false);
             state.snooze_presets.set(
                 (1..=8)
                     .map(|hours| SnoozePreset::After {
@@ -880,11 +884,24 @@ mod tests {
             );
         });
         assert!(!full.contains("Snooze options"), "{full}");
-        let full = screen.after(|mut state| state.snooze_options.set(true));
+        let full = screen.after(|mut state| state.settings.open.set(true));
         assert!(full.contains(">Reset<"), "{full}");
         assert!(full.contains("Up to 8 options"), "{full}");
         assert!(full.contains("disabled"), "{full}");
         assert_eq!(full.matches(r#"role="group""#).count(), 8, "{full}");
+    }
+
+    #[test]
+    fn the_editor_follows_presets_that_load_after_it_opens() {
+        let mut screen = Screen::new(editor);
+        let defaults = screen.after(|mut state| state.settings.open.set(true));
+        assert!(!defaults.contains(">Reset<"), "{defaults}");
+
+        screen.after(durations);
+        let loaded = screen.after(|_| {});
+
+        assert_eq!(loaded.matches(r#"role="group""#).count(), 2, "{loaded}");
+        assert!(loaded.contains(">Reset<"), "{loaded}");
     }
 
     #[test]
@@ -895,7 +912,7 @@ mod tests {
                 SnoozePreset::After { minutes: 60 },
                 SnoozePreset::After { minutes: 60 },
             ]);
-            state.snooze_options.set(true);
+            state.settings.open.set(true);
         });
         assert!(html.contains("Duplicate of an option above"), "{html}");
         assert!(

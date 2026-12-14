@@ -184,6 +184,19 @@ impl JiraClient {
             .collect())
     }
 
+    /// The display name of the signed-in account, or its id when Jira gives
+    /// no name. One read-only request, which checks the site and token.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JiraError`] if the request fails or Jira refuses it.
+    pub async fn signed_in_as(&self) -> Result<String, JiraError> {
+        let myself: Myself = self
+            .send_for_json(self.http.get(self.url(MYSELF_PATH)))
+            .await?;
+        Ok(myself.display_name.unwrap_or(myself.account_id))
+    }
+
     /// The signed-in account's id, asked of Jira once
     async fn account_id(&self) -> Result<&str, JiraError> {
         if let Some(id) = self.account_id.get() {

@@ -14,6 +14,7 @@ use crate::{
 use dioxus::logger::tracing::warn;
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use reqwest::{Client, StatusCode};
+use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashSet},
     time::Duration,
@@ -128,6 +129,20 @@ impl GitHubClient {
             ticket_projects,
             staging_workflow: None,
         })
+    }
+
+    /// The login the token signs in as, through one read-only REST request
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when GitHub refuses the token or cannot be reached.
+    pub async fn signed_in_as(&self) -> Result<String, GitHubError> {
+        #[derive(Deserialize)]
+        struct Viewer {
+            login: String,
+        }
+        let viewer: Viewer = self.graphql.get(["user"], &[]).await?;
+        Ok(viewer.login)
     }
 
     /// Tracks merged PRs into the default branch through successful push

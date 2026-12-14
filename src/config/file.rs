@@ -23,13 +23,14 @@ const JIRA_DONE_DAYS: u32 = 14;
 const GITHUB_MERGED_DAYS: u32 = 14;
 const SLACK_LOOKBACK_DAYS: u32 = 7;
 const POLL_INTERVAL_SECONDS: u64 = 300;
+const MISSING: &str = "required setting is missing";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FileConfig {
-    jira: Jira,
-    github: GitHub,
-    slack: Slack,
+    jira: Option<Jira>,
+    github: Option<GitHub>,
+    slack: Option<Slack>,
     poll_interval_seconds: Option<u64>,
     database_path: Option<String>,
     #[serde(default)]
@@ -40,6 +41,38 @@ pub(super) struct FileConfig {
     auto_settle: AutoSettle,
     #[serde(default)]
     standup: Standup,
+}
+
+/// Collects field errors so that validation reports every problem at once
+pub(super) struct Checks<'a> {
+    path: &'a Path,
+    errors: Vec<ConfigError>,
+}
+
+impl<'a> Checks<'a> {
+    const fn new(path: &'a Path) -> Self {
+        Self {
+            path,
+            errors: Vec::new(),
+        }
+    }
+
+    /// Keeps the error of `result`, if any, and passes its value on
+    fn take<T>(&mut self, result: Result<T, ConfigError>) -> Option<T> {
+        result.map_err(|error| self.errors.push(error)).ok()
+    }
+
+    fn invalid(&mut self, field: &str, reason: &'static str) {
+        self.errors.push(invalid(self.path, field, reason));
+    }
+
+    /// The value of a required setting, or an error when it is missing
+    fn required(&mut self, field: &str, value: Option<String>) -> Option<String> {
+        if value.is_none() {
+            self.invalid(field, MISSING);
+        }
+        value
+    }
 }
 
 impl FileConfig {
@@ -56,20 +89,8 @@ impl FileConfig {
             // TOML diagnostics can include raw values and whole source lines.
             let field = error.path().to_string();
             let field = field.trim_matches('.');
-            let message = error.inner().message();
-            if let Some(name) = message
-                .strip_prefix("missing field `")
-                .and_then(|message| message.strip_suffix('`'))
-            {
-                let field = if field.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{field}.{name}")
-                };
-                return invalid(path, &field, "required setting is missing");
-            }
             let field = if field.is_empty() { "config" } else { field };
-            let reason = if message.starts_with("unknown field ") {
+            let reason = if error.inner().message().starts_with("unknown field ") {
                 "unknown setting"
             } else {
                 "invalid type or value"
@@ -78,35 +99,70 @@ impl FileConfig {
         })
     }
 
+    /// The validated config, or the first problem in file order
     pub(super) fn validate(self, path: &Path) -> Result<Config, ConfigError> {
+        self.check(path).map_err(|errors| {
+            errors
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| invalid(path, "config", "invalid type or value"))
+        })
+    }
+
+    /// The validated config, or every problem in file order
+    pub(super) fn check(self, path: &Path) -> Result<Config, Vec<ConfigError>> {
+        let mut checks = Checks::new(path);
+        let config = self.check_with(&mut checks);
+        match config {
+            Some(config) if checks.errors.is_empty() => Ok(config),
+            _ => Err(checks.errors),
+        }
+    }
+
+    fn check_with(self, checks: &mut Checks<'_>) -> Option<Config> {
+        let path = checks.path;
         let poll_seconds = self.poll_interval_seconds.unwrap_or(POLL_INTERVAL_SECONDS);
         if poll_seconds == 0 {
-            return Err(invalid(path, "poll_interval_seconds", "must be positive"));
+            checks.invalid("poll_interval_seconds", "must be positive");
         }
-        let database_path = match self.database_path {
-            Some(value) => resolve_path(path, "database_path", &value)?,
-            None => {
-                home_dir("database_path")?.join("Library/Application Support/tocca/tocca.sqlite3")
-            }
-        };
-        let jira = self.jira.validate(path)?;
-        let github = self.github.validate(path)?;
-        let slack = self.slack.validate(path)?;
-        let (workflow, staging_workflow) = self.workflow.validate(path)?;
-        let mention_names = mention_names(path, self.mention_names, &github.login)?;
-        Ok(Config {
-            jira,
-            github,
-            slack,
+        let database_path = checks.take(self.database_path.map_or_else(
+            || {
+                home_dir("database_path")
+                    .map(|home| home.join("Library/Application Support/tocca/tocca.sqlite3"))
+            },
+            |value| resolve_path(path, "database_path", &value),
+        ));
+        let jira = required_table(checks, "jira", self.jira).and_then(|jira| jira.check(checks));
+        let github =
+            required_table(checks, "github", self.github).and_then(|github| github.check(checks));
+        let slack =
+            required_table(checks, "slack", self.slack).and_then(|slack| slack.check(checks));
+        let workflow = self.workflow.check(checks);
+        let mention_names = github
+            .as_ref()
+            .and_then(|github| checks.take(mention_names(path, self.mention_names, &github.login)));
+        let standup = self.standup.check(checks);
+        let (workflow, staging_workflow) = workflow?;
+        Some(Config {
+            jira: jira?,
+            github: github?,
+            slack: slack?,
             workflow,
             staging_workflow,
             auto_settle: self.auto_settle.into(),
             poll_interval: Duration::from_secs(poll_seconds),
-            database_path,
-            standup: self.standup.validate(path)?,
-            mention_names,
+            database_path: database_path?,
+            standup: standup?,
+            mention_names: mention_names?,
         })
     }
+}
+
+fn required_table<T>(checks: &mut Checks<'_>, field: &str, table: Option<T>) -> Option<T> {
+    if table.is_none() {
+        checks.invalid(field, MISSING);
+    }
+    table
 }
 
 /// The configured names without a leading `@`, then the GitHub login
@@ -132,98 +188,111 @@ fn mention_names(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Jira {
-    site_url: String,
-    account_email: String,
+    site_url: Option<String>,
+    account_email: Option<String>,
     #[serde(default)]
     project_prefixes: Vec<String>,
     done_within_days: Option<u32>,
 }
 
 impl Jira {
-    fn validate(self, path: &Path) -> Result<JiraConfig, ConfigError> {
-        let site_url = http_url(path, "jira.site_url", &self.site_url)?;
-        let valid_email = self
-            .account_email
-            .split_once('@')
-            .is_some_and(|(local, domain)| {
-                !local.is_empty() && !domain.is_empty() && !domain.contains('@')
-            })
-            && !self.account_email.contains(char::is_whitespace);
-        if !valid_email || self.account_email.contains(char::is_control) {
-            return Err(invalid(
-                path,
-                "jira.account_email",
-                "expected an email address",
-            ));
-        }
+    fn check(self, checks: &mut Checks<'_>) -> Option<JiraConfig> {
+        let path = checks.path;
+        let site_url = checks
+            .required("jira.site_url", self.site_url)
+            .and_then(|url| checks.take(http_url(path, "jira.site_url", &url)));
+        let account_email = checks
+            .required("jira.account_email", self.account_email)
+            .filter(|email| {
+                let valid = is_email(email);
+                if !valid {
+                    checks.invalid("jira.account_email", "expected an email address");
+                }
+                valid
+            });
         let mut project_prefixes = self.project_prefixes;
         for prefix in &mut project_prefixes {
             prefix.make_ascii_uppercase();
-            if TicketKey::parse(&format!("{prefix}-1")).is_none() {
-                return Err(invalid(
-                    path,
-                    "jira.project_prefixes",
-                    "each prefix must start with an ASCII letter and contain only letters or digits",
-                ));
-            }
         }
-        Ok(JiraConfig {
-            site_url,
-            account_email: self.account_email,
+        if project_prefixes
+            .iter()
+            .any(|prefix| TicketKey::parse(&format!("{prefix}-1")).is_none())
+        {
+            checks.invalid(
+                "jira.project_prefixes",
+                "each prefix must start with an ASCII letter and contain only letters or digits",
+            );
+        }
+        let done_within_days = checks.take(positive_days(
+            path,
+            "jira.done_within_days",
+            self.done_within_days.unwrap_or(JIRA_DONE_DAYS),
+        ));
+        Some(JiraConfig {
+            site_url: site_url?,
+            account_email: account_email?,
             project_prefixes,
-            done_within_days: positive_days(
-                path,
-                "jira.done_within_days",
-                self.done_within_days.unwrap_or(JIRA_DONE_DAYS),
-            )?,
+            done_within_days: done_within_days?,
         })
     }
+}
+
+fn is_email(value: &str) -> bool {
+    value.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+    }) && !value.contains(char::is_whitespace)
+        && !value.contains(char::is_control)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GitHub {
     api_base: Option<String>,
-    organization: String,
-    login: String,
+    organization: Option<String>,
+    login: Option<String>,
     merged_within_days: Option<u32>,
 }
 
 impl GitHub {
-    fn validate(self, path: &Path) -> Result<GitHubConfig, ConfigError> {
-        let api_base = http_url(
-            path,
-            "github.api_base",
-            self.api_base.as_deref().unwrap_or("https://api.github.com"),
-        )?;
-        if api_base.path().trim_end_matches('/').ends_with("/graphql") {
-            return Err(invalid(path, "github.api_base", "omit the /graphql suffix"));
-        }
-        for (field, value) in [
-            ("github.organization", &self.organization),
-            ("github.login", &self.login),
-        ] {
-            if value.is_empty()
-                || !value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            {
-                return Err(invalid(
-                    path,
-                    field,
-                    "expected a GitHub organization or login",
-                ));
-            }
-        }
-        Ok(GitHubConfig {
-            api_base,
-            organization: self.organization,
-            login: self.login,
-            merged_within_days: positive_days(
+    fn check(self, checks: &mut Checks<'_>) -> Option<GitHubConfig> {
+        let path = checks.path;
+        let api_base = checks
+            .take(http_url(
                 path,
-                "github.merged_within_days",
-                self.merged_within_days.unwrap_or(GITHUB_MERGED_DAYS),
-            )?,
+                "github.api_base",
+                self.api_base.as_deref().unwrap_or("https://api.github.com"),
+            ))
+            .filter(|url| {
+                let graphql = url.path().trim_end_matches('/').ends_with("/graphql");
+                if graphql {
+                    checks.invalid("github.api_base", "omit the /graphql suffix");
+                }
+                !graphql
+            });
+        let mut identity = |field: &str, value: Option<String>| {
+            checks.required(field, value).filter(|value| {
+                let valid = !value.is_empty()
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+                if !valid {
+                    checks.invalid(field, "expected a GitHub organization or login");
+                }
+                valid
+            })
+        };
+        let organization = identity("github.organization", self.organization);
+        let login = identity("github.login", self.login);
+        let merged_within_days = checks.take(positive_days(
+            path,
+            "github.merged_within_days",
+            self.merged_within_days.unwrap_or(GITHUB_MERGED_DAYS),
+        ));
+        Some(GitHubConfig {
+            api_base: api_base?,
+            organization: organization?,
+            login: login?,
+            merged_within_days: merged_within_days?,
         })
     }
 }
@@ -232,37 +301,50 @@ impl GitHub {
 #[serde(deny_unknown_fields)]
 struct Slack {
     api_base: Option<String>,
-    user_id: String,
-    review_channel_id: String,
+    user_id: Option<String>,
+    review_channel_id: Option<String>,
     lookback_days: Option<u32>,
 }
 
 impl Slack {
-    fn validate(self, path: &Path) -> Result<SlackConfig, ConfigError> {
-        let api_base = http_url(
+    fn check(self, checks: &mut Checks<'_>) -> Option<SlackConfig> {
+        let path = checks.path;
+        let api_base = checks.take(http_url(
             path,
             "slack.api_base",
             self.api_base.as_deref().unwrap_or("https://slack.com/api"),
-        )?;
-        if !is_slack_id(&self.user_id, ['U', 'W']) {
-            return Err(invalid(path, "slack.user_id", "expected a Slack user ID"));
-        }
-        if !is_slack_id(&self.review_channel_id, ['C', 'G']) {
-            return Err(invalid(
-                path,
-                "slack.review_channel_id",
-                "expected a Slack channel ID",
-            ));
-        }
-        Ok(SlackConfig {
-            api_base,
-            user_id: self.user_id,
-            review_channel_id: self.review_channel_id,
-            lookback_days: positive_days(
-                path,
-                "slack.lookback_days",
-                self.lookback_days.unwrap_or(SLACK_LOOKBACK_DAYS),
-            )?,
+        ));
+        let mut slack_id = |field: &str, value: Option<String>, prefixes, reason| {
+            checks.required(field, value).filter(|id| {
+                let valid = is_slack_id(id, prefixes);
+                if !valid {
+                    checks.invalid(field, reason);
+                }
+                valid
+            })
+        };
+        let user_id = slack_id(
+            "slack.user_id",
+            self.user_id,
+            ['U', 'W'],
+            "expected a Slack user ID",
+        );
+        let review_channel_id = slack_id(
+            "slack.review_channel_id",
+            self.review_channel_id,
+            ['C', 'G'],
+            "expected a Slack channel ID",
+        );
+        let lookback_days = checks.take(positive_days(
+            path,
+            "slack.lookback_days",
+            self.lookback_days.unwrap_or(SLACK_LOOKBACK_DAYS),
+        ));
+        Some(SlackConfig {
+            api_base: api_base?,
+            user_id: user_id?,
+            review_channel_id: review_channel_id?,
+            lookback_days: lookback_days?,
         })
     }
 }
@@ -278,26 +360,51 @@ struct Workflow {
 }
 
 impl Workflow {
-    fn validate(self, path: &Path) -> Result<(WorkflowConfig, Option<String>), ConfigError> {
+    fn check(self, checks: &mut Checks<'_>) -> Option<(WorkflowConfig, Option<String>)> {
         let defaults = WorkflowConfig::default();
-        let review_status = self.review_status.unwrap_or(defaults.review_status);
-        let after_merge_status = self
-            .after_merge_status
-            .unwrap_or(defaults.after_merge_status);
-        nonblank(path, "workflow.review_status", &review_status)?;
-        nonblank(path, "workflow.after_merge_status", &after_merge_status)?;
-        if let Some(staging) = &self.staging {
-            nonblank(path, "workflow.staging_workflow", staging)?;
-        }
-        let start_status = self.start_status.unwrap_or(defaults.start_status);
-        nonblank(path, "workflow.start_status", &start_status)?;
+        let review_status = status(
+            checks,
+            "workflow.review_status",
+            self.review_status,
+            defaults.review_status,
+        );
+        let after_merge_status = status(
+            checks,
+            "workflow.after_merge_status",
+            self.after_merge_status,
+            defaults.after_merge_status,
+        );
+        let staging_ok = self.staging.as_ref().is_none_or(|staging| {
+            checks
+                .take(nonblank(checks.path, "workflow.staging_workflow", staging))
+                .is_some()
+        });
+        let start_status = status(
+            checks,
+            "workflow.start_status",
+            self.start_status,
+            defaults.start_status,
+        );
         let workflow = WorkflowConfig {
-            review_status,
-            after_merge_status,
-            start_status,
+            review_status: review_status?,
+            after_merge_status: after_merge_status?,
+            start_status: start_status?,
         };
-        Ok((workflow, self.staging))
+        staging_ok.then_some((workflow, self.staging))
     }
+}
+
+/// A workflow status name, or `default` when unset
+fn status(
+    checks: &mut Checks<'_>,
+    field: &str,
+    value: Option<String>,
+    default: String,
+) -> Option<String> {
+    let value = value.unwrap_or(default);
+    checks
+        .take(nonblank(checks.path, field, &value))
+        .map(|()| value)
 }
 
 #[derive(Default, Deserialize)]
@@ -326,47 +433,54 @@ struct Standup {
 }
 
 impl Standup {
-    fn validate(self, path: &Path) -> Result<StandupConfig, ConfigError> {
+    fn check(self, checks: &mut Checks<'_>) -> Option<StandupConfig> {
+        let path = checks.path;
         let weekdays = self.weekdays.map_or_else(
             || vec![Weekday::Monday, Weekday::Thursday],
             |days| days.into_iter().map(Weekday::from).collect(),
         );
         let mut seen = HashSet::with_capacity(weekdays.len());
-        if weekdays.is_empty() || !weekdays.iter().all(|day| seen.insert(*day)) {
-            return Err(invalid(
-                path,
+        let weekdays_ok = !weekdays.is_empty() && weekdays.iter().all(|day| seen.insert(*day));
+        if !weekdays_ok {
+            checks.invalid(
                 "standup.weekdays",
                 "expected at least one weekday without duplicates",
-            ));
+            );
         }
-        let local_time = match self.local_time {
-            Some(time) => time.parse().map_err(|_| {
-                invalid(
-                    path,
+        let local_time = self
+            .local_time
+            .map_or(Ok(Time::constant(10, 0, 0, 0)), |time| time.parse::<Time>())
+            .ok()
+            .or_else(|| {
+                checks.invalid(
                     "standup.local_time",
                     "expected a valid local time such as 09:30",
-                )
-            })?,
-            None => Time::constant(10, 0, 0, 0),
-        };
+                );
+                None
+            });
         let zone = self.time_zone.as_deref().unwrap_or("Europe/Riga");
-        let time_zone = TimeZone::get(zone)
-            .map_err(|_| invalid(path, "standup.time_zone", "expected a known IANA time zone"))?;
+        let time_zone = TimeZone::get(zone).ok().or_else(|| {
+            checks.invalid("standup.time_zone", "expected a known IANA time zone");
+            None
+        });
         let program = self.claude_path.unwrap_or_else(|| "claude".to_owned());
-        nonblank(path, "standup.claude_path", &program)?;
         let claude_path = if program.contains('/') || program == "~" {
-            resolve_path(path, "standup.claude_path", &program)?
+            checks.take(resolve_path(path, "standup.claude_path", &program))
         } else {
-            PathBuf::from(program)
+            checks
+                .take(nonblank(path, "standup.claude_path", &program))
+                .map(|()| PathBuf::from(program))
         };
         let model = self.model.unwrap_or_else(|| "sonnet".to_owned());
-        nonblank(path, "standup.model", &model)?;
-        Ok(StandupConfig {
-            weekdays,
-            local_time,
-            time_zone,
-            claude_path,
-            model,
+        let model = checks
+            .take(nonblank(path, "standup.model", &model))
+            .map(|()| model);
+        Some(StandupConfig {
+            weekdays: weekdays_ok.then_some(weekdays)?,
+            local_time: local_time?,
+            time_zone: time_zone?,
+            claude_path: claude_path?,
+            model: model?,
         })
     }
 }

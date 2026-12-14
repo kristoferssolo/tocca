@@ -15,26 +15,93 @@ use crate::{
     sync::{GitHubSource, GitHubSourceConfig, JiraSource, PollConfig, SyncService},
 };
 use reqwest::{Client, redirect::Policy};
-use std::{env, io, path::Path, time::Duration};
+use std::{
+    env, io,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 /// Per-request timeout shared by every external source client
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Loads the config and Keychain, connects, and starts polling
-pub async fn start() -> Backend {
-    if cfg!(debug_assertions) && env::var_os(FIXTURES_VAR).is_some() {
+/// Loads the config and Keychain, connects, and starts polling, as backend
+/// `generation`
+pub async fn start(generation: u64) -> Backend {
+    if fixtures() {
         return Backend::Fixtures;
     }
     let config = match Config::load(None) {
         Ok(config) => config,
-        Err(error) => {
-            return Backend::Unavailable {
-                setup: vec![config_problem(&error)],
-            };
-        }
+        Err(error) => return needs_config(&error, generation),
     };
     let poll = PollConfig::new(config.poll_interval);
-    connect(config, read_keychain()).await.start_polling(poll)
+    connect_with(config, read_keychain(), None, generation)
+        .await
+        .start_polling(poll)
+}
+
+/// Builds backend `generation` to replace `old` from the config file and
+/// the Keychain as they are now, keeping `old`'s store open
+///
+/// # Errors
+///
+/// Returns why the config file cannot be loaded when `old` is live; a
+/// backend that already has no config is replaced by one that says why.
+pub async fn restart(old: Arc<Backend>, generation: u64) -> Result<Backend, String> {
+    if fixtures() {
+        return Ok(Backend::Fixtures);
+    }
+    rebuild(&old, generation, Config::load(None), read_keychain()).await
+}
+
+/// [`restart`] from `config` as loaded and the `tokens` read
+async fn rebuild(
+    old: &Backend,
+    generation: u64,
+    config: Result<Config, ConfigError>,
+    tokens: Tokens,
+) -> Result<Backend, String> {
+    let mut config = match config {
+        Ok(config) => config,
+        Err(error) if matches!(old, Backend::Live(_)) => return Err(config_problem(&error)),
+        Err(error) => return Ok(needs_config(&error, generation)),
+    };
+    // The old backend stops polling first. Were it still refreshing, it
+    // could write older source data after the new backend reads the store.
+    old.finish_polling().await;
+    let mut moved = None;
+    let store = match old {
+        Backend::Live(live) => {
+            if live.database_path != config.database_path {
+                moved = Some(format!(
+                    "Restart tocca to use the database at {}",
+                    config.database_path.display()
+                ));
+                config.database_path.clone_from(&live.database_path);
+            }
+            Some(live.store.clone())
+        }
+        Backend::Unavailable { .. } | Backend::Fixtures => None,
+    };
+    let poll = PollConfig::new(config.poll_interval);
+    let mut backend = connect_with(config, tokens, store, generation).await;
+    if let (Backend::Live(live), Some(moved)) = (&mut backend, moved) {
+        live.setup.push(moved);
+    }
+    Ok(backend.start_polling(poll))
+}
+
+fn fixtures() -> bool {
+    cfg!(debug_assertions) && env::var_os(FIXTURES_VAR).is_some()
+}
+
+fn needs_config(error: &ConfigError, generation: u64) -> Backend {
+    Backend::Unavailable {
+        setup: vec![config_problem(error)],
+        needs_config: true,
+        generation,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -55,12 +122,12 @@ fn config_problem(error: &ConfigError) -> String {
     match error {
         ConfigError::Read { path, source } if source.kind() == io::ErrorKind::NotFound => {
             format!(
-                "No config file at {}. Copy config.example.toml there and fill it in",
+                "No config file at {}. Fill in Settings to create it",
                 path.display()
             )
         }
         ConfigError::Read { source, .. } => format!("{error}: {source}"),
-        _ => error.to_string(),
+        _ => format!("{error}. Fix it in Settings"),
     }
 }
 
@@ -114,24 +181,42 @@ impl Tokens {
 /// be opened or loaded leaves the backend [`Backend::Unavailable`]. Polling is
 /// not started here.
 pub async fn connect(config: Config, tokens: Tokens) -> Backend {
+    connect_with(config, tokens, None, 0).await
+}
+
+/// [`connect`] as backend `generation`, reusing `store` when given
+async fn connect_with(
+    config: Config,
+    tokens: Tokens,
+    store: Option<Store>,
+    generation: u64,
+) -> Backend {
     let Tokens {
         jira,
         github,
         slack,
         mut problems,
     } = tokens;
-    let store = match Store::open(&config.database_path).await {
+    let opened = match store {
+        Some(store) => Ok(store),
+        None => Store::open(&config.database_path).await,
+    };
+    let store = match opened {
         Ok(store) => store,
         Err(error) => {
             problems.push(format!(
                 "Could not open the database at {}: {error}",
                 config.database_path.display()
             ));
-            return Backend::Unavailable { setup: problems };
+            return Backend::Unavailable {
+                setup: problems,
+                needs_config: false,
+                generation,
+            };
         }
     };
     let mut attachments = None;
-    let mut builder = SyncService::builder(store)
+    let mut builder = SyncService::builder(store.clone())
         .jira_projects(config.jira.project_prefixes.iter().cloned())
         .workflow(config.workflow.clone())
         .auto_settle_on_merge(config.auto_settle.on_merge);
@@ -170,20 +255,27 @@ pub async fn connect(config: Config, tokens: Tokens) -> Backend {
     match builder.build().await {
         Ok(service) => Backend::Live(Live {
             service,
+            store,
+            database_path: config.database_path,
             setup: problems,
             standup: config.standup,
             mention_names: config.mention_names,
             attachments,
-            polling: None,
+            polling: Mutex::default(),
+            generation,
         }),
         Err(error) => {
             problems.push(format!("Could not load the inbox: {error}"));
-            Backend::Unavailable { setup: problems }
+            Backend::Unavailable {
+                setup: problems,
+                needs_config: false,
+                generation,
+            }
         }
     }
 }
 
-fn shared_http_client() -> Result<Client, reqwest::Error> {
+pub(super) fn shared_http_client() -> Result<Client, reqwest::Error> {
     Client::builder()
         .user_agent("tocca")
         .redirect(Policy::none())
@@ -325,8 +417,8 @@ mod tests {
         assert_eq!(
             live.setup,
             [
-                "The jira token is missing. Run `tocca auth jira` to store it",
-                "The slack token is missing. Run `tocca auth slack` to store it",
+                "The jira token is missing. Add it in Settings or run `tocca auth jira`",
+                "The slack token is missing. Add it in Settings or run `tocca auth slack`",
             ]
         );
     }
@@ -367,8 +459,103 @@ mod tests {
 
         let backend = connect(config(&blocker.join("tocca.sqlite3")), tokens).await;
 
-        assert_matches!(&backend, Backend::Unavailable { setup }
+        assert_matches!(&backend, Backend::Unavailable { setup, .. }
             if assert_some!(setup.last()).starts_with("Could not open the database at "));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_first_run_becomes_live_once_the_config_loads(temp: TempDir) {
+        let path = Path::new("/nonexistent/tocca/config.toml");
+        let first = assert_ok!(
+            rebuild(
+                &Backend::Fixtures,
+                0,
+                Config::load(Some(path)),
+                Tokens::default()
+            )
+            .await
+        );
+        assert_matches!(
+            &first,
+            Backend::Unavailable {
+                needs_config: true,
+                generation: 0,
+                ..
+            }
+        );
+        assert!(first.inbox().needs_config);
+
+        let next = rebuild(
+            &first,
+            1,
+            Ok(config(&temp.path().join("tocca.sqlite3"))),
+            Tokens::read(&secrets(&[(TokenKind::GitHub, "github-fixture")])),
+        )
+        .await;
+
+        let live = live(assert_ok!(next));
+        assert_eq!(live.generation, 1);
+        assert_eq!(live.service.configured_sources(), [Source::GitHub]);
+        assert!(assert_ok!(live.polling.lock()).is_some());
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_restart_keeps_the_store_and_applies_new_settings(temp: TempDir) {
+        let database = temp.path().join("tocca.sqlite3");
+        let old = connect(config(&database), Tokens::default())
+            .await
+            .start_polling(PollConfig::new(Duration::from_secs(3600)));
+        let note = assert_ok!(old.add_note(None, "Kept across the restart").await);
+        let mut changed = config(&temp.path().join("moved.sqlite3"));
+        changed.mention_names = vec!["Renamed".to_owned()];
+        "Peer review".clone_into(&mut changed.workflow.review_status);
+
+        let new = live(assert_ok!(
+            rebuild(&old, 1, Ok(changed), Tokens::default()).await
+        ));
+
+        let Backend::Live(old) = &old else {
+            panic!("expected a live backend");
+        };
+        assert!(
+            assert_ok!(old.polling.lock()).is_none(),
+            "the old backend still polls"
+        );
+
+        assert_eq!(new.database_path, database);
+        assert_eq!(new.mention_names, ["Renamed"]);
+        assert_eq!(
+            new.setup,
+            [format!(
+                "Restart tocca to use the database at {}",
+                temp.path().join("moved.sqlite3").display()
+            )]
+        );
+        let inbox = new.inbox(&new.service.snapshot());
+        assert_eq!(inbox.generation, 1);
+        assert!(
+            inbox
+                .threads
+                .iter()
+                .any(|thread| thread.id == crate::domain::ThreadId::for_note(&note.note.id))
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_broken_config_keeps_a_live_backend(temp: TempDir) {
+        let old = connect(
+            config(&temp.path().join("tocca.sqlite3")),
+            Tokens::default(),
+        )
+        .await;
+        let broken = Config::load(Some(Path::new("/nonexistent/tocca/config.toml")));
+
+        let error = assert_err!(rebuild(&old, 1, broken, Tokens::default()).await);
+
+        assert!(error.starts_with("No config file at "), "{error}");
     }
 
     #[test]
@@ -377,7 +564,7 @@ mod tests {
         let error = assert_err!(Config::load(Some(path)));
         assert_eq!(
             config_problem(&error),
-            "No config file at /nonexistent/tocca/config.toml. Copy config.example.toml there and fill it in"
+            "No config file at /nonexistent/tocca/config.toml. Fill in Settings to create it"
         );
     }
 

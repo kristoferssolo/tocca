@@ -1,6 +1,7 @@
-# Copy to ~/.config/tocca/config.toml and replace the example account details.
-# Enter tokens interactively with tocca auth jira, tocca auth github, and
-# tocca auth slack once the binary exposes those commands.
+# Copy to ~/.config/tocca/config.toml and replace the example account details,
+# or fill in Settings (Cmd+,) in the app, which writes this file. Tokens go to
+# the login Keychain from Settings or with tocca auth jira, tocca auth github,
+# and tocca auth slack; never put them in this file.
 
 # Seconds between polls. Positive integer, defaults to 300.
 poll_interval_seconds = 300
