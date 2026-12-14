@@ -558,6 +558,14 @@ pub struct Groups {
     pub snoozed: Vec<Arc<Thread>>,
     /// Most recently settled first.
     pub settled: Vec<Arc<Thread>>,
+    /// Unread threads in any state, most recently updated first.
+    pub unread: Vec<Arc<Thread>>,
+    /// Threads that are not settled with an open or draft pull request the
+    /// user reviews, most recently updated first.
+    pub reviews: Vec<Arc<Thread>>,
+    /// Threads that are not settled with an open or draft pull request of
+    /// the user's own, most recently updated first.
+    pub my_prs: Vec<Arc<Thread>>,
 }
 
 impl Groups {
@@ -573,16 +581,28 @@ impl Groups {
                 ThreadState::Settled { .. } => &mut groups.settled,
             };
             group.push(Arc::clone(thread));
+            if is_unread(thread) {
+                groups.unread.push(Arc::clone(thread));
+            }
+            if has_open_pull_request(thread, false) {
+                groups.reviews.push(Arc::clone(thread));
+            }
+            if has_open_pull_request(thread, true) {
+                groups.my_prs.push(Arc::clone(thread));
+            }
         }
-        groups
-            .inbox
-            .sort_by_key(|thread| Reverse(thread.updated_at));
+        for list in [
+            &mut groups.inbox,
+            &mut groups.waiting,
+            &mut groups.unread,
+            &mut groups.reviews,
+            &mut groups.my_prs,
+        ] {
+            list.sort_by_key(|thread| Reverse(thread.updated_at));
+        }
         groups
             .todo
             .sort_by_cached_key(|thread| Reverse(asked_at(thread)));
-        groups
-            .waiting
-            .sort_by_key(|thread| Reverse(thread.updated_at));
         groups.snoozed.sort_by_key(|thread| mark_time(thread.state));
         groups
             .settled
@@ -598,6 +618,9 @@ impl Groups {
         match section {
             Section::Inbox => &self.inbox,
             Section::Todo => &self.todo,
+            Section::Unread => &self.unread,
+            Section::Reviews => &self.reviews,
+            Section::MyPrs => &self.my_prs,
         }
     }
 
@@ -610,6 +633,22 @@ impl Groups {
             Shelf::Settled => &self.settled,
         }
     }
+}
+
+/// Whether `thread` is not settled and has an open or draft pull request
+/// that the user wrote (`authored`) or reviews.
+fn has_open_pull_request(thread: &Thread, authored: bool) -> bool {
+    !matches!(thread.state, ThreadState::Settled { .. })
+        && thread
+            .contexts
+            .iter()
+            .any(|context| match &context.context {
+                Context::PullRequest(pr) => {
+                    matches!(pr.state, PrState::Open | PrState::Draft)
+                        && matches!(pr.role, PrRole::Author) == authored
+                }
+                _ => false,
+            })
 }
 
 const fn mark_time(state: ThreadState) -> Option<Timestamp> {
@@ -673,12 +712,16 @@ pub fn key(thread: &Thread) -> Option<String> {
 }
 
 /// The part of the outline on show. Search results replace it while a query
-/// is typed.
+/// is typed. The navigator lists them all; the header switches between My
+/// work and Todo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
     #[default]
     Inbox,
     Todo,
+    Unread,
+    Reviews,
+    MyPrs,
 }
 
 impl Section {
@@ -687,6 +730,9 @@ impl Section {
         match self {
             Self::Inbox => "My work",
             Self::Todo => "Todo",
+            Self::Unread => "Unread",
+            Self::Reviews => "PR reviews",
+            Self::MyPrs => "My PRs",
         }
     }
 }

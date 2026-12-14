@@ -9,6 +9,8 @@ use crate::{
         AppState, SETTINGS_SHORTCUTS, Standup, Starting,
         detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
         icons::{Glyph, Icon},
+        navigator::{self, Listing, SETTLED_FIRST, SETTLED_PAGE, Side},
+        sidebars::ShowPanel,
         snooze::{CustomSnoozeSlot, MenuKind, SnoozeMenu},
         time, use_replay,
         view::{self, Dwell, READ_DWELL_MS, SearchQuery, Section, Shelf, StartKind, Tab},
@@ -18,7 +20,6 @@ use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
 use std::{
     cell::{Cell, RefCell},
-    cmp::Reverse,
     iter,
     rc::Rc,
     sync::Arc,
@@ -35,28 +36,26 @@ pub fn Outline() -> Element {
     let groups = state.groups.read();
     let section = (state.section)();
     let query = active_query.read();
-    let mut shown = query.as_ref().map_or_else(
-        || groups.section(section).to_vec(),
-        |query| {
-            let mut found = threads
-                .read()
-                .iter()
-                .filter(|thread| query.matches(thread))
-                .cloned()
-                .collect::<Vec<_>>();
-            found.sort_by_key(|thread| Reverse(thread.updated_at));
-            found
-        },
-    );
     let unread_only = (state.unread_only)();
-    if unread_only {
-        shown.retain(|thread| view::is_unread(thread));
-    }
+    let shown = navigator::outline_threads(Listing {
+        threads: &threads.read(),
+        groups: &groups,
+        section,
+        query: query.as_ref(),
+        unread_only,
+        held: &state.held.read(),
+    });
     let (title, list_id) = match &*query {
         Some(_) => ("Results", "results"),
         None => (section.title(), section.title()),
     };
-    let count = shown.len();
+    // An unread list keeps items read while open; its count is what is
+    // still unread.
+    let count = if unread_only || (query.is_none() && section == Section::Unread) {
+        view::unread_count(&shown)
+    } else {
+        shown.len()
+    };
     let pop = use_replay(count).class("pop-a", "pop-b");
     let empty = match (&*query, section) {
         (Some(_), _) if unread_only => "No unread matching work",
@@ -153,6 +152,7 @@ fn Header(
     let away = searching || section != Section::Inbox;
     rsx! {
         header { class: "flex flex-wrap items-center gap-x-2.5 gap-y-1 px-1 pb-3",
+            ShowPanel { side: Side::Left }
             h1 { class: "text-[19px] font-[620] tracking-[-0.5px] whitespace-nowrap text-text",
                 "{title}"
             }
@@ -171,10 +171,7 @@ fn Header(
                     class: "btn-text",
                     class: if unread_only { "text-text" },
                     aria_pressed: unread_only,
-                    onclick: move |_| {
-                        let mut unread_only = state.unread_only;
-                        unread_only.toggle();
-                    },
+                    onclick: move |_| state.toggle_unread_only(),
                     "Unread"
                 }
                 if away {
@@ -240,6 +237,7 @@ fn Header(
                     onclick: move |_| state.settings.show(None),
                     Icon { glyph: Glyph::Settings }
                 }
+                ShowPanel { side: Side::Right }
             }
         }
     }
@@ -261,10 +259,7 @@ fn SearchBar() -> Element {
                 placeholder: "Find work, tickets or people",
                 autofocus: true,
                 value: "{query}",
-                oninput: move |event| {
-                    let mut query = state.query;
-                    query.set(Some(event.value()));
-                },
+                oninput: move |event| state.set_query(Some(event.value())),
                 onkeydown: move |event| {
                     if event.key() == Key::Escape {
                         state.toggle_search();
@@ -340,8 +335,9 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
     let blocked = view::thread_blocked_by(&thread);
     let detail_id = format!("work-{}", thread.id);
     let toggle_id = thread.id.clone();
+    let item_id = format!("item-{}", thread.id);
     rsx! {
-        li { class: "work-item",
+        li { id: "{item_id}", class: "work-item",
             div { class: "work-line",
                 button {
                     r#type: "button",
@@ -622,8 +618,17 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
         }
     };
     let drop_thread = thread.id.clone();
+    let focus_thread = thread.id.clone();
+    let press_thread = thread.id.clone();
     rsx! {
-        div { id: "{id}", class: "work-detail", class: if multi { "work-tree" },
+        div {
+            id: "{id}",
+            class: "work-detail",
+            class: if multi { "work-tree" },
+            // Working in an item, by keyboard or pointer, makes it the one the
+            // right sidebar details
+            onfocusin: move |_| state.activate(focus_thread.clone()),
+            onmousedown: move |_| state.activate(press_thread.clone()),
             div { class: if multi { "work-inner" },
                 if multi {
                     div {
@@ -700,6 +705,7 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                                 waiting: thread.waiting,
                                 asked: thread.asked.is_some(),
                             }
+                            PinButton { id: thread.id.clone() }
                         }
                         if !multi {
                             {add_ticket}
@@ -1104,6 +1110,31 @@ fn ReadMenu() -> Element {
     }
 }
 
+/// Pins the item to the navigator, or unpins it.
+#[component]
+fn PinButton(id: ThreadId) -> Element {
+    let state = use_context::<AppState>();
+    let pinned_id = id.clone();
+    let pinned = use_memo(move || {
+        state
+            .pins
+            .read()
+            .as_ref()
+            .is_some_and(|pins| pins.contains(&pinned_id))
+    })();
+    let label = if pinned { "Unpin" } else { "Pin" };
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn-icon btn-label",
+            aria_pressed: pinned,
+            onclick: move |_| state.toggle_pin(&id),
+            Icon { glyph: Glyph::Pin }
+            "{label}"
+        }
+    }
+}
+
 /// Snooze, Waiting, and Settle for an unmarked item; Remind, then Resume for
 /// a wait set by hand or Snooze, and Settle for a waiting one; Reopen for a
 /// snoozed or settled one.
@@ -1173,11 +1204,6 @@ fn MarkButtons(id: ThreadId, state: ThreadState, waiting: Option<Waiting>, asked
     }
 }
 
-/// Settled items listed when the shelf opens, and how many more each Show
-/// more adds, as t3code pages its Settled section
-const SETTLED_FIRST: usize = 10;
-const SETTLED_PAGE: usize = 25;
-
 /// Waiting, Snoozed, and Settled under the outline, pinned to the bottom of
 /// the window. Each header opens its shelf above the bar, several at a time,
 /// and the open shelves scroll in a capped area so the outline stays in view.
@@ -1189,7 +1215,7 @@ pub fn Shelves() -> Element {
     let state = use_context::<AppState>();
     let groups = state.groups.read();
     let searching = use_memo(move || state.query.read().is_some())();
-    let mut settled_shown = use_signal(|| SETTLED_FIRST);
+    let mut settled_shown = state.settled_shown;
     let sources = use_memo(move || state.inbox.read().sources.clone());
     let sources = sources.read();
     let sync = view::sync_label(&sources, (state.syncing)(), Timestamp::now());
@@ -1219,7 +1245,7 @@ pub fn Shelves() -> Element {
                             ShelfList {
                                 key: "{shelf.key()}",
                                 shelf,
-                                threads: groups.shelf(shelf).to_vec(),
+                                threads: navigator::shelf_rows(&groups, shelf, &state.listed.read()),
                                 settled_shown,
                             }
                         }
