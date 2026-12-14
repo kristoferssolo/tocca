@@ -17,7 +17,7 @@ use crate::{
 };
 use jiff::Timestamp;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     mem,
     sync::{Arc, MutexGuard, PoisonError},
 };
@@ -266,7 +266,11 @@ impl SyncService {
         self.ticket_moves().begin(key.clone());
         let error =
             match time::timeout(timeout, transitioner.transition_ticket(key, to_status)).await {
-                Ok(Ok(())) => return Ok(()),
+                Ok(Ok(())) => {
+                    let finished_at = (self.inner.clock)();
+                    self.ticket_moves().finish(key, finished_at);
+                    return Ok(());
+                }
                 Ok(Err(error)) => error,
                 Err(_) => SourceError::timeout(Source::Jira, timeout),
             };
@@ -288,36 +292,45 @@ impl SyncService {
 /// Moves of the user's tickets out of to do that Jira refreshes see
 #[derive(Debug, Default)]
 pub(super) struct TicketMoves {
-    /// Tickets Tocca itself moves, until a fetch shows them past to do
-    by_tocca: HashSet<TicketKey>,
+    /// Tickets Tocca itself moves, with when the move finished, until a
+    /// fetch settles them
+    by_tocca: HashMap<TicketKey, Option<Timestamp>>,
     /// Tickets seen leaving to do, with when, whose asks are not taken up yet
     seen: HashMap<TicketKey, Timestamp>,
 }
 
 impl TicketMoves {
     fn begin(&mut self, key: TicketKey) {
-        self.by_tocca.insert(key);
+        self.by_tocca.insert(key, None);
+    }
+
+    fn finish(&mut self, key: &TicketKey, at: Timestamp) {
+        if let Some(finished_at) = self.by_tocca.get_mut(key) {
+            *finished_at = Some(at);
+        }
     }
 
     fn abandon(&mut self, key: &TicketKey) {
         self.by_tocca.remove(key);
     }
 
-    /// The tickets Tocca moves that `incoming` Jira contexts show past to do
+    /// The tickets Tocca moves that `incoming` Jira contexts settle: past to
+    /// do, or back in to do by a change after the move finished. A to-do
+    /// ticket last changed before then is a stale search result.
     pub(super) fn ended_by_tocca(&self, incoming: &[Context]) -> Vec<TicketKey> {
         if self.by_tocca.is_empty() {
             return Vec::new();
         }
         incoming
             .iter()
-            .filter_map(|context| match context {
-                Context::Ticket(ticket)
-                    if ticket.category != StatusCategory::ToDo
-                        && self.by_tocca.contains(&ticket.key) =>
-                {
-                    Some(ticket.key.clone())
-                }
-                _ => None,
+            .filter_map(|context| {
+                let Context::Ticket(ticket) = context else {
+                    return None;
+                };
+                let finished_at = self.by_tocca.get(&ticket.key)?;
+                let settled = ticket.category != StatusCategory::ToDo
+                    || finished_at.is_some_and(|finished_at| ticket.updated_at > finished_at);
+                settled.then(|| ticket.key.clone())
             })
             .collect()
     }
@@ -801,6 +814,27 @@ mod tests {
             slack_status(&only_thread(&report.snapshot)),
             (Turn::New, None, true)
         );
+    }
+
+    #[test]
+    fn a_ticket_moved_back_after_a_tocca_move_counts_its_next_move() {
+        let fetched = |status: &str, at: &str| [ticket(status, ts(at))];
+        let mut moves = TicketMoves::default();
+        moves.begin(key());
+        moves.finish(&key(), ts("2026-12-14T10:00:00Z"));
+
+        // A search that has not caught up with the move keeps it Tocca's own
+        let stale = moves.ended_by_tocca(&fetched("To Do", "2026-12-14T09:00:00Z"));
+        assert_eq!(stale, Vec::<TicketKey>::new());
+        let back = moves.ended_by_tocca(&fetched("To Do", "2026-12-14T10:05:00Z"));
+        assert_eq!(back, [key()]);
+        moves.observe(Vec::new(), &back, ts("2026-12-14T10:05:00Z"));
+
+        let started = fetched("In Progress", "2026-12-14T10:10:00Z");
+        let ended = moves.ended_by_tocca(&started);
+        assert_eq!(ended, Vec::<TicketKey>::new());
+        moves.observe(vec![key()], &ended, ts("2026-12-14T10:10:00Z"));
+        assert_eq!(moves.take_seen().into_keys().collect::<Vec<_>>(), [key()]);
     }
 
     #[rstest]
