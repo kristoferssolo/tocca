@@ -2426,6 +2426,8 @@ mod tests {
                                 ticket: Some(key.clone()),
                                 updated_at: at,
                                 merged_at: None,
+                                head_branch: String::new(),
+                                base_branch: String::new(),
                                 staging: Staging::Untracked,
                             }),
                             turn: Turn::Mine,

@@ -225,6 +225,8 @@ mod tests {
             ticket: key.and_then(TicketKey::parse),
             updated_at: at,
             merged_at: None,
+            head_branch: String::new(),
+            base_branch: String::new(),
             staging: Staging::Untracked,
         })
     }

@@ -373,6 +373,8 @@ mod tests {
                 ticket: TicketKey::parse("APP-8"),
                 updated_at: thread.updated_at,
                 merged_at: None,
+                head_branch: String::new(),
+                base_branch: String::new(),
                 staging: Staging::Untracked,
             }),
             turn,

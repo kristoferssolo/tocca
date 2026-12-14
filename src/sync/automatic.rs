@@ -199,6 +199,8 @@ mod tests {
             ticket: Some(key()),
             updated_at: merged_at,
             merged_at: Some(merged_at),
+            head_branch: String::new(),
+            base_branch: String::new(),
             staging: Staging::Deployed,
         })
     }

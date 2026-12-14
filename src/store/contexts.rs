@@ -267,6 +267,8 @@ mod tests {
             ticket: TicketKey::parse("OPS-100"),
             updated_at: ts("2026-04-08T10:05:00Z"),
             merged_at: None,
+            head_branch: String::new(),
+            base_branch: String::new(),
             staging: Staging::Untracked,
         })
     }
@@ -304,6 +306,24 @@ mod tests {
 
         let decoded = assert_ok!(decode_payloads(&[payload.to_string()]));
         assert_eq!(decoded, [current]);
+    }
+
+    #[test]
+    fn decodes_pull_requests_cached_before_branch_names() {
+        let Context::PullRequest(mut current) = pull_request("acme/api", 7, "Cache") else {
+            panic!("expected a pull request");
+        };
+        current.head_branch = "feature/cache".to_owned();
+        current.base_branch = "main".to_owned();
+        let mut payload = assert_ok!(serde_json::to_value(Context::PullRequest(current.clone())));
+        let fields = assert_some!(payload["PullRequest"].as_object_mut());
+        assert_some!(fields.remove("head_branch"));
+        assert_some!(fields.remove("base_branch"));
+
+        let decoded = assert_ok!(decode_payloads(&[payload.to_string()]));
+        current.head_branch.clear();
+        current.base_branch.clear();
+        assert_eq!(decoded, [Context::PullRequest(current)]);
     }
 
     #[rstest]

@@ -281,6 +281,8 @@ mod tests {
             ticket: None,
             updated_at: at("2026-12-11T12:00:00Z"),
             merged_at: None,
+            head_branch: String::new(),
+            base_branch: String::new(),
             staging: Staging::Untracked,
         }
     }

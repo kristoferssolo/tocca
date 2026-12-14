@@ -440,6 +440,14 @@ pub struct PullRequest {
     pub updated_at: Timestamp,
     #[serde(default)]
     pub merged_at: Option<Timestamp>,
+    /// The branch the pull request merges from. Empty in snapshots saved
+    /// before branch names were kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub head_branch: String,
+    /// The branch the pull request merges into. Empty in snapshots saved
+    /// before branch names were kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_branch: String,
     #[serde(default)]
     pub staging: Staging,
 }

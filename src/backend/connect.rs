@@ -417,6 +417,8 @@ mod tests {
                     ticket: TicketKey::parse(&format!("OPS-{idx}")),
                     updated_at: at,
                     merged_at: None,
+                    head_branch: String::new(),
+                    base_branch: String::new(),
                     staging: Staging::Untracked,
                 })
             })

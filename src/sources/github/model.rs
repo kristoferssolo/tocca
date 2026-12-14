@@ -91,6 +91,8 @@ impl PullRequestNode {
             ticket,
             updated_at: self.updated_at,
             merged_at: self.merged_at,
+            head_branch: self.head_ref_name,
+            base_branch: self.base_ref_name,
             staging: Staging::Untracked,
         }
     }
@@ -302,6 +304,8 @@ mod tests {
 
         let pr = node.into_pull_request(PrRole::Author, "fern-owl", &["APP"], threads);
         assert_eq!(pr.author.name, "Fern Owl");
+        assert_eq!(pr.head_branch, "feature/app-214-delivery");
+        assert_eq!(pr.base_branch, "main");
         assert_some_eq!(pr.ticket.as_ref().map(TicketKey::as_str), "APP-214");
         assert_eq!(
             pr.unanswered,
