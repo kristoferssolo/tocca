@@ -1,0 +1,90 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  SQLX_OFFLINE: "true"
+jobs:
+  check:
+    name: ${{ matrix.recipe }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - recipe: fmt-check
+            tools: just aqua:oxc-project/oxc/oxfmt cargo:dioxus-cli cargo:sleek cargo:sqrub
+          - recipe: lint
+            tools: just aqua:oxc-project/oxc/oxlint
+          # `asset!` reads the generated assets/tailwind.css at compile time,
+          # so every recipe that compiles the crate runs `just css` first.
+          - recipe: clippy
+            tools: just aqua:tailwindlabs/tailwindcss
+            build: true
+            desktop: true
+          - recipe: test
+            tools: just aqua:tailwindlabs/tailwindcss cargo-nextest
+            build: true
+          - recipe: doc
+            tools: just aqua:tailwindlabs/tailwindcss
+            build: true
+            desktop: true
+          - recipe: prepare-check
+            tools: just aqua:tailwindlabs/tailwindcss cargo:sqlx-cli
+            build: true
+          - recipe: audit
+            tools: just cargo:cargo-audit
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      # The default desktop feature builds the WebKitGTK webview on Linux.
+      - name: Install desktop build dependencies
+        if: matrix.desktop
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev libxdo-dev
+      - name: Install Rust toolchain from rust-toolchain.toml
+        id: toolchain
+        run: |
+          rustup toolchain install
+          toolchain="$(rustup show active-toolchain)"
+          echo "name=${toolchain%% *}" >> "$GITHUB_OUTPUT"
+      - name: Install tools from mise.toml
+        uses: jdx/mise-action@v5
+        env:
+          # mise builds cargo tools outside the checkout, where rust-toolchain.toml does not apply
+          RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.name }}
+        with:
+          # mise.lock uses lockfile version 5, which needs mise 2026.12 or later
+          version: 2026.12.3
+          install_args: --locked cargo-binstall ${{ matrix.tools }}
+          # The default key ignores rust-toolchain.toml, so a toolchain bump would reuse tools built with the old one
+          cache_key: "{{default}}-rust-${{ steps.toolchain.outputs.name }}-${{ matrix.recipe }}"
+      - name: Install nightly rustfmt
+        if: matrix.recipe == 'fmt-check'
+        run: rustup toolchain install "$(just --evaluate rustfmt_toolchain)" --profile minimal --component rustfmt
+      - name: Populate target directory from cache
+        if: matrix.build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.recipe }}
+          cache-bin: false
+      - name: Verify Cargo.lock is up to date
+        run: cargo fetch --locked
+      - name: Compile tailwind.css
+        if: matrix.build
+        run: just css
+      - name: Run just ${{ matrix.recipe }}
+        run: just ${{ matrix.recipe }}
