@@ -3,6 +3,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 alias b := build
 alias c := check
 alias f := fmt
+alias i := install
 alias m := migrate
 alias r := run
 alias t := test
@@ -102,6 +103,26 @@ build:
 [group("build")]
 bundle:
     dx bundle --release
+
+install_dir := env("TOCCA_INSTALL_DIR", "/Applications")
+
+# Bundle the release app and install it, replacing an earlier copy
+[group("build")]
+install:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out_dir=target/install
+    rm -rf "$out_dir"
+    dx bundle --release --package-types macos --out-dir "$out_dir"
+    app="$(find "$out_dir" -name '*.app' -prune -print -quit)"
+    if [[ -z "$app" ]]; then
+        echo "dx bundle produced no .app in $out_dir" >&2
+        exit 1
+    fi
+    target_app={{ quote(install_dir) }}/"$(basename "$app")"
+    rm -rf "$target_app"
+    ditto "$app" "$target_app"
+    echo "Installed $target_app"
 
 # Watch the crate during development
 [group("development")]

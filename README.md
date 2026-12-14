@@ -57,12 +57,13 @@ and mobile builds.
 
 ## Development
 
-| Command       | What it does                               |
-| ------------- | ------------------------------------------ |
-| `just run`    | Serve the desktop app with hot reloading   |
-| `just web`    | Serve the browser client and its server    |
-| `just check`  | Formatting, lint, CSS, Clippy, tests, docs |
-| `just bundle` | Build the release `.app`                   |
+| Command        | What it does                                            |
+| -------------- | ------------------------------------------------------- |
+| `just run`     | Serve the desktop app with hot reloading                |
+| `just web`     | Serve the browser client and its server                 |
+| `just check`   | Formatting, lint, CSS, Clippy, tests, docs              |
+| `just bundle`  | Build the release `.app`                                |
+| `just install` | Build the release `.app` and copy it to `/Applications` |
 
 `dx` compiles `tailwind.css` into `assets/tailwind.css` on every build. The
 output is not tracked, but `asset!` needs it to compile, so run `just css`
