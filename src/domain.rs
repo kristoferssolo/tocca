@@ -755,6 +755,29 @@ pub enum Mark {
     Settled { at: Timestamp },
 }
 
+/// A work item the user put in Waiting by hand, keyed by [`ThreadId`].
+///
+/// It holds whatever the item's contexts say, until someone else writes or
+/// reviews there after `at`, something not in `baseline` asks the user, or
+/// the item finishes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    pub at: Timestamp,
+    /// When to bring the item back to My work if the wait still holds.
+    /// `None` waits without a deadline.
+    pub remind_at: Option<Timestamp>,
+    /// What already asked the user when the wait was set, as
+    /// [`crate::engine::wait_signals`] lists it
+    pub baseline: Vec<String>,
+}
+
+/// A [`Wait`] that still holds, as a [`Thread`] carries it
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Waiting {
+    pub at: Timestamp,
+    pub remind_at: Option<Timestamp>,
+}
+
 /// Where a thread shows up in the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ThreadState {
@@ -762,7 +785,8 @@ pub enum ThreadState {
     Inbox,
     /// Nothing is in motion, but an ask the user has not taken up waits.
     Todo,
-    /// Every open context waits on someone else.
+    /// Every open context waits on someone else, or the user put the thread
+    /// in Waiting by hand and its reminder is not due.
     Waiting,
     Snoozed {
         until: Timestamp,
@@ -788,6 +812,16 @@ pub struct Thread {
     /// the user and do not make the thread the user's move.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automatic: Vec<Action>,
+    /// The wait the user set by hand, while it holds. The thread is
+    /// [`ThreadState::Waiting`] until its reminder is due, then
+    /// [`ThreadState::Inbox`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
+    /// When the user asked a question nobody has answered yet, while
+    /// nothing but the item's own ongoing work keeps it in the inbox. The UI
+    /// suggests Waiting for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Timestamp>,
     pub updated_at: Timestamp,
 }
 

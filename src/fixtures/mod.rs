@@ -3,7 +3,8 @@
 //! The people, the `brightmoor` GitHub organization, and the `ORB` ticket keys
 //! are made up. Together the threads cover every [`Context`] variant, every
 //! [`ThreadState`], every [`Action`] variant, and both [`PrRole`]s, so each UI
-//! path has something to render.
+//! path has something to render, along with a wait set by hand and a question
+//! that suggests one.
 
 mod builders;
 
@@ -11,7 +12,7 @@ use crate::{
     domain::{
         Action, ChannelKind, Checks, Context, LinkDirection, Note, NoteId, PrRole, PrState,
         PullRequest, Relations, ReviewDecision, StatusCategory, Thread, ThreadContext, ThreadId,
-        ThreadState, TicketKey, Turn,
+        ThreadState, TicketKey, Turn, Waiting,
     },
     fixtures::builders::{
         Clock, ORG, anete, blocks_link, dace, edgars, elza, me, message, mine, pull_request,
@@ -37,6 +38,8 @@ pub fn threads(now: Timestamp) -> Option<Vec<Thread>> {
     let phones = TicketKey::parse("ORB-2050")?;
     let statements = TicketKey::parse("ORB-1987")?;
     let expiry = TicketKey::parse("ORB-2112")?;
+    let rounding = TicketKey::parse("ORB-2120")?;
+    let drift = TicketKey::parse("ORB-2125")?;
     let mut threads = vec![
         payment_holds(at, &holds)?,
         hold_expiry(at, &expiry),
@@ -48,6 +51,8 @@ pub fn threads(now: Timestamp) -> Option<Vec<Thread>> {
         qa_environment_note(at),
         legacy_hold_flags(at),
         statement_dates(at, &statements),
+        vat_rounding(at, &rounding),
+        refund_drift(at, &drift),
     ];
     threads.extend(conversations(at));
     for context in threads.iter_mut().flat_map(|thread| &mut thread.contexts) {
@@ -438,6 +443,98 @@ fn invoice_footer(at: Clock, key: &TicketKey) -> Thread {
     }
 }
 
+/// A draft pull request the user put in Waiting by hand until a colleague
+/// answers, with a reminder tomorrow.
+fn vat_rounding(at: Clock, key: &TicketKey) -> Thread {
+    Thread {
+        waiting: Some(Waiting {
+            at: at.hours_ago(2),
+            remind_at: Some(at.hours_ahead(20)),
+        }),
+        ..thread(
+            ThreadId::for_ticket(key),
+            "VAT rounding on credit notes",
+            Some("ledger-api"),
+            vec![
+                mine(Context::PullRequest(PullRequest {
+                    state: PrState::Draft,
+                    ticket: Some(key.clone()),
+                    ..pull_request(
+                        ("ledger-api", 214),
+                        "ORB-2120: Round VAT per credit note line",
+                        me(),
+                        at.hours_ago(3),
+                    )
+                })),
+                ThreadContext {
+                    context: Context::Slack(slack(
+                        "proj-invoicing",
+                        ChannelKind::Channel,
+                        vec![message(
+                            &me(),
+                            "@Elza should credit notes round VAT per line or per total?",
+                            at.hours_ago(2),
+                        )],
+                        Some(key.clone()),
+                    )),
+                    turn: Turn::Done,
+                    manual: None,
+                    ask: None,
+                    placed: None,
+                    unread: None,
+                },
+            ],
+            ThreadState::Waiting,
+        )
+    }
+}
+
+/// An analysis in progress whose next step is a colleague's export, which
+/// the user asked for; tocca suggests Waiting.
+fn refund_drift(at: Clock, key: &TicketKey) -> Thread {
+    Thread {
+        asked: Some(at.mins_ago(50)),
+        ..thread(
+            ThreadId::for_ticket(key),
+            "Analyse refund total drift",
+            None,
+            vec![
+                mine(ticket(
+                    key,
+                    "Analyse refund total drift",
+                    ("In Progress", StatusCategory::InProgress),
+                    at.hours_ago(6),
+                )),
+                ThreadContext {
+                    context: Context::Slack(slack(
+                        "Dace",
+                        ChannelKind::DirectMessage,
+                        vec![
+                            message(
+                                &dace(),
+                                "Refund totals drifted again in March",
+                                at.hours_ago(5),
+                            ),
+                            message(
+                                &me(),
+                                "Could you export the March refunds ledger for ORB-2125?",
+                                at.mins_ago(50),
+                            ),
+                        ],
+                        Some(key.clone()),
+                    )),
+                    turn: Turn::Done,
+                    manual: None,
+                    ask: None,
+                    placed: None,
+                    unread: None,
+                },
+            ],
+            ThreadState::Inbox,
+        )
+    }
+}
+
 fn bulk_export(at: Clock, key: &TicketKey) -> Thread {
     thread(
         ThreadId::for_ticket(key),
@@ -578,7 +675,7 @@ mod tests {
 
     /// Mirrors the rule in [`ThreadState`]: the inbox holds threads with at
     /// least one context that is the user's move, to do holds threads whose
-    /// open asks are new, and waiting holds the rest.
+    /// open asks are new, and waiting holds the rest and waits set by hand.
     #[test]
     fn derived_states_match_the_turns() {
         for thread in fixtures() {
@@ -587,7 +684,9 @@ mod tests {
             match thread.state {
                 ThreadState::Inbox => assert!(mine, "{}", thread.id),
                 ThreadState::Todo => assert!(!mine && new, "{}", thread.id),
-                ThreadState::Waiting => assert!(!mine && !new, "{}", thread.id),
+                ThreadState::Waiting => {
+                    assert!(thread.waiting.is_some() || !mine && !new, "{}", thread.id);
+                }
                 ThreadState::Snoozed { .. } | ThreadState::Settled { .. } => {}
             }
         }

@@ -1603,10 +1603,28 @@ pub struct NextStep {
 
 /// The user's next step on `thread`: its one-click fix, else what its most
 /// pressing context asks of them. Other threads say what they wait for or
-/// until when they are snoozed.
+/// until when they are snoozed. A thread waiting by hand says when its
+/// reminder is due, or once due, since when nobody replied; one with an
+/// unanswered question asks whether it waits on a reply.
 #[must_use]
 pub fn next_step(thread: &Thread, now: Timestamp, zone: &TimeZone) -> Option<NextStep> {
     let muted = |text: String| Some(NextStep { text, mine: false });
+    if let Some(waiting) = thread.waiting {
+        let since = time::day(waiting.at, now, zone, false);
+        return match (thread.state, waiting.remind_at) {
+            (ThreadState::Inbox, _) => Some(NextStep {
+                text: format!("No reply since {since}"),
+                mine: true,
+            }),
+            (_, Some(remind_at)) => {
+                muted(format!("Remind {}", time::day(remind_at, now, zone, true)))
+            }
+            (_, None) => muted(format!("Waiting since {since}")),
+        };
+    }
+    if thread.asked.is_some() && thread.state == ThreadState::Inbox {
+        return muted("Waiting on a reply?".to_owned());
+    }
     match thread.state {
         ThreadState::Snoozed { until } if presets::is_indefinite(until) => {
             return muted("Until woken".to_owned());
@@ -1907,7 +1925,7 @@ impl Toast {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Discussion, NoteId, Person, Staging, TicketKey},
+        domain::{Discussion, NoteId, Person, Staging, TicketKey, Waiting},
         fixtures,
     };
     use claims::{assert_ok, assert_some};
@@ -2572,6 +2590,55 @@ mod tests {
         assert!(step.text.starts_with("Until ") && !step.mine, "{step:?}");
     }
 
+    #[rstest]
+    #[case::reminder_set(
+        ThreadState::Waiting,
+        Some("2026-12-11T09:00:00Z"),
+        "Remind Fri 09:00",
+        false
+    )]
+    #[case::no_deadline(ThreadState::Waiting, None, "Waiting since Thu", false)]
+    #[case::reminder_due(
+        ThreadState::Inbox,
+        Some("2026-12-10T11:00:00Z"),
+        "No reply since Thu",
+        true
+    )]
+    fn items_waiting_by_hand_say_when_they_come_back(
+        #[case] state: ThreadState,
+        #[case] remind_at: Option<&str>,
+        #[case] expected: &str,
+        #[case] mine: bool,
+    ) {
+        let mut thread = fixture("Dace, QA environment data");
+        thread.state = state;
+        thread.waiting = Some(Waiting {
+            at: ts("2026-12-10T09:00:00Z"),
+            remind_at: remind_at.map(ts),
+        });
+        let step = assert_some!(next_step(
+            &thread,
+            ts("2026-12-10T12:00:00Z"),
+            &TimeZone::UTC
+        ));
+        assert_eq!(step.text, expected);
+        assert_eq!(step.mine, mine);
+    }
+
+    #[test]
+    fn an_unanswered_question_asks_whether_the_item_waits() {
+        let mut thread = fixture("Dace, QA environment data");
+        thread.state = ThreadState::Inbox;
+        thread.asked = Some(ts("2026-12-10T09:00:00Z"));
+        let step = assert_some!(next_step(
+            &thread,
+            ts("2026-12-10T12:00:00Z"),
+            &TimeZone::UTC
+        ));
+        assert_eq!(step.text, "Waiting on a reply?");
+        assert!(!step.mine);
+    }
+
     #[test]
     fn indefinitely_snoozed_items_say_they_wait_to_be_woken() {
         let mut thread = fixture("Dace, QA environment data");
@@ -2952,6 +3019,8 @@ mod tests {
                         to_status: "In review".to_owned(),
                     }],
                     automatic: Vec::new(),
+                    waiting: None,
+                    asked: None,
                     updated_at: at,
                 })
             })

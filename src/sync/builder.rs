@@ -211,7 +211,7 @@ impl SyncServiceBuilder {
     /// Returns [`crate::sync::SyncError::Store`] if loading cached data from
     /// `SQLite` fails.
     pub async fn build(self) -> Result<SyncService> {
-        let inputs = CachedInputs::load_from_store(&self.store).await?;
+        let mut inputs = CachedInputs::load_from_store(&self.store).await?;
         let rebuild_config = RebuildConfig {
             jira_projects: self.jira_projects,
             workflow: self.workflow,

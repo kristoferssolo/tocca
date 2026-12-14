@@ -12,12 +12,15 @@ const MARK_KIND_SNOOZED: &str = "snoozed";
 const MARK_KIND_SETTLED: &str = "settled";
 
 impl Store {
-    /// Set or overwrite the manual [`Mark`] for `thread_id`
+    /// Set or overwrite the manual [`Mark`] for `thread_id`, replacing its
+    /// [`crate::domain::Wait`], in one transaction
     ///
     /// # Errors
     ///
     /// Returns an error if the database write fails.
     pub async fn set_mark(&self, thread_id: &ThreadId, mark: Mark) -> Result<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        Self::clear_wait_with(&mut *tx, thread_id).await?;
         let thread_id = thread_id.as_str();
         let (kind, timestamp) = encode_mark(mark);
 
@@ -36,18 +39,22 @@ impl Store {
             kind,
             timestamp,
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         Ok(())
     }
 
-    /// Clear any manual [`Mark`] for `thread_id`, returning whether one existed
+    /// Clear any manual [`Mark`] or [`crate::domain::Wait`] for `thread_id`,
+    /// returning whether one existed
     ///
     /// # Errors
     ///
     /// Returns an error if the database delete fails.
     pub async fn clear_mark(&self, thread_id: &ThreadId) -> Result<bool> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let waits = Self::clear_wait_with(&mut *tx, thread_id).await?;
         let thread_id = thread_id.as_str();
         let outcome = sqlx::query!(
             r#"
@@ -58,10 +65,11 @@ impl Store {
             "#,
             thread_id,
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
 
-        Ok(outcome.rows_affected() > 0)
+        Ok(outcome.rows_affected() > 0 || waits > 0)
     }
 
     /// Load all stored thread marks keyed by [`ThreadId`]

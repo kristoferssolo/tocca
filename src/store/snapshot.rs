@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Context, ContextMark, Mark, Note, Placement, ReadState, ThreadId, TicketKey},
+    domain::{Context, ContextMark, Mark, Note, Placement, ReadState, ThreadId, TicketKey, Wait},
     store::{
         Result, Source, Store, SyncState,
         contexts::{replace_contexts_in_tx, serialize_snapshot},
@@ -18,6 +18,8 @@ pub struct StartupSnapshot {
     pub contexts: Vec<Context>,
     pub notes: Vec<Note>,
     pub marks: HashMap<ThreadId, Mark>,
+    /// Work items the user put in Waiting by hand
+    pub waits: HashMap<ThreadId, Wait>,
     /// Statuses set by hand on single contexts, by [`crate::domain::Context::key`]
     pub context_marks: HashMap<String, ContextMark>,
     /// Contexts the user placed by hand, by [`crate::domain::Context::key`]
@@ -82,6 +84,7 @@ impl Store {
         let contexts = Self::load_contexts_with(&mut *tx).await?;
         let notes = Self::list_notes_with(&mut *tx).await?;
         let marks = Self::load_marks_with(&mut *tx).await?;
+        let waits = Self::load_waits_with(&mut *tx).await?;
         let context_marks = Self::load_context_marks_with(&mut *tx).await?;
         let placements = Self::load_placements_with(&mut *tx).await?;
         let reads = Self::load_reads_with(&mut tx).await?;
@@ -94,6 +97,7 @@ impl Store {
             contexts,
             notes,
             marks,
+            waits,
             context_marks,
             placements,
             reads,

@@ -239,6 +239,7 @@ mod tests {
             &Input {
                 contexts,
                 marks,
+                waits: &HashMap::new(),
                 context_marks: &HashMap::new(),
                 shared_for_review: &HashSet::new(),
                 jira_projects: &["TWR"],

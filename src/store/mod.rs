@@ -1,4 +1,4 @@
-//! Local `SQLite` storage for marks, notes, cached source contexts, shared pull
+//! Local `SQLite` storage for marks, waits, notes, cached source contexts, shared pull
 //! requests, automatic ticket transition attempts, and sync state.
 
 mod auto_transitions;
@@ -14,6 +14,7 @@ mod snapshot;
 mod source;
 mod sync_state;
 mod time;
+mod waits;
 
 pub use crate::store::{
     error::{Result, StoreError},
@@ -278,6 +279,7 @@ mod tests {
                 Some("shared_prs".to_owned()),
                 Some("sync_state".to_owned()),
                 Some("thread_marks".to_owned()),
+                Some("thread_waits".to_owned()),
             ]
         );
     }

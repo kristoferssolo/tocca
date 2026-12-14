@@ -66,6 +66,24 @@
 //! the user marked done that Jira has not closed keeps its thread waiting
 //! instead of settled.
 //!
+//! The user can put a work item in Waiting by hand, with an optional
+//! reminder. It holds over whatever the contexts say, Finish draft or
+//! Continue included, and keeps their turns, asks, and unread state. It ends
+//! when someone else writes or reviews in the item after it was set, when
+//! something asks the user that did not when it was set (a context newly
+//! the user's move or a new ask, failing checks, an approval or requested
+//! changes, or a new one-click fix), or when the item settles. Edits,
+//! pushes, and unchanged fetches do not end it. A snooze or settled mark
+//! replaces it. While it holds, the item is waiting until the reminder is
+//! due and in the inbox after.
+//!
+//! An item in the inbox only for its own ongoing work, such as an
+//! in-progress ticket or a draft pull request, suggests Waiting when the
+//! user's own message is the last word in one of its Slack threads or ticket
+//! comments, ends in a question mark, and is newer than anything someone
+//! else wrote in the item. Anything else that asks the user leaves the
+//! choice to them.
+//!
 //! A context is unread while someone else wrote in it after the user last
 //! read it, or after the user marked it unread. Only sources with real times
 //! of other people's writing count: Slack messages, Jira comments, pull
@@ -93,18 +111,21 @@
 mod grouping;
 mod presentation;
 mod stacks;
+mod waits;
 
+pub use crate::engine::waits::wait_signals;
 use crate::{
     domain::{
         Action, ChannelKind, Checks, Context, ContextMark, ContextStatus, Mark, Message, Placed,
         Placement, PrRole, PrState, PullRequest, ReadMark, ReadState, ReviewDecision, SlackThread,
         Staging, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket, TicketKey,
-        Turn,
+        Turn, Wait,
     },
     engine::{
         grouping::group_contexts,
         presentation::{project, title, updated_at},
         stacks::share_stack_actions,
+        waits::{unanswered_question, with_wait},
     },
 };
 use jiff::Timestamp;
@@ -137,6 +158,8 @@ impl Default for WorkflowConfig {
 pub struct Input<'a> {
     pub contexts: &'a [Context],
     pub marks: &'a HashMap<ThreadId, Mark>,
+    /// Work items the user put in Waiting by hand
+    pub waits: &'a HashMap<ThreadId, Wait>,
     /// Statuses set on single contexts, by [`Context::key`]
     pub context_marks: &'a HashMap<String, ContextMark>,
     /// IDs from [`ThreadId::for_pull_request`], even for PRs grouped under tickets
@@ -347,8 +370,16 @@ fn build_thread(
     let settled_on_merge = authored
         .merged_at
         .filter(|_| input.auto_settle_on_merge && authored.all_finished() && actions.is_empty());
-    let mark = with_merge_settle(input.marks.get(&id).copied(), settled_on_merge, now);
-    let state = thread_state(&thread_contexts, &actions, mark, updated_at, now);
+    let stored = input.marks.get(&id).copied();
+    let mark = with_merge_settle(stored, settled_on_merge, now);
+    let derived = thread_state(&thread_contexts, &actions, mark, updated_at, now);
+    let wait = input.waits.get(&id).filter(|_| stored.is_none());
+    let (state, waiting) = with_wait(derived, wait, &thread_contexts, &actions, now);
+    let asked = if waiting.is_none() && state == ThreadState::Inbox && actions.is_empty() {
+        unanswered_question(&thread_contexts)
+    } else {
+        None
+    };
 
     Thread {
         id,
@@ -358,6 +389,8 @@ fn build_thread(
         state,
         actions,
         automatic,
+        waiting,
+        asked,
         updated_at,
     }
 }
@@ -523,7 +556,7 @@ pub fn latest_activity(context: &ThreadContext) -> Option<Timestamp> {
 /// The latest message or review by someone else in `context`. Unlike
 /// [`incoming_at`], it counts reviews without comments, which leave the turn
 /// as it is.
-fn others_activity_at(context: &Context) -> Option<Timestamp> {
+pub(super) fn others_activity_at(context: &Context) -> Option<Timestamp> {
     let reviewed_at = match context {
         Context::PullRequest(pr) => pr.reviewed_at,
         _ => None,
@@ -815,6 +848,7 @@ mod tests {
             &Input {
                 contexts,
                 marks: &marks,
+                waits: &HashMap::new(),
                 context_marks: &HashMap::new(),
                 shared_for_review: shared,
                 jira_projects: &["TWR"],
@@ -861,6 +895,7 @@ mod tests {
             &Input {
                 contexts: slice::from_ref(context),
                 marks: &HashMap::new(),
+                waits: &HashMap::new(),
                 context_marks: &HashMap::new(),
                 shared_for_review: &HashSet::new(),
                 jira_projects: &["TWR"],
@@ -955,6 +990,7 @@ mod tests {
                 &Input {
                     contexts: slice::from_ref(&context),
                     marks: &HashMap::new(),
+                    waits: &HashMap::new(),
                     context_marks: &HashMap::new(),
                     shared_for_review: &HashSet::new(),
                     jira_projects: &["TWR"],
@@ -1056,6 +1092,7 @@ mod tests {
             &Input {
                 contexts: &contexts,
                 marks: &HashMap::new(),
+                waits: &HashMap::new(),
                 context_marks: &HashMap::new(),
                 shared_for_review: &shared,
                 jira_projects: &["TWR"],
@@ -1169,6 +1206,7 @@ mod tests {
             &Input {
                 contexts: &[ticket, Context::PullRequest(authored)],
                 marks: &HashMap::new(),
+                waits: &HashMap::new(),
                 context_marks: &HashMap::new(),
                 shared_for_review: &HashSet::from([ThreadId::for_pull_request(
                     "example/blocks",
@@ -1274,6 +1312,7 @@ mod tests {
             &Input {
                 contexts,
                 marks: &marks,
+                waits: &HashMap::new(),
                 context_marks: &HashMap::new(),
                 shared_for_review: &shared,
                 jira_projects: &["TWR"],
@@ -1408,6 +1447,7 @@ mod tests {
             &Input {
                 contexts,
                 marks: &HashMap::new(),
+                waits: &HashMap::new(),
                 context_marks: &context_marks,
                 shared_for_review: &HashSet::new(),
                 jira_projects: &["TWR"],
@@ -1459,6 +1499,7 @@ mod tests {
             &Input {
                 contexts: &contexts,
                 marks: &HashMap::new(),
+                waits: &HashMap::new(),
                 context_marks: &context_marks,
                 shared_for_review: &HashSet::new(),
                 jira_projects: &["TWR"],

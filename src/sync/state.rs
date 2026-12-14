@@ -1,7 +1,7 @@
 use crate::{
     domain::{
         Context, ContextMark, ContextStatus, Mark, Note, NoteId, Placement, PullRequest, ReadMark,
-        ReadState, StatusCategory, Thread, ThreadId, ThreadState, Ticket, TicketKey, Turn,
+        ReadState, StatusCategory, Thread, ThreadId, ThreadState, Ticket, TicketKey, Turn, Wait,
     },
     engine::{Input, WorkflowConfig, build_threads, incoming_at, slack_turn},
     store::{Source, Store, SyncState},
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
+    mem,
     sync::Arc,
 };
 use tokio::sync::watch;
@@ -95,6 +96,11 @@ pub(super) enum AppliedSourceUpdate {
 pub(super) struct CachedInputs {
     contexts: Vec<Context>,
     marks: HashMap<ThreadId, Mark>,
+    waits: HashMap<ThreadId, Wait>,
+    /// Waits a rebuild saw lapse, with when each was set, until the store
+    /// forgets them. They leave `waits` at once, so a later return to how
+    /// the item was cannot revive them.
+    lapsed_waits: Vec<(ThreadId, Timestamp)>,
     context_marks: HashMap<String, ContextMark>,
     shared_for_review: HashSet<ThreadId>,
     auto_transitions: HashMap<TicketKey, Timestamp>,
@@ -123,6 +129,8 @@ impl CachedInputs {
         Ok(Self {
             contexts,
             marks: loaded.marks,
+            waits: loaded.waits,
+            lapsed_waits: Vec::new(),
             context_marks: loaded.context_marks,
             shared_for_review,
             auto_transitions: loaded.auto_transitions,
@@ -157,6 +165,7 @@ impl CachedInputs {
             &Input {
                 contexts: &self.contexts,
                 marks: &self.marks,
+                waits: &self.waits,
                 context_marks: &self.context_marks,
                 shared_for_review: &self.shared_for_review,
                 jira_projects: &jira_projects,
@@ -172,19 +181,31 @@ impl CachedInputs {
 
     /// Build the initial revision-0 snapshot
     pub(super) fn initial_snapshot(
-        &self,
+        &mut self,
         config: &RebuildConfig,
         now: Timestamp,
     ) -> Arc<InboxSnapshot> {
+        let threads = self.build_threads(config, now);
+        self.note_lapsed_waits(&threads);
         Arc::new(InboxSnapshot {
             revision: 0,
-            threads: self
-                .build_threads(config, now)
-                .into_iter()
-                .map(Arc::new)
-                .collect(),
+            threads: threads.into_iter().map(Arc::new).collect(),
             sync_states: self.sync_states.clone(),
         })
+    }
+
+    /// Moves each wait whose item is present in `threads` without it, which
+    /// means it no longer holds, from `waits` to `lapsed_waits`. Items that
+    /// are not present keep their waits, as their source may be down.
+    fn note_lapsed_waits(&mut self, threads: &[Thread]) {
+        if self.waits.is_empty() {
+            return;
+        }
+        for thread in threads.iter().filter(|thread| thread.waiting.is_none()) {
+            if let Some(wait) = self.waits.remove(&thread.id) {
+                self.lapsed_waits.push((thread.id.clone(), wait.at));
+            }
+        }
     }
 
     /// Rebuild and publish a new snapshot only if observable state changed
@@ -212,6 +233,7 @@ impl CachedInputs {
         }
 
         let built = self.build_threads(config, now);
+        self.note_lapsed_waits(&built);
         self.dirty_threads = false;
         let mut reused = Vec::with_capacity(built.len());
         let mut prev_by_id: Option<HashMap<&ThreadId, &Arc<Thread>>> = None;
@@ -258,21 +280,30 @@ impl CachedInputs {
         next
     }
 
+    /// Whether no snooze ended and no wait reminder fell due since
+    /// `previous` was built
     fn snooze_state_unchanged(&self, previous: &[Arc<Thread>], now: Timestamp) -> bool {
-        if !self
+        let any_snooze = self
             .marks
             .values()
-            .any(|mark| matches!(mark, Mark::Snoozed { .. }))
-        {
+            .any(|mark| matches!(mark, Mark::Snoozed { .. }));
+        let any_reminder = self.waits.values().any(|wait| wait.remind_at.is_some());
+        if !any_snooze && !any_reminder {
             return true;
         }
-        previous
-            .iter()
-            .all(|thread| match (thread.state, self.marks.get(&thread.id)) {
-                (ThreadState::Snoozed { until }, _) => until > now,
-                (_, Some(Mark::Snoozed { until })) => *until <= now,
-                _ => true,
-            })
+        previous.iter().all(|thread| {
+            let reminder_due = thread.state == ThreadState::Waiting
+                && thread
+                    .waiting
+                    .and_then(|waiting| waiting.remind_at)
+                    .is_some_and(|remind_at| remind_at <= now);
+            !reminder_due
+                && match (thread.state, self.marks.get(&thread.id)) {
+                    (ThreadState::Snoozed { until }, _) => until > now,
+                    (_, Some(Mark::Snoozed { until })) => *until <= now,
+                    _ => true,
+                }
+        })
     }
 
     /// Return true when cached contexts for `source` already equal `incoming`
@@ -361,17 +392,51 @@ impl CachedInputs {
         }
     }
 
+    /// Sets the snooze or settle mark of `thread_id`, which replaces its wait
     pub(super) fn set_mark(&mut self, thread_id: ThreadId, mark: Mark) {
         self.dirty_threads = true;
+        self.forget_wait(&thread_id);
         self.marks.insert(thread_id, mark);
     }
 
+    /// Removes the mark and the wait of `thread_id`
     pub(super) fn remove_mark(&mut self, thread_id: &ThreadId) -> bool {
-        let removed = self.marks.remove(thread_id).is_some();
+        let had_mark = self.marks.remove(thread_id).is_some();
+        let had_wait = self.forget_wait(thread_id);
+        let removed = had_mark || had_wait;
         if removed {
             self.dirty_threads = true;
         }
         removed
+    }
+
+    /// Sets the wait of `thread_id`, which replaces its snooze or settle mark
+    pub(super) fn set_wait(&mut self, thread_id: ThreadId, wait: Wait) {
+        self.dirty_threads = true;
+        self.marks.remove(&thread_id);
+        self.forget_wait(&thread_id);
+        self.waits.insert(thread_id, wait);
+    }
+
+    /// Drops the wait of `thread_id`, held or lapsed, which the caller also
+    /// removes from the store; returns whether one held
+    fn forget_wait(&mut self, thread_id: &ThreadId) -> bool {
+        self.lapsed_waits.retain(|(lapsed, _)| lapsed != thread_id);
+        self.waits.remove(thread_id).is_some()
+    }
+
+    pub(super) const fn has_lapsed_waits(&self) -> bool {
+        !self.lapsed_waits.is_empty()
+    }
+
+    /// The lapsed waits the store still holds, which the caller deletes
+    pub(super) fn take_lapsed_waits(&mut self) -> Vec<(ThreadId, Timestamp)> {
+        mem::take(&mut self.lapsed_waits)
+    }
+
+    /// Returns lapsed waits the store could not delete, for the next try
+    pub(super) fn restore_lapsed_waits(&mut self, lapsed: Vec<(ThreadId, Timestamp)>) {
+        self.lapsed_waits.extend(lapsed);
     }
 
     pub(super) fn set_context_mark(&mut self, context_key: String, mark: ContextMark) {
@@ -723,9 +788,12 @@ fn is_merged_dm_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{
-        ChannelKind, Checks, Discussion, Message, Person, PrRole, PrState, Relations,
-        ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
+    use crate::{
+        domain::{
+            ChannelKind, Checks, Discussion, Message, Person, PrRole, PrState, Relations,
+            ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
+        },
+        engine::wait_signals,
     };
     use claims::assert_ok;
     use std::{
@@ -852,6 +920,8 @@ mod tests {
         let mut inputs = CachedInputs {
             contexts,
             marks: HashMap::new(),
+            waits: HashMap::new(),
+            lapsed_waits: Vec::new(),
             context_marks: HashMap::new(),
             shared_for_review: HashSet::new(),
             auto_transitions: HashMap::new(),
@@ -913,11 +983,73 @@ mod tests {
     }
 
     #[test]
+    fn a_lapsed_wait_stays_lapsed_when_the_item_changes_back_before_pruning() {
+        let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
+        let draft = |checks| {
+            let mut context = bench_pr("acme/api", 2, now);
+            if let Context::PullRequest(pr) = &mut context {
+                pr.state = PrState::Draft;
+                pr.unanswered.clear();
+                pr.checks = checks;
+            }
+            context
+        };
+        let mut inputs = CachedInputs {
+            contexts: vec![draft(Checks::Passing)],
+            marks: HashMap::new(),
+            waits: HashMap::new(),
+            lapsed_waits: Vec::new(),
+            context_marks: HashMap::new(),
+            shared_for_review: HashSet::new(),
+            auto_transitions: HashMap::new(),
+            placements: HashMap::new(),
+            reads: ReadState::default(),
+            sync_states: HashMap::new(),
+            dirty_threads: false,
+        };
+        let config = RebuildConfig {
+            jira_projects: vec!["OPS".to_owned()],
+            workflow: WorkflowConfig::default(),
+            auto_settle_on_merge: true,
+        };
+        let (watch_tx, _rx) = watch::channel(inputs.initial_snapshot(&config, now));
+        let thread = Arc::clone(&watch_tx.borrow().threads[0]);
+        let wait = Wait {
+            at: now,
+            remind_at: None,
+            baseline: wait_signals(&thread.contexts, &thread.actions),
+        };
+        inputs.set_wait(thread.id.clone(), wait);
+        let waiting = inputs.rebuild_and_publish(&config, now, &watch_tx);
+        assert_eq!(waiting.threads[0].state, ThreadState::Waiting);
+
+        let mut fetched = |checks| {
+            inputs.apply_refresh_updates(vec![AppliedSourceUpdate::Succeeded {
+                source: Source::GitHub,
+                contexts: Some(vec![draft(checks)]),
+                shared_prs: Vec::new(),
+                synced_at: now,
+            }]);
+            let snapshot = inputs.rebuild_and_publish(&config, now, &watch_tx);
+            snapshot.threads[0].waiting
+        };
+        assert_eq!(fetched(Checks::Failing), None);
+        assert_eq!(
+            fetched(Checks::Passing),
+            None,
+            "the wait does not come back"
+        );
+        assert_eq!(inputs.take_lapsed_waits(), vec![(thread.id.clone(), now)]);
+    }
+
+    #[test]
     fn rebuild_reuses_arc_pointers_for_unchanged_threads() {
         let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         let mut inputs = CachedInputs {
             contexts: vec![bench_ticket(1, now), bench_ticket(2, now)],
             marks: HashMap::new(),
+            waits: HashMap::new(),
+            lapsed_waits: Vec::new(),
             context_marks: HashMap::new(),
             shared_for_review: HashSet::new(),
             auto_transitions: HashMap::new(),

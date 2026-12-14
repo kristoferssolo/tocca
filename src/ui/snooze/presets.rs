@@ -657,6 +657,18 @@ pub fn snoozed_text(until: Timestamp, now: &ZonedDateTime) -> String {
     if is_indefinite(until) {
         return "Snoozed indefinitely".to_owned();
     }
+    format!("Snoozed until {}", wake_text(until, now))
+}
+
+/// The Undo toast's text for a wait with a reminder at `remind_at`.
+#[must_use]
+pub fn reminder_text(remind_at: Timestamp, now: &ZonedDateTime) -> String {
+    format!("Waiting, reminder {}", wake_text(remind_at, now))
+}
+
+/// `until` as the menu shows a wake: a time today, a weekday and time this
+/// week, or a date and time.
+fn wake_text(until: Timestamp, now: &ZonedDateTime) -> String {
     let wake = until.to_zoned_datetime(now.time_zone().clone());
     // Between dates, a span's largest unit is days.
     let days_away = now
@@ -668,7 +680,7 @@ pub fn snoozed_text(until: Timestamp, now: &ZonedDateTime) -> String {
         1..7 => "%a %H:%M",
         _ => "%b %-d %H:%M",
     };
-    format!("Snoozed until {}", wake.strftime(format))
+    wake.strftime(format).to_string()
 }
 
 #[cfg(test)]

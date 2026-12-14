@@ -14,7 +14,7 @@ use tokio::{spawn, sync::watch, task, time};
 const MAX_SNOOZE_SLEEP: Duration = Duration::from_hours(24);
 
 /// Spawn the background task that rebuilds and publishes when the earliest
-/// active snooze expires.
+/// active snooze expires or wait reminder falls due.
 ///
 /// The task holds only a [`Weak`] reference across `.await` points and exits
 /// as soon as all [`crate::sync::SyncService`] handles are dropped.
@@ -72,16 +72,15 @@ async fn run_snooze_expiry(
     }
 }
 
+/// The earliest time a snooze ends or a wait's reminder falls due
 fn earliest_snooze(snapshot: &InboxSnapshot) -> Option<Timestamp> {
     snapshot
         .threads
         .iter()
         .filter_map(|thread| match thread.state {
             ThreadState::Snoozed { until } => Some(until),
-            ThreadState::Inbox
-            | ThreadState::Todo
-            | ThreadState::Waiting
-            | ThreadState::Settled { .. } => None,
+            ThreadState::Waiting => thread.waiting.and_then(|waiting| waiting.remind_at),
+            ThreadState::Inbox | ThreadState::Todo | ThreadState::Settled { .. } => None,
         })
         .min()
 }
@@ -218,6 +217,50 @@ mod tests {
         settle_tasks().await;
         assert!(!sub.has_changed());
         assert_eq!(clock_calls.load(Ordering::SeqCst), calls_after_expiry);
+    }
+
+    #[tokio::test]
+    async fn a_wait_reminder_brings_the_item_back_when_due() {
+        let dir = assert_ok!(tempdir());
+        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let start = ts("2026-12-11T10:00:00Z");
+        let remind_at = ts("2026-12-11T11:00:00Z");
+        let thread_id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("OPS-1")));
+        assert_ok!(
+            store
+                .save_sync_snapshot(Source::Jira, &[ticket("OPS-1", start)], start)
+                .await
+        );
+        let service = assert_ok!(
+            SyncService::builder(store)
+                .with_clock(virtual_clock(start, Arc::new(AtomicUsize::new(0))))
+                .build()
+                .await
+        );
+        let mut sub = service.subscribe();
+
+        time::pause();
+        let waited =
+            assert_ok!(without_auto_advance(service.wait(&thread_id, Some(remind_at))).await);
+        assert_eq!(waited.threads[0].state, ThreadState::Waiting);
+        assert_eq!(assert_some!(sub.next_change().await).revision, 1);
+        settle_tasks().await;
+
+        time::advance(Duration::from_secs(3598)).await;
+        settle_tasks().await;
+        assert!(!sub.has_changed());
+
+        time::advance(Duration::from_secs(2)).await;
+        let due = assert_some!(sub.next_change().await);
+        assert_eq!(due.revision, 2);
+        assert_eq!(due.threads[0].state, ThreadState::Inbox);
+        assert_some!(due.threads[0].waiting);
+
+        // A due reminder schedules nothing more.
+        settle_tasks().await;
+        time::advance(Duration::from_hours(4)).await;
+        settle_tasks().await;
+        assert!(!sub.has_changed());
     }
 
     #[tokio::test]
