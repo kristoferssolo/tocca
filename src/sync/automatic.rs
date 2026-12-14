@@ -84,6 +84,13 @@ impl SyncService {
 
     fn due_transitions(&self) -> Vec<Due> {
         let snapshot = self.snapshot();
+        if !snapshot
+            .threads
+            .iter()
+            .any(|thread| !thread.automatic.is_empty())
+        {
+            return Vec::new();
+        }
         let state = self
             .inner
             .state
@@ -92,6 +99,7 @@ impl SyncService {
         snapshot
             .threads
             .iter()
+            .filter(|thread| !thread.automatic.is_empty())
             .filter_map(|thread| Some((thread, latest_merge(thread)?)))
             .flat_map(|(thread, merged_at)| {
                 thread
@@ -134,8 +142,8 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            Checks, Context, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging,
-            StatusCategory, Thread, ThreadState, Ticket,
+            Checks, Context, Discussion, Person, PrRole, PrState, PullRequest, Relations,
+            ReviewDecision, Staging, StatusCategory, Thread, ThreadState, Ticket,
         },
         store::Store,
         sync::{ContextSource, SourceError, SourceFetch, TicketTransitioner},
@@ -149,6 +157,7 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         },
     };
+    use tempfile::{TempDir, tempdir};
 
     fn ts(raw: &str) -> Timestamp {
         assert_ok!(raw.parse())
@@ -166,8 +175,8 @@ mod tests {
             category: StatusCategory::InProgress,
             url: "https://jira.example.test/browse/OPS-42".to_owned(),
             updated_at: at,
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         })
     }
 
@@ -254,14 +263,8 @@ mod tests {
 
     async fn service(
         outcome: Outcome,
-    ) -> (
-        tempfile::TempDir,
-        Store,
-        SyncService,
-        Arc<AtomicUsize>,
-        Timestamp,
-    ) {
-        let dir = assert_ok!(tempfile::tempdir());
+    ) -> (TempDir, Store, SyncService, Arc<AtomicUsize>, Timestamp) {
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let now = ts("2026-12-11T10:00:00Z");
         let merged_at = ts("2026-12-11T09:00:00Z");

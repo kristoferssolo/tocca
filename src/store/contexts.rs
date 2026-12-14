@@ -2,13 +2,31 @@ use crate::{
     domain::Context,
     store::{Result, Source, Store, StoreError},
 };
-use serde::Serialize;
-use std::borrow::Cow;
+use serde::{Serialize, Serializer};
+use sqlx::{Sqlite, SqliteExecutor, Transaction};
+use std::io;
 
 #[derive(Serialize)]
 struct SnapshotEntry<'a> {
-    key: Cow<'a, str>,
+    key: ContextKey<'a>,
     context: &'a Context,
+}
+
+struct ContextKey<'a>(&'a Context);
+
+impl Serialize for ContextKey<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self.0 {
+            Context::Ticket(ticket) => serializer.serialize_str(ticket.key.as_str()),
+            Context::PullRequest(pr) => {
+                serializer.collect_str(&format_args!("{}#{}", pr.repo, pr.number))
+            }
+            Context::Slack(thread) => {
+                serializer.collect_str(&format_args!("{}/{}", thread.channel_id, thread.thread_ts))
+            }
+            Context::Note(note) => serializer.serialize_str(&note.id.0),
+        }
+    }
 }
 
 impl Store {
@@ -48,7 +66,7 @@ impl Store {
 
     pub(super) async fn load_contexts_with<'e, E>(executor: E) -> Result<Vec<Context>>
     where
-        E: sqlx::SqliteExecutor<'e>,
+        E: SqliteExecutor<'e>,
     {
         let payloads = sqlx::query_scalar!(
             r#"
@@ -91,7 +109,7 @@ impl Store {
 }
 
 pub(super) async fn replace_contexts_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut Transaction<'_, Sqlite>,
     source_name: &str,
     batch_json: Option<&str>,
 ) -> Result<()> {
@@ -136,24 +154,25 @@ pub(super) fn serialize_snapshot(source: Source, contexts: &[Context]) -> Result
 
     let mut entries = Vec::with_capacity(contexts.len());
     for context in contexts {
-        let key = context_key_for_source(source, context)?;
-        entries.push(SnapshotEntry { key, context });
+        validate_context_source(source, context)?;
+        entries.push(SnapshotEntry {
+            key: ContextKey(context),
+            context,
+        });
     }
 
-    Ok(Some(serde_json::to_string(&entries)?))
+    let mut buf = Vec::with_capacity(contexts.len().saturating_mul(256));
+    serde_json::to_writer(&mut buf, &entries)?;
+    let json = String::from_utf8(buf)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(Some(json))
 }
 
-fn context_key_for_source(expected: Source, context: &Context) -> Result<Cow<'_, str>> {
-    let (actual_source, key) = match context {
-        Context::Ticket(ticket) => (Source::Jira, Cow::Borrowed(ticket.key.as_str())),
-        Context::PullRequest(pr) => (
-            Source::GitHub,
-            Cow::Owned(format!("{}#{}", pr.repo, pr.number)),
-        ),
-        Context::Slack(thread) => (
-            Source::Slack,
-            Cow::Owned(format!("{}/{}", thread.channel_id, thread.thread_ts)),
-        ),
+fn validate_context_source(expected: Source, context: &Context) -> Result<()> {
+    let actual_source = match context {
+        Context::Ticket(_) => Source::Jira,
+        Context::PullRequest(_) => Source::GitHub,
+        Context::Slack(_) => Source::Slack,
         Context::Note(_) => {
             return Err(StoreError::ContextSourceMismatch {
                 expected,
@@ -169,7 +188,7 @@ fn context_key_for_source(expected: Source, context: &Context) -> Result<Cow<'_,
         });
     }
 
-    Ok(key)
+    Ok(())
 }
 
 fn decode_payloads(payloads: &[String]) -> Result<Vec<Context>> {
@@ -185,8 +204,9 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Checks, Message, Note, NoteId, Person, PrRole, PrState, PullRequest,
-            ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
+            ChannelKind, Checks, Discussion, Message, Note, NoteId, Person, PrRole, PrState,
+            PullRequest, Relations, ReviewDecision, SlackThread, Staging, StatusCategory, Ticket,
+            TicketKey,
         },
         store::{TempStore, open_temp_store},
     };
@@ -211,8 +231,8 @@ mod tests {
             category: StatusCategory::InProgress,
             url: format!("https://jira.example.test/browse/{key}"),
             updated_at: ts("2026-04-08T10:00:00Z"),
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         })
     }
 

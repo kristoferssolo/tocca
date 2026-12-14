@@ -9,6 +9,7 @@ use crate::{
     },
 };
 use std::sync::{Arc, PoisonError};
+use tokio::time;
 
 /// Result of executing a remote [`Action`] and refreshing its source
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,9 +54,7 @@ impl SyncService {
                     .ok_or(SyncError::SourceNotConfigured(Source::Jira))?;
 
                 let timeout = self.inner.source_timeout;
-                match tokio::time::timeout(timeout, transitioner.transition_ticket(key, to_status))
-                    .await
-                {
+                match time::timeout(timeout, transitioner.transition_ticket(key, to_status)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
                         return Err(SyncError::ActionFailed {
@@ -83,7 +82,7 @@ impl SyncService {
 
                 let pr = self.build_share_payload(repo, *number);
                 let timeout = self.inner.source_timeout;
-                match tokio::time::timeout(timeout, sharer.share_for_review(&pr)).await {
+                match time::timeout(timeout, sharer.share_for_review(&pr)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
                         return Err(SyncError::ActionFailed {
@@ -158,8 +157,8 @@ impl SyncService {
                 snapshot: self.snapshot(),
             });
         }
-        let report = self.inner.refresh_selected(&[source]).await?;
-        let refresh = report.outcomes.get(&source).cloned();
+        let mut report = self.inner.refresh_selected(&[source]).await?;
+        let refresh = report.outcomes.remove(&source);
         Ok(ActionOutcome {
             source,
             refresh,
@@ -173,8 +172,8 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            Checks, Context, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging,
-            StatusCategory, Ticket, TicketKey,
+            Checks, Context, Discussion, Person, PrRole, PrState, PullRequest, Relations,
+            ReviewDecision, Staging, StatusCategory, Ticket, TicketKey,
         },
         store::Store,
         sync::{ContextSource, ReviewSharer, SourceFetch, TicketTransitioner},
@@ -188,6 +187,7 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         },
     };
+    use tempfile::{TempDir, tempdir};
 
     fn ts(raw: &str) -> Timestamp {
         assert_ok!(raw.parse())
@@ -201,8 +201,8 @@ mod tests {
             category: StatusCategory::InProgress,
             url: format!("https://jira.example.test/browse/{key}"),
             updated_at: at,
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         })
     }
 
@@ -314,8 +314,8 @@ mod tests {
         }
     }
 
-    async fn temp_store() -> (tempfile::TempDir, Store) {
-        let dir = assert_ok!(tempfile::tempdir());
+    async fn temp_store() -> (TempDir, Store) {
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         (dir, store)
     }

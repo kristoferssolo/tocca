@@ -18,23 +18,25 @@ pub(super) fn title(contexts: &[&Context], ticket: Option<&Ticket>) -> String {
         return pr_title.clone();
     }
 
-    if let Some(text) = contexts
+    if let Some(mut text) = contexts
         .iter()
         .filter_map(|context| match context {
             Context::Slack(slack) => Some(&slack.messages),
             _ => None,
         })
         .flatten()
+        .filter(|message| !message.text.trim().is_empty())
         .map(|message| mrkdwn::plain(&message.text))
         .find(|text| !text.is_empty())
     {
-        let mut chars = text.chars();
-        let mut title: String = chars.by_ref().take(SLACK_TITLE_CHARS).collect();
-        if chars.next().is_some() {
-            title.pop();
-            title.push('…');
+        let mut indices = text.char_indices();
+        if let Some((cut, _)) = indices.nth(SLACK_TITLE_CHARS.saturating_sub(1))
+            && indices.next().is_some()
+        {
+            text.truncate(cut);
+            text.push('…');
         }
-        return title;
+        return text;
     }
 
     contexts
@@ -100,7 +102,10 @@ fn slack_timestamp(thread_ts: &str) -> Option<Timestamp> {
     {
         return None;
     }
-    let nanos = format!("{fraction:0<9}").parse().ok()?;
+    let mut nanos: i32 = fraction.parse().ok()?;
+    for _ in fraction.len()..9 {
+        nanos = nanos.checked_mul(10)?;
+    }
     Timestamp::new(seconds.parse().ok()?, nanos).ok()
 }
 

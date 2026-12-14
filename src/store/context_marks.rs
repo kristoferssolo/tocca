@@ -5,6 +5,7 @@ use crate::{
         time::{format_timestamp, parse_timestamp},
     },
 };
+use sqlx::SqliteExecutor;
 use std::collections::HashMap;
 
 impl Store {
@@ -14,6 +15,37 @@ impl Store {
     ///
     /// Returns an error if the database write fails.
     pub async fn set_context_mark(&self, context_key: &str, mark: ContextMark) -> Result<()> {
+        Self::set_context_mark_with(&self.pool, context_key, mark).await
+    }
+
+    /// Set or overwrite multiple [`ContextMark`] entries in one transaction
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any database write or transaction commit fails.
+    pub async fn set_context_marks(&self, marks: &[(String, ContextMark)]) -> Result<()> {
+        match marks {
+            [] => Ok(()),
+            [(key, mark)] => self.set_context_mark(key, *mark).await,
+            _ => {
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+                for (key, mark) in marks {
+                    Self::set_context_mark_with(&mut *tx, key, *mark).await?;
+                }
+                tx.commit().await?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn set_context_mark_with<'e, E>(
+        executor: E,
+        context_key: &str,
+        mark: ContextMark,
+    ) -> Result<()>
+    where
+        E: SqliteExecutor<'e>,
+    {
         let status = encode_status(mark.status);
         let auto_turn = encode_turn(mark.auto);
         let marked_at = format_timestamp(mark.at);
@@ -34,7 +66,7 @@ impl Store {
             auto_turn,
             marked_at,
         )
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
         Ok(())
     }
@@ -45,6 +77,36 @@ impl Store {
     ///
     /// Returns an error if the database delete fails.
     pub async fn clear_context_mark(&self, context_key: &str) -> Result<bool> {
+        Self::clear_context_mark_with(&self.pool, context_key).await
+    }
+
+    /// Clear multiple [`ContextMark`] entries in one transaction
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any database delete or transaction commit fails.
+    pub async fn clear_context_marks(&self, keys: &[String]) -> Result<()> {
+        match keys {
+            [] => Ok(()),
+            [key] => {
+                self.clear_context_mark(key).await?;
+                Ok(())
+            }
+            _ => {
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+                for key in keys {
+                    Self::clear_context_mark_with(&mut *tx, key).await?;
+                }
+                tx.commit().await?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn clear_context_mark_with<'e, E>(executor: E, context_key: &str) -> Result<bool>
+    where
+        E: SqliteExecutor<'e>,
+    {
         let outcome = sqlx::query!(
             r#"
             DELETE FROM
@@ -54,7 +116,7 @@ impl Store {
             "#,
             context_key,
         )
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
         Ok(outcome.rows_affected() > 0)
     }
@@ -72,7 +134,7 @@ impl Store {
         executor: E,
     ) -> Result<HashMap<String, ContextMark>>
     where
-        E: sqlx::SqliteExecutor<'e>,
+        E: SqliteExecutor<'e>,
     {
         let rows = sqlx::query!(
             r#"

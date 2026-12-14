@@ -42,77 +42,111 @@ pub enum Span {
 /// them stays literal; an unclosed fence is text.
 #[must_use]
 pub fn parse(text: &str) -> Vec<Block> {
-    let mut parts: Vec<String> = text.split("```").map(str::to_owned).collect();
-    if parts.len().is_multiple_of(2)
-        && let Some(unclosed) = parts.pop()
-        && let Some(before) = parts.last_mut()
-    {
-        before.push_str("```");
-        before.push_str(&unclosed);
-    }
     let mut blocks = Vec::new();
-    for (index, part) in parts.iter().enumerate() {
-        if index.is_multiple_of(2) {
-            blocks.extend(part.split('\n').map(line_block));
-            continue;
-        }
-        let code = part.strip_prefix('\n').unwrap_or(part);
-        blocks.push(Block::Code(unescape(
-            code.strip_suffix('\n').unwrap_or(code),
-        )));
+    if !text.contains("```") {
+        push_plain_part(&mut blocks, text);
+        trim_trailing_gap(&mut blocks);
+        return blocks;
     }
-    drop_stray_gaps(blocks)
+    let mut fences: Vec<usize> = text.match_indices("```").map(|(index, _)| index).collect();
+    if !fences.len().is_multiple_of(2) {
+        fences.pop();
+    }
+    let mut cursor = 0;
+    let mut in_code = false;
+    for fence in fences {
+        let part = text.get(cursor..fence).unwrap_or_default();
+        if in_code {
+            push_code_part(&mut blocks, part);
+        } else {
+            push_plain_part(&mut blocks, part);
+        }
+        cursor = fence.saturating_add(3);
+        in_code = !in_code;
+    }
+    push_plain_part(&mut blocks, text.get(cursor..).unwrap_or_default());
+    trim_trailing_gap(&mut blocks);
+    blocks
 }
 
 /// The message as one line of plain text, for titles.
 #[must_use]
 pub fn plain(text: &str) -> String {
-    let mut lines = Vec::new();
+    let mut out = String::new();
+    let mut line = String::new();
     for block in parse(text) {
-        let line = match block {
-            Block::Line(spans) | Block::Quote(spans) => spans_text(&spans),
-            Block::Item { marker, spans, .. } => format!("{marker} {}", spans_text(&spans)),
-            Block::Code(code) => code.split_whitespace().collect::<Vec<_>>().join(" "),
+        line.clear();
+        match block {
+            Block::Line(spans) | Block::Quote(spans) => push_spans_text(&mut line, &spans),
+            Block::Item { marker, spans, .. } => {
+                line.push_str(&marker);
+                line.push(' ');
+                push_spans_text(&mut line, &spans);
+            }
+            Block::Code(code) => {
+                for word in code.split_whitespace() {
+                    if !line.is_empty() {
+                        line.push(' ');
+                    }
+                    line.push_str(word);
+                }
+            }
             Block::Gap => continue,
-        };
-        if !line.trim().is_empty() {
-            lines.push(line.trim().to_owned());
+        }
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(trimmed);
         }
     }
-    lines.join(" ")
+    out
 }
 
-fn spans_text(spans: &[Span]) -> String {
-    spans
-        .iter()
-        .map(|span| match span {
-            Span::Text { text, .. } | Span::Code(text) => text.as_str(),
-            Span::Link { label, .. } => label.as_str(),
-        })
-        .collect()
+fn push_spans_text(out: &mut String, spans: &[Span]) {
+    for span in spans {
+        match span {
+            Span::Text { text, .. } | Span::Code(text) => out.push_str(text),
+            Span::Link { label, .. } => out.push_str(label),
+        }
+    }
+}
+
+fn push_plain_part(blocks: &mut Vec<Block>, part: &str) {
+    for line in part.split('\n') {
+        push_block(blocks, line_block(line));
+    }
+}
+
+fn push_code_part(blocks: &mut Vec<Block>, part: &str) {
+    let code = part.strip_prefix('\n').unwrap_or(part);
+    push_block(
+        blocks,
+        Block::Code(unescape(code.strip_suffix('\n').unwrap_or(code))),
+    );
 }
 
 /// Gaps only separate content: none at either end, next to a code block, or
 /// twice in a row.
-fn drop_stray_gaps(blocks: Vec<Block>) -> Vec<Block> {
-    let mut kept: Vec<Block> = Vec::with_capacity(blocks.len());
-    for block in blocks {
-        let after_content = matches!(
-            kept.last(),
-            Some(Block::Line(_) | Block::Quote(_) | Block::Item { .. })
-        );
-        if block == Block::Gap && !after_content {
-            continue;
-        }
-        if matches!(block, Block::Code(_)) && kept.last() == Some(&Block::Gap) {
-            kept.pop();
-        }
-        kept.push(block);
+fn push_block(blocks: &mut Vec<Block>, block: Block) {
+    let after_content = matches!(
+        blocks.last(),
+        Some(Block::Line(_) | Block::Quote(_) | Block::Item { .. })
+    );
+    if block == Block::Gap && !after_content {
+        return;
     }
-    if kept.last() == Some(&Block::Gap) {
-        kept.pop();
+    if matches!(block, Block::Code(_)) && blocks.last() == Some(&Block::Gap) {
+        blocks.pop();
     }
-    kept
+    blocks.push(block);
+}
+
+fn trim_trailing_gap(blocks: &mut Vec<Block>) {
+    if blocks.last() == Some(&Block::Gap) {
+        blocks.pop();
+    }
 }
 
 fn line_block(line: &str) -> Block {
@@ -123,13 +157,7 @@ fn line_block(line: &str) -> Block {
         return Block::Quote(spans(quoted.trim_start()));
     }
     let unindented = line.trim_start();
-    if let Some((marker, rest, nested)) = list_item(unindented) {
-        let nested = nested || unindented.len() < line.len();
-        let marker = if nested && marker == "•" {
-            "◦".to_owned()
-        } else {
-            marker
-        };
+    if let Some((marker, rest, nested)) = list_item(unindented, unindented.len() < line.len()) {
         return Block::Item {
             marker,
             spans: spans(rest),
@@ -141,8 +169,9 @@ fn line_block(line: &str) -> Block {
 
 /// `• item`, `- item`, `3. item`, or `b. item`: the marker, the text, and
 /// whether the item is nested. Slack draws nested bullets as `◦` and `▪`, and
-/// lettered items answer the numbered one above. Bullets come back as `•`.
-fn list_item(line: &str) -> Option<(String, &str, bool)> {
+/// lettered items answer the numbered one above. Bullets come back as `•`
+/// (or `◦` when nested).
+fn list_item(line: &str, indented: bool) -> Option<(String, &str, bool)> {
     for (bullet, nested) in [
         ("• ", false),
         ("- ", false),
@@ -151,7 +180,9 @@ fn list_item(line: &str) -> Option<(String, &str, bool)> {
         ("▪ ", true),
     ] {
         if let Some(rest) = line.strip_prefix(bullet) {
-            return Some(("•".to_owned(), rest.trim_start(), nested));
+            let nested = nested || indented;
+            let marker = if nested { "◦" } else { "•" };
+            return Some((marker.to_owned(), rest.trim_start(), nested));
         }
     }
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
@@ -160,7 +191,13 @@ fn list_item(line: &str) -> Option<(String, &str, bool)> {
     let rest = rest
         .strip_prefix(". ")
         .or_else(|| rest.strip_prefix(") "))?;
-    (!label.is_empty()).then(|| (format!("{label}."), rest.trim_start(), letter > 0))
+    (!label.is_empty()).then(|| {
+        (
+            format!("{label}."),
+            rest.trim_start(),
+            letter > 0 || indented,
+        )
+    })
 }
 
 fn spans(line: &str) -> Vec<Span> {
@@ -170,47 +207,89 @@ fn spans(line: &str) -> Vec<Span> {
 }
 
 fn inline(text: &str, style: Style, out: &mut Vec<Span>) {
-    let mut rest = text;
-    let mut pending = String::new();
+    let mut plain_start = 0;
+    let mut pos = 0;
     let mut previous = None;
-    while let Some(current) = rest.chars().next() {
-        let after = rest.get(current.len_utf8()..).unwrap_or_default();
-        let consumed = match current {
-            '`' => after
-                .find('`')
-                .filter(|&end| end > 0)
-                .and_then(|end| enclosed(after, end))
-                .map(|(inside, tail)| (Span::Code(unescape(inside)), tail)),
-            '<' => after
-                .find('>')
-                .and_then(|end| enclosed(after, end))
-                .and_then(|(inside, tail)| reference(inside).map(|span| (span, tail))),
+    let mut no_backtick = false;
+    let mut no_gt = false;
+    while let Some(rest) = text.get(pos..) {
+        let Some(offset) = rest.find(['`', '<', '*', '_', '~']) else {
+            break;
+        };
+        if offset > 0 {
+            previous = rest
+                .get(..offset)
+                .and_then(|prefix| prefix.chars().next_back());
+        }
+        let marker_pos = pos.saturating_add(offset);
+        let Some(current) = text.get(marker_pos..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        let after_pos = marker_pos.saturating_add(current.len_utf8());
+        let after = text.get(after_pos..).unwrap_or_default();
+        match current {
+            '`' if !no_backtick => {
+                if let Some(end) = after.find('`') {
+                    if end > 0
+                        && let Some((inside, _)) = enclosed(after, end)
+                    {
+                        flush_slice(
+                            text.get(plain_start..marker_pos).unwrap_or_default(),
+                            style,
+                            out,
+                        );
+                        out.push(Span::Code(unescape(inside)));
+                        pos = after_pos.saturating_add(end).saturating_add(1);
+                        plain_start = pos;
+                        previous = Some(current);
+                        continue;
+                    }
+                } else {
+                    no_backtick = true;
+                }
+            }
+            '<' if !no_gt => {
+                if let Some(end) = after.find('>') {
+                    if let Some((inside, _)) = enclosed(after, end)
+                        && let Some(span) = reference(inside)
+                    {
+                        flush_slice(
+                            text.get(plain_start..marker_pos).unwrap_or_default(),
+                            style,
+                            out,
+                        );
+                        out.push(span);
+                        pos = after_pos.saturating_add(end).saturating_add(1);
+                        plain_start = pos;
+                        previous = Some(current);
+                        continue;
+                    }
+                } else {
+                    no_gt = true;
+                }
+            }
             '*' | '_' | '~' if previous.is_none_or(|before: char| !before.is_alphanumeric()) => {
-                if let Some((inside, tail)) =
-                    closing(after, current).and_then(|end| enclosed(after, end))
+                if let Some(end) = closing(after, current)
+                    && let Some((inside, _)) = enclosed(after, end)
                 {
-                    flush(&mut pending, style, out);
+                    flush_slice(
+                        text.get(plain_start..marker_pos).unwrap_or_default(),
+                        style,
+                        out,
+                    );
                     inline(inside, styled(style, current), out);
-                    rest = tail;
+                    pos = after_pos.saturating_add(end).saturating_add(1);
+                    plain_start = pos;
                     previous = Some(current);
                     continue;
                 }
-                None
             }
-            _ => None,
-        };
-        if let Some((span, tail)) = consumed {
-            flush(&mut pending, style, out);
-            out.push(span);
-            rest = tail;
-            previous = Some(current);
-            continue;
+            _ => {}
         }
-        pending.push(current);
         previous = Some(current);
-        rest = after;
+        pos = after_pos;
     }
-    flush(&mut pending, style, out);
+    flush_slice(text.get(plain_start..).unwrap_or_default(), style, out);
 }
 
 /// Splits `text` around the one-byte closing marker at `end`.
@@ -279,7 +358,7 @@ fn reference(inner: &str) -> Option<Span> {
     matches!(special, "here" | "channel" | "everyone").then(|| text(format!("@{special}")))
 }
 
-fn flush(pending: &mut String, style: Style, out: &mut Vec<Span>) {
+fn flush_slice(pending: &str, style: Style, out: &mut Vec<Span>) {
     if pending.is_empty() {
         return;
     }
@@ -287,13 +366,33 @@ fn flush(pending: &mut String, style: Style, out: &mut Vec<Span>) {
         text: unescape(pending),
         style,
     });
-    pending.clear();
 }
 
 fn unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
+    if !text.contains('&') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(rest.get(..amp).unwrap_or_default());
+        let after = rest.get(amp..).unwrap_or_default();
+        if let Some(tail) = after.strip_prefix("&lt;") {
+            out.push('<');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&gt;") {
+            out.push('>');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&amp;") {
+            out.push('&');
+            rest = tail;
+        } else {
+            out.push('&');
+            rest = after.get(1..).unwrap_or_default();
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]

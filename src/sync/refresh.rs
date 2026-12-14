@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, PoisonError},
     time::Duration,
 };
-use tokio::{sync::watch, task::JoinSet};
+use tokio::{spawn, sync::watch, task::JoinSet, time};
 
 pub(super) type RefreshResult = std::result::Result<RefreshReport, Arc<StoreError>>;
 
@@ -56,7 +56,7 @@ impl SyncServiceInner {
                     drop(slot);
 
                     let inner = Arc::clone(self);
-                    tokio::spawn(async move {
+                    spawn(async move {
                         let reset_guard = SlotResetGuard {
                             inner: Arc::clone(&inner),
                         };
@@ -141,12 +141,10 @@ impl SyncServiceInner {
 
         // Saved first: once the batch replaces merged DM rows, nothing is left
         // to carry their answers over from
-        for (key, mark) in &carried_marks {
-            self.store
-                .set_context_mark(key, *mark)
-                .await
-                .map_err(Arc::new)?;
-        }
+        self.store
+            .set_context_marks(&carried_marks)
+            .await
+            .map_err(Arc::new)?;
         self.store
             .save_refresh_batch(&writes)
             .await
@@ -173,6 +171,7 @@ impl SyncServiceInner {
         let mut outcomes = BTreeMap::new();
         let mut updates = Vec::with_capacity(fetched.len());
         let mut carried_marks = Vec::new();
+        let mut key_buf = String::new();
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         for (source, result) in fetched {
             match result {
@@ -190,7 +189,7 @@ impl SyncServiceInner {
                     let new_shared_prs = fetch
                         .shared_prs
                         .into_iter()
-                        .filter(|pr| !state.is_pr_shared(&pr.repo, pr.number))
+                        .filter(|pr| !state.is_pr_shared(&pr.repo, pr.number, &mut key_buf))
                         .collect();
 
                     outcomes.insert(
@@ -250,7 +249,7 @@ async fn fetch_sources_concurrently(
     for adapter in adapters {
         let source = adapter.source();
         let handle = join_set.spawn(async move {
-            let outcome = tokio::time::timeout(timeout, adapter.fetch())
+            let outcome = time::timeout(timeout, adapter.fetch())
                 .await
                 .unwrap_or_else(|_| Err(SourceError::timeout(source, timeout)));
             (source, outcome)
@@ -296,16 +295,25 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            Checks, Context, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging,
-            StatusCategory, ThreadId, Ticket, TicketKey,
+            ChannelKind, Checks, Context, Discussion, Message, Person, PrRole, PrState,
+            PullRequest, Relations, ReviewDecision, SlackThread, Staging, StatusCategory, ThreadId,
+            Ticket, TicketKey,
         },
         store::Store,
         sync::{ContextSource, PullRequestRef, SourceFetch, SyncService},
     };
     use claims::{assert_ok, assert_some, assert_some_eq};
     use jiff::Timestamp;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::sync::{Barrier, Notify};
+    use std::{
+        future::{Future, pending, ready},
+        sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+        time::Instant,
+    };
+    use tempfile::{TempDir, tempdir};
+    use tokio::{
+        sync::{Barrier, Notify},
+        task,
+    };
 
     fn ts(raw: &str) -> Timestamp {
         assert_ok!(raw.parse())
@@ -319,8 +327,8 @@ mod tests {
             category: StatusCategory::InProgress,
             url: format!("https://jira.example.test/browse/{key}"),
             updated_at: at,
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         })
     }
 
@@ -367,7 +375,7 @@ mod tests {
             match &self.1 {
                 FakeBehavior::Ok(fetch) => Ok(fetch.clone()),
                 FakeBehavior::Fail(msg, hint) => Err(SourceError::rate_limited(*msg, *hint)),
-                FakeBehavior::Hang => std::future::pending().await,
+                FakeBehavior::Hang => pending().await,
                 FakeBehavior::Barrier(barrier, contexts) => {
                     barrier.wait().await;
                     Ok(SourceFetch::contexts(contexts.clone()))
@@ -382,8 +390,8 @@ mod tests {
         }
     }
 
-    async fn temp_store() -> (tempfile::TempDir, Store) {
-        let dir = assert_ok!(tempfile::tempdir());
+    async fn temp_store() -> (TempDir, Store) {
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         (dir, store)
     }
@@ -536,13 +544,13 @@ mod tests {
 
         let spawn_refresh = || {
             let service = service.clone();
-            tokio::spawn(async move { service.refresh().await })
+            spawn(async move { service.refresh().await })
         };
 
         let (first, entered_wait) = (spawn_refresh(), entered.notified());
         entered_wait.await;
         let (second, third) = (spawn_refresh(), spawn_refresh());
-        tokio::task::yield_now().await;
+        task::yield_now().await;
         release.notify_one();
 
         let (r1, r2, r3) = (
@@ -563,10 +571,10 @@ mod tests {
 
     struct FlippingSource {
         source: Source,
-        changed: Arc<std::sync::atomic::AtomicBool>,
+        changed: Arc<AtomicBool>,
         a: SourceFetch,
         b: SourceFetch,
-        toggle: std::sync::atomic::AtomicBool,
+        toggle: AtomicBool,
     }
 
     impl ContextSource for FlippingSource {
@@ -574,10 +582,7 @@ mod tests {
             self.source
         }
 
-        fn fetch(
-            &self,
-        ) -> impl std::future::Future<Output = std::result::Result<SourceFetch, SourceError>>
-        {
+        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
             let fetch = if self.changed.load(Ordering::SeqCst) {
                 if self.toggle.fetch_xor(true, Ordering::SeqCst) {
                     self.a.clone()
@@ -587,7 +592,7 @@ mod tests {
             } else {
                 self.a.clone()
             };
-            std::future::ready(Ok(fetch))
+            ready(Ok(fetch))
         }
     }
 
@@ -604,7 +609,6 @@ mod tests {
     }
 
     fn bench_github(title_suffix: &str, base_ts: Timestamp) -> Vec<Context> {
-        use crate::domain::Message;
         (1_u64..=150)
             .map(|idx| {
                 let Context::PullRequest(mut p) = pr(
@@ -633,7 +637,6 @@ mod tests {
     }
 
     fn bench_slack(base_ts: Timestamp) -> SourceFetch {
-        use crate::domain::{ChannelKind, Message, SlackThread};
         let contexts = (1_u32..=200)
             .map(|idx| {
                 Context::Slack(SlackThread {
@@ -682,15 +685,13 @@ mod tests {
     #[tokio::test]
     #[ignore = "manual performance benchmark"]
     async fn benchmark_refresh_3_sources_500_contexts() {
-        use std::{sync::atomic::AtomicI64, time::Instant};
-
         const WARMUP: usize = 5;
         const ITERATIONS: usize = 40;
 
         let (_dir, store) = temp_store().await;
         let base_ts = ts("2026-12-11T10:00:00Z");
 
-        let changed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let changed = Arc::new(AtomicBool::new(true));
         let tick = Arc::new(AtomicI64::new(base_ts.as_second()));
         let service = assert_ok!(
             SyncService::builder(store)
@@ -707,21 +708,21 @@ mod tests {
                     changed: Arc::clone(&changed),
                     a: SourceFetch::contexts(bench_jira("v1", base_ts)),
                     b: SourceFetch::contexts(bench_jira("v2", base_ts)),
-                    toggle: std::sync::atomic::AtomicBool::new(false),
+                    toggle: AtomicBool::new(false),
                 })
                 .with_source(FlippingSource {
                     source: Source::GitHub,
                     changed: Arc::clone(&changed),
                     a: SourceFetch::contexts(bench_github("v1", base_ts)),
                     b: SourceFetch::contexts(bench_github("v2", base_ts)),
-                    toggle: std::sync::atomic::AtomicBool::new(false),
+                    toggle: AtomicBool::new(false),
                 })
                 .with_source(FlippingSource {
                     source: Source::Slack,
                     changed: Arc::clone(&changed),
                     a: bench_slack(base_ts),
                     b: bench_slack(base_ts),
-                    toggle: std::sync::atomic::AtomicBool::new(false),
+                    toggle: AtomicBool::new(false),
                 })
                 .build()
                 .await

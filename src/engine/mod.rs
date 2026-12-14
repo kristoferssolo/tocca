@@ -73,7 +73,10 @@ use crate::{
     },
 };
 use jiff::Timestamp;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
 
 /// Jira status names used by the transition actions
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,9 +117,10 @@ pub struct Input<'a> {
 /// Builds the current threads. Pass the snapshot time to evaluate snoozes
 #[must_use]
 pub fn build_threads(input: &Input<'_>, now: Timestamp) -> Vec<Thread> {
+    let mut key_buf = String::new();
     let mut threads: Vec<_> = group_contexts(input.contexts, input.jira_projects)
         .into_iter()
-        .map(|(id, contexts)| build_thread(id, &contexts, input, now))
+        .map(|(id, contexts)| build_thread(id, &contexts, input, now, &mut key_buf))
         .collect();
     threads.sort_unstable_by(|a, b| {
         b.updated_at
@@ -126,52 +130,149 @@ pub fn build_threads(input: &Input<'_>, now: Timestamp) -> Vec<Thread> {
     threads
 }
 
-fn build_thread(id: ThreadId, contexts: &[&Context], input: &Input<'_>, now: Timestamp) -> Thread {
+#[derive(Default)]
+struct AuthoredPrSummary {
+    flags: u8,
+    merged_at: Option<Timestamp>,
+}
+
+impl AuthoredPrSummary {
+    const ANY: u8 = 1 << 0;
+    const HAS_OPEN_PR: u8 = 1 << 1;
+    const HAS_OPEN_NON_DRAFT: u8 = 1 << 2;
+    const HAS_NON_MERGED: u8 = 1 << 3;
+    const HAS_UNFINISHED: u8 = 1 << 4;
+    const STAGING_PENDING: u8 = 1 << 5;
+    const STAGING_DEPLOYED: u8 = 1 << 6;
+
+    fn of(contexts: &[&Context]) -> Self {
+        let mut summary = Self::default();
+        for context in contexts {
+            let Context::PullRequest(pr) = context else {
+                continue;
+            };
+            if pr.role != PrRole::Author {
+                continue;
+            }
+            summary.flags |= Self::ANY;
+            match pr.state {
+                PrState::Draft => {
+                    summary.flags |=
+                        Self::HAS_OPEN_PR | Self::HAS_NON_MERGED | Self::HAS_UNFINISHED;
+                }
+                PrState::Open => {
+                    summary.flags |= Self::HAS_OPEN_PR
+                        | Self::HAS_OPEN_NON_DRAFT
+                        | Self::HAS_NON_MERGED
+                        | Self::HAS_UNFINISHED;
+                }
+                PrState::Merged => {
+                    if let Some(merged_at) = pr.merged_at {
+                        summary.merged_at = Some(
+                            summary
+                                .merged_at
+                                .map_or(merged_at, |latest| latest.max(merged_at)),
+                        );
+                    }
+                }
+                PrState::Closed => {
+                    summary.flags |= Self::HAS_NON_MERGED;
+                }
+            }
+            match pr.staging {
+                Staging::Pending => summary.flags |= Self::STAGING_PENDING,
+                Staging::Deployed => summary.flags |= Self::STAGING_DEPLOYED,
+                Staging::Untracked => {}
+            }
+        }
+        summary
+    }
+
+    const fn has(&self, flag: u8) -> bool {
+        (self.flags & flag) != 0
+    }
+
+    const fn any(&self) -> bool {
+        self.has(Self::ANY)
+    }
+
+    const fn has_open_pr(&self) -> bool {
+        self.has(Self::HAS_OPEN_PR)
+    }
+
+    const fn has_open_non_draft(&self) -> bool {
+        self.has(Self::HAS_OPEN_NON_DRAFT)
+    }
+
+    const fn all_merged(&self) -> bool {
+        !self.has(Self::HAS_NON_MERGED)
+    }
+
+    const fn all_finished(&self) -> bool {
+        !self.has(Self::HAS_UNFINISHED)
+    }
+
+    const fn any_staging_pending(&self) -> bool {
+        self.has(Self::STAGING_PENDING)
+    }
+
+    const fn any_staging_deployed(&self) -> bool {
+        self.has(Self::STAGING_DEPLOYED)
+    }
+}
+
+fn build_thread(
+    id: ThreadId,
+    contexts: &[&Context],
+    input: &Input<'_>,
+    now: Timestamp,
+    key_buf: &mut String,
+) -> Thread {
     let ticket = contexts.iter().find_map(|context| match context {
         Context::Ticket(ticket) => Some(ticket),
         _ => None,
     });
-    let authored_prs: Vec<_> = contexts
-        .iter()
-        .filter_map(|context| match context {
-            Context::PullRequest(pr) if pr.role == PrRole::Author => Some(pr),
-            _ => None,
-        })
-        .collect();
-    let has_open_pr = authored_prs
-        .iter()
-        .any(|pr| matches!(pr.state, PrState::Draft | PrState::Open));
-    let merged_at = latest_merged_at(&authored_prs);
+    let authored = AuthoredPrSummary::of(contexts);
     let step = ticket.map_or(TicketStep::None, |ticket| {
-        ticket_step(ticket, &authored_prs, merged_at, input)
+        ticket_step(ticket, &authored, input)
     });
     let thread_contexts: Vec<_> = contexts
         .iter()
         .map(|&context| {
-            let auto = context_turn(context, &id, has_open_pr, &step);
-            with_mark(context, auto, input.context_marks.get(&context.key()))
+            let auto = context_turn(context, &id, authored.has_open_pr(), &step);
+            let mark = if input.context_marks.is_empty() {
+                None
+            } else {
+                context.write_key(key_buf);
+                input.context_marks.get(key_buf.as_str())
+            };
+            with_mark(context, auto, mark)
         })
         .collect();
-    let all_prs_finished = authored_prs
-        .iter()
-        .all(|pr| matches!(pr.state, PrState::Merged | PrState::Closed));
     let (manual, automatic) = match step {
         TicketStep::Manual(action) => (Some(action), Vec::new()),
         TicketStep::Automatic(action) => (None, vec![action]),
         TicketStep::Waiting | TicketStep::None => (None, Vec::new()),
     };
-    let actions: Vec<_> = manual
-        .into_iter()
-        .chain(
-            authored_prs
-                .into_iter()
-                .filter_map(|pr| share_for_review(pr, input.shared_for_review)),
-        )
-        .collect();
+    let mut actions = Vec::new();
+    if let Some(action) = manual {
+        actions.push(action);
+    }
+    if authored.has_open_non_draft() {
+        for context in contexts {
+            if let Context::PullRequest(pr) = context
+                && pr.role == PrRole::Author
+                && let Some(action) = share_for_review(pr, input.shared_for_review, key_buf)
+            {
+                actions.push(action);
+            }
+        }
+    }
     let updated_at = updated_at(contexts);
     // A manual action outranks settling on merge, so a "Move to QA" stays visible
-    let settled_on_merge =
-        merged_at.filter(|_| input.auto_settle_on_merge && all_prs_finished && actions.is_empty());
+    let settled_on_merge = authored
+        .merged_at
+        .filter(|_| input.auto_settle_on_merge && authored.all_finished() && actions.is_empty());
     let mark = with_merge_settle(input.marks.get(&id).copied(), settled_on_merge, now);
     let state = thread_state(&thread_contexts, &actions, mark, updated_at, now);
 
@@ -202,22 +303,17 @@ enum TicketStep {
 /// automatic transitions cover
 #[must_use]
 pub fn latest_merge(thread: &Thread) -> Option<Timestamp> {
-    let authored_prs: Vec<_> = thread
+    thread
         .contexts
         .iter()
         .filter_map(|context| match &context.context {
-            Context::PullRequest(pr) if pr.role == PrRole::Author => Some(pr),
+            Context::PullRequest(pr)
+                if pr.role == PrRole::Author && pr.state == PrState::Merged =>
+            {
+                pr.merged_at
+            }
             _ => None,
         })
-        .collect();
-    latest_merged_at(&authored_prs)
-}
-
-fn latest_merged_at(authored_prs: &[&PullRequest]) -> Option<Timestamp> {
-    authored_prs
-        .iter()
-        .filter(|pr| pr.state == PrState::Merged)
-        .filter_map(|pr| pr.merged_at)
         .max()
 }
 
@@ -249,7 +345,9 @@ fn context_turn(context: &Context, id: &ThreadId, has_open_pr: bool, step: &Tick
         },
         Context::PullRequest(pr) => pr_turn(pr),
         Context::Slack(slack) => slack_turn(slack),
-        Context::Note(note) if *id == ThreadId::for_note(&note.id) => Turn::Mine,
+        Context::Note(note) if id.as_str().strip_prefix("note:") == Some(note.id.0.as_str()) => {
+            Turn::Mine
+        }
         Context::Note(_) => Turn::Done,
     }
 }
@@ -262,16 +360,19 @@ pub fn slack_turn(slack: &SlackThread) -> Turn {
     match slack.messages.last() {
         Some(message) if message.from_me => Turn::Done,
         None => Turn::Done,
+        Some(_) if slack.kind == ChannelKind::DirectMessage => Turn::New,
         Some(_) => {
-            let replied = slack.messages.iter().any(|message| message.from_me);
-            let direct = slack.kind == ChannelKind::DirectMessage
-                || unanswered(&slack.messages)
-                    .iter()
-                    .any(|message| message.mentions_me);
-            if replied && !direct {
-                Turn::Mine
-            } else {
+            let Some(last_mine) = slack.messages.iter().rposition(|message| message.from_me) else {
+                return Turn::New;
+            };
+            let after_mine = slack
+                .messages
+                .get(last_mine.saturating_add(1)..)
+                .unwrap_or_default();
+            if after_mine.iter().any(|message| message.mentions_me) {
                 Turn::New
+            } else {
+                Turn::Mine
             }
         }
     }
@@ -376,12 +477,7 @@ fn pr_turn(pr: &PullRequest) -> Turn {
     }
 }
 
-fn ticket_step(
-    ticket: &Ticket,
-    authored_prs: &[&PullRequest],
-    merged_at: Option<Timestamp>,
-    input: &Input<'_>,
-) -> TicketStep {
+fn ticket_step(ticket: &Ticket, authored: &AuthoredPrSummary, input: &Input<'_>) -> TicketStep {
     let workflow = input.workflow;
     let transition = |to_status: &String| Action::TransitionTicket {
         key: ticket.key.clone(),
@@ -391,25 +487,17 @@ fn ticket_step(
     if ticket.category == StatusCategory::InProgress
         && ticket.status != workflow.review_status
         && ticket.status != workflow.after_merge_status
-        && authored_prs.iter().any(|pr| pr.state == PrState::Open)
+        && authored.has_open_non_draft()
     {
         return TicketStep::Manual(transition(&workflow.review_status));
     }
-    if ticket.category == StatusCategory::Done
-        || authored_prs.is_empty()
-        || !authored_prs.iter().all(|pr| pr.state == PrState::Merged)
-    {
+    if ticket.category == StatusCategory::Done || !authored.any() || !authored.all_merged() {
         return TicketStep::None;
     }
-    if ticket.status == workflow.after_merge_status
-        || authored_prs.iter().any(|pr| pr.staging == Staging::Pending)
-    {
+    if ticket.status == workflow.after_merge_status || authored.any_staging_pending() {
         return TicketStep::Waiting;
     }
 
-    let deployed = authored_prs
-        .iter()
-        .any(|pr| pr.staging == Staging::Deployed);
     let attempted = |latest| {
         input
             .auto_transitions
@@ -417,16 +505,30 @@ fn ticket_step(
             .is_some_and(|&attempted| attempted >= latest)
     };
     let action = transition(&workflow.after_merge_status);
-    match merged_at {
-        Some(latest) if deployed && !attempted(latest) => TicketStep::Automatic(action),
+    match authored.merged_at {
+        Some(latest) if authored.any_staging_deployed() && !attempted(latest) => {
+            TicketStep::Automatic(action)
+        }
         _ => TicketStep::Manual(action),
     }
 }
 
-fn share_for_review(pr: &PullRequest, shared: &HashSet<ThreadId>) -> Option<Action> {
-    (pr.state == PrState::Open
-        && !shared.contains(&ThreadId::for_pull_request(&pr.repo, pr.number)))
-    .then(|| Action::ShareForReview {
+fn share_for_review(
+    pr: &PullRequest,
+    shared: &HashSet<ThreadId>,
+    key_buf: &mut String,
+) -> Option<Action> {
+    if pr.state != PrState::Open {
+        return None;
+    }
+    if !shared.is_empty() {
+        key_buf.clear();
+        let _ = write!(key_buf, "pr:{}#{}", pr.repo, pr.number);
+        if shared.contains(key_buf.as_str()) {
+            return None;
+        }
+    }
+    Some(Action::ShareForReview {
         repo: pr.repo.clone(),
         number: pr.number,
     })
@@ -473,14 +575,16 @@ mod tests {
     use crate::domain::{
         ChannelKind,
         Checks::{Failing, Passing},
-        Message, Person,
+        Discussion, Message, Person,
         PrRole::{Author, Reviewer},
         PrState::{Closed, Draft, Merged, Open},
+        Relations,
         ReviewDecision::{Approved, ChangesRequested, Pending},
         SlackThread, Staging, TicketKey,
     };
     use claims::{assert_ok, assert_some};
     use rstest::rstest;
+    use std::slice;
 
     fn time(second: i64) -> Timestamp {
         assert_ok!(Timestamp::from_second(second))
@@ -532,8 +636,8 @@ mod tests {
             category,
             url: format!("https://example.test/browse/{key}"),
             updated_at: time(8),
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         })
     }
 
@@ -1076,7 +1180,7 @@ mod tests {
             .collect();
         let context = slack(ChannelKind::Channel, "1.0", messages);
         let thread = marked_thread(
-            std::slice::from_ref(&context),
+            slice::from_ref(&context),
             &[(&context, mark(status, auto, at))],
         );
         assert_eq!(thread.contexts[0].turn, expected);
@@ -1116,7 +1220,7 @@ mod tests {
     fn taking_up_an_ask_moves_it_to_the_users_work() {
         let asked = slack(ChannelKind::Channel, "1.0", vec![said(false, 10, true)]);
         let thread = marked_thread(
-            std::slice::from_ref(&asked),
+            slice::from_ref(&asked),
             &[(&asked, mark(ContextStatus::NeedsReply, Turn::New, 11))],
         );
         assert_eq!(thread.contexts[0].turn, Turn::Mine);

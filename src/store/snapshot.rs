@@ -9,7 +9,8 @@ use crate::{
 };
 use jiff::Timestamp;
 use serde::Serialize;
-use std::collections::HashMap;
+use sqlx::{Sqlite, Transaction};
+use std::{collections::HashMap, io};
 
 /// All persisted tables needed to build the initial inbox snapshot
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,7 +213,7 @@ impl Store {
     }
 
     async fn upsert_sync_success_in_tx(
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &mut Transaction<'_, Sqlite>,
         source_name: &str,
         stored_at: &str,
     ) -> Result<()> {
@@ -236,7 +237,7 @@ impl Store {
     }
 
     async fn insert_shared_prs_in_tx(
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &mut Transaction<'_, Sqlite>,
         stored_at: &str,
         shared_json: Option<&str>,
     ) -> Result<()> {
@@ -275,14 +276,18 @@ fn serialize_shared_prs(shared_prs: &[(&str, u64)]) -> Result<Option<String>> {
         });
     }
 
-    Ok(Some(serde_json::to_string(&entries)?))
+    let mut buf = Vec::with_capacity(shared_prs.len().saturating_mul(64));
+    serde_json::to_writer(&mut buf, &entries)?;
+    let json = String::from_utf8(buf)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(Some(json))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        domain::{StatusCategory, Ticket, TicketKey},
+        domain::{Discussion, Relations, StatusCategory, Ticket, TicketKey},
         store::{SyncState, TempStore, open_temp_store},
     };
     use claims::{assert_err, assert_ok, assert_ok_eq, assert_some, assert_some_eq};
@@ -305,8 +310,8 @@ mod tests {
             category: StatusCategory::InProgress,
             url: format!("https://jira.example.test/browse/{key}"),
             updated_at: ts("2026-04-08T10:00:00Z"),
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         })
     }
 
@@ -439,7 +444,7 @@ mod tests {
                 )
                 .await
         );
-        let key = claims::assert_some!(TicketKey::parse("OPS-1"));
+        let key = assert_some!(TicketKey::parse("OPS-1"));
         assert_ok!(
             db.store
                 .record_auto_transition(&key, synced_at, synced_at)

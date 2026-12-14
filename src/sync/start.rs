@@ -2,7 +2,9 @@
 //! work item's asks.
 
 use crate::{
-    domain::{Context, ContextMark, ContextStatus, StatusCategory, Thread, ThreadId, TicketKey},
+    domain::{
+        Context, ContextMark, ContextStatus, StatusCategory, Thread, ThreadId, TicketKey, Turn,
+    },
     engine::incoming_at,
     store::Source,
     sync::{
@@ -13,6 +15,7 @@ use crate::{
 };
 use jiff::Timestamp;
 use std::sync::{Arc, PoisonError};
+use tokio::time;
 
 impl SyncService {
     /// Sets the status of the context with `context_key` by hand, or with
@@ -33,7 +36,7 @@ impl SyncService {
             .threads
             .iter()
             .flat_map(|thread| &thread.contexts)
-            .find(|context| context.context.key() == context_key)
+            .find(|context| context.context.has_key(context_key))
         else {
             return Err(SyncError::UnknownContext(context_key.to_owned()));
         };
@@ -98,9 +101,7 @@ impl SyncService {
                     (context.context.key(), mark)
                 })
                 .collect();
-            for (key, mark) in &marks {
-                self.inner.store.set_context_mark(key, *mark).await?;
-            }
+            self.inner.store.set_context_marks(&marks).await?;
             if !marks.is_empty() {
                 self.inner.mutate_and_rebuild(|inputs| {
                     for (key, mark) in marks {
@@ -120,6 +121,15 @@ impl SyncService {
     /// turn they were set over does not revive them. Returns the snapshot
     /// when any were forgotten.
     pub(super) async fn prune_context_marks(&self) -> Result<Option<Arc<InboxSnapshot>>> {
+        if !self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .has_context_marks()
+        {
+            return Ok(None);
+        }
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
         let lapsed = self
@@ -131,9 +141,7 @@ impl SyncService {
         if lapsed.is_empty() {
             return Ok(None);
         }
-        for key in &lapsed {
-            self.inner.store.clear_context_mark(key).await?;
-        }
+        self.inner.store.clear_context_marks(&lapsed).await?;
         Ok(Some(self.inner.mutate_and_rebuild(|inputs| {
             for key in &lapsed {
                 inputs.remove_context_mark(key);
@@ -150,7 +158,7 @@ impl SyncService {
             .ok_or_else(|| SyncError::UnknownThread(thread_id.clone()))
     }
 
-    fn stored_auto(&self, context_key: &str) -> Option<crate::domain::Turn> {
+    fn stored_auto(&self, context_key: &str) -> Option<Turn> {
         self.inner
             .state
             .lock()
@@ -161,12 +169,7 @@ impl SyncService {
 
     /// A mark set now. It dates from the latest message in the context when
     /// that is later, so clock skew does not end it at once.
-    fn mark_now(
-        &self,
-        context: &Context,
-        status: ContextStatus,
-        auto: crate::domain::Turn,
-    ) -> ContextMark {
+    fn mark_now(&self, context: &Context, status: ContextStatus, auto: Turn) -> ContextMark {
         let now: Timestamp = (self.inner.clock)();
         ContextMark {
             status,
@@ -183,7 +186,7 @@ impl SyncService {
             .map(Arc::clone)
             .ok_or(SyncError::SourceNotConfigured(Source::Jira))?;
         let timeout = self.inner.source_timeout;
-        match tokio::time::timeout(timeout, transitioner.transition_ticket(key, to_status)).await {
+        match time::timeout(timeout, transitioner.transition_ticket(key, to_status)).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(SyncError::ActionFailed {
                 source: Source::Jira,
@@ -215,18 +218,22 @@ fn tickets_to_start(thread: &Thread) -> Vec<TicketKey> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{ChannelKind, Message, Person, SlackThread, ThreadState, Ticket, Turn},
+        domain::{
+            ChannelKind, Discussion, Message, Person, Relations, SlackThread, ThreadState, Ticket,
+        },
         store::Store,
         sync::{ContextSource, SourceFetch, TicketTransitioner},
     };
     use claims::{assert_err, assert_matches, assert_ok, assert_some};
     use std::{
         future::{Future, ready},
+        slice,
         sync::{
             Mutex,
             atomic::{AtomicBool, AtomicUsize, Ordering},
         },
     };
+    use tempfile::{TempDir, tempdir};
 
     const KEY: &str = "OPS-7";
 
@@ -250,8 +257,8 @@ mod tests {
             category,
             url: format!("https://jira.example.test/browse/{KEY}"),
             updated_at: at,
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         })
     }
 
@@ -333,7 +340,7 @@ mod tests {
     }
 
     struct Setup {
-        _dir: tempfile::TempDir,
+        _dir: TempDir,
         store: Store,
         service: SyncService,
         transitions: Arc<AtomicUsize>,
@@ -342,7 +349,7 @@ mod tests {
     }
 
     async fn setup(status: &str, slack_context: Context) -> Setup {
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let now = ts("2026-12-14T10:00:00Z");
         let earlier = ts("2026-12-14T09:00:00Z");
@@ -353,7 +360,7 @@ mod tests {
         );
         assert_ok!(
             store
-                .save_sync_snapshot(Source::Slack, std::slice::from_ref(&slack_context), earlier)
+                .save_sync_snapshot(Source::Slack, slice::from_ref(&slack_context), earlier)
                 .await
         );
         let transitions = Arc::new(AtomicUsize::new(0));
@@ -562,13 +569,13 @@ mod tests {
         const LUNCH: (bool, &str, &str) = (false, "Lunch?", "2026-12-14T09:05:00Z");
         const SURE: (bool, &str, &str) = (true, "Sure", "2026-12-14T09:10:00Z");
         const BROKE: (bool, &str, &str) = (false, "The export broke", "2026-12-14T09:20:00Z");
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let merged = dm("", &[READY, LUNCH, SURE, BROKE], Some(KEY));
         let synced = ts("2026-12-14T09:30:00Z");
         assert_ok!(
             store
-                .save_sync_snapshot(Source::Slack, std::slice::from_ref(&merged), synced)
+                .save_sync_snapshot(Source::Slack, slice::from_ref(&merged), synced)
                 .await
         );
         let old_status = ContextMark {

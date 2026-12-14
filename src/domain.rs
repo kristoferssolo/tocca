@@ -11,7 +11,11 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{
+    borrow::Borrow,
+    fmt::{self, Write},
+    ops::Not,
+};
 
 /// Jira issue key, such as `OPS-4712`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -37,19 +41,43 @@ impl TicketKey {
     /// the same shape as a key.
     #[must_use]
     pub fn find_in(text: &str, projects: &[&str]) -> Option<Self> {
-        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-            .find_map(|word| {
-                let parts: Vec<&str> = word.split('-').collect();
-                parts.windows(2).find_map(|pair| {
-                    let [project, number] = pair else {
-                        return None;
-                    };
-                    let project = projects
+        if projects.is_empty() {
+            return None;
+        }
+        for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+            if !word.contains('-') {
+                continue;
+            }
+            let mut parts = word.split('-');
+            let Some(mut prev) = parts.next() else {
+                continue;
+            };
+            for number in parts {
+                if !number.is_empty()
+                    && number.bytes().all(|byte| byte.is_ascii_digit())
+                    && let Some(project) = projects
                         .iter()
-                        .find(|candidate| candidate.eq_ignore_ascii_case(project))?;
-                    Self::parse(&format!("{}-{number}", project.to_ascii_uppercase()))
-                })
-            })
+                        .find(|candidate| candidate.eq_ignore_ascii_case(prev))
+                {
+                    let mut chars = project.bytes();
+                    let valid_project = chars.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+                        && chars.all(|byte| byte.is_ascii_alphanumeric());
+                    if valid_project {
+                        let mut key = String::with_capacity(
+                            project.len().saturating_add(1).saturating_add(number.len()),
+                        );
+                        for byte in project.bytes() {
+                            key.push(char::from(byte.to_ascii_uppercase()));
+                        }
+                        key.push('-');
+                        key.push_str(number);
+                        return Some(Self(key));
+                    }
+                }
+                prev = number;
+            }
+        }
+        None
     }
 
     #[must_use]
@@ -106,6 +134,12 @@ impl ThreadId {
     }
 }
 
+impl Borrow<str> for ThreadId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 impl fmt::Display for ThreadId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
@@ -146,10 +180,11 @@ pub struct Message {
     pub from_me: bool,
     pub text: String,
     pub at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// Someone else mentioned the user by name in it, as the source marks
     /// mentions. Mentions of a group, `@here`, or `@channel` do not count.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Not::not")]
     pub mentions_me: bool,
 }
 
@@ -171,11 +206,11 @@ pub struct Ticket {
     pub category: StatusCategory,
     pub url: String,
     pub updated_at: Timestamp,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Discussion::is_empty")]
     pub discussion: Discussion,
     /// Parent, children, and links to other tickets. Cached tickets from
     /// before relations were read have none.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Relations::is_empty")]
     pub relations: Relations,
 }
 
@@ -192,10 +227,20 @@ impl Ticket {
 /// A ticket's place among other tickets, as its last sync saw them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relations {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<RelatedTicket>,
     /// Its sub-tasks
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<RelatedTicket>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<TicketLink>,
+}
+
+impl Relations {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.parent.is_none() && self.children.is_empty() && self.links.is_empty()
+    }
 }
 
 /// Another ticket, which need not be assigned to the user.
@@ -261,7 +306,11 @@ impl LinkType {
     #[must_use]
     pub fn is_blocking(&self) -> bool {
         self.name.eq_ignore_ascii_case("blocks")
-            || self.inward.to_lowercase().contains("blocked by")
+            || self
+                .inward
+                .as_bytes()
+                .windows(10)
+                .any(|window| window.eq_ignore_ascii_case(b"blocked by"))
     }
 }
 
@@ -278,11 +327,26 @@ pub enum LinkDirection {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discussion {
     /// Empty when the ticket has none
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// The latest comments, oldest first
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<Message>,
     /// Older comments left out of `comments`
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub earlier: usize,
+}
+
+impl Discussion {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.description.is_empty() && self.comments.is_empty() && self.earlier == 0
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -344,7 +408,7 @@ pub struct PullRequest {
     pub url: String,
     /// The description in Slack mrkdwn, so it renders like messages. Empty
     /// when the pull request has none.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     pub author: Person,
     pub role: PrRole,
@@ -352,8 +416,10 @@ pub struct PullRequest {
     pub checks: Checks,
     pub review: ReviewDecision,
     /// Review comments and threads that still wait on the user's reply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unanswered: Vec<Message>,
     /// The ticket named in the branch or title, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<TicketKey>,
     pub updated_at: Timestamp,
     #[serde(default)]
@@ -400,9 +466,10 @@ pub struct SlackThread {
     /// message when it has replies.
     pub messages: Vec<Message>,
     /// The ticket named in the thread, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<TicketKey>,
     /// Messages dropped between the first message and the kept ones.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub skipped: usize,
 }
 
@@ -430,11 +497,40 @@ impl Context {
     /// [`ContextMark`] by. The format must not change once data exists.
     #[must_use]
     pub fn key(&self) -> String {
+        let mut out = String::new();
+        self.write_key(&mut out);
+        out
+    }
+
+    /// Writes [`Self::key`] into `out` without allocating when `out` has capacity.
+    pub fn write_key(&self, out: &mut String) {
+        out.clear();
+        let _ = match self {
+            Self::Ticket(ticket) => write!(out, "ticket:{}", ticket.key),
+            Self::PullRequest(pr) => write!(out, "pr:{}#{}", pr.repo, pr.number),
+            Self::Slack(slack) => write!(out, "slack:{}/{}", slack.channel_id, slack.thread_ts),
+            Self::Note(note) => write!(out, "note:{}", note.id.0),
+        };
+    }
+
+    /// Whether `key` equals [`Self::key`], without allocating.
+    #[must_use]
+    pub fn has_key(&self, key: &str) -> bool {
         match self {
-            Self::Ticket(ticket) => format!("ticket:{}", ticket.key),
-            Self::PullRequest(pr) => format!("pr:{}#{}", pr.repo, pr.number),
-            Self::Slack(slack) => format!("slack:{}/{}", slack.channel_id, slack.thread_ts),
-            Self::Note(note) => format!("note:{}", note.id.0),
+            Self::Ticket(ticket) => key.strip_prefix("ticket:") == Some(ticket.key.as_str()),
+            Self::PullRequest(pr) => key
+                .strip_prefix("pr:")
+                .and_then(|rest| rest.strip_prefix(pr.repo.as_str()))
+                .and_then(|rest| rest.strip_prefix('#'))
+                .and_then(|number| number.parse::<u64>().ok())
+                .is_some_and(|number| number == pr.number),
+            Self::Slack(slack) => {
+                key.strip_prefix("slack:")
+                    .and_then(|rest| rest.strip_prefix(slack.channel_id.as_str()))
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    == Some(slack.thread_ts.as_str())
+            }
+            Self::Note(note) => key.strip_prefix("note:") == Some(note.id.0.as_str()),
         }
     }
 }
@@ -445,12 +541,12 @@ pub struct ThreadContext {
     pub context: Context,
     pub turn: Turn,
     /// The status the user set by hand, while it holds. `turn` follows it.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual: Option<ContextStatus>,
     /// When an ask the user has not taken up arrived: a new ticket, a review
     /// request, an unanswered Slack thread or direct message, or a direct
     /// mention after the user's last reply. Such a thread also shows in Todo.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Timestamp>,
 }
 
@@ -524,12 +620,15 @@ pub struct Thread {
     pub id: ThreadId,
     pub title: String,
     /// Repository or channel shown above the title, such as `api`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     pub contexts: Vec<ThreadContext>,
     pub state: ThreadState,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
     /// Actions the sync service applies on its own. They are not offered to
     /// the user and do not make the thread the user's move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automatic: Vec<Action>,
     pub updated_at: Timestamp,
 }

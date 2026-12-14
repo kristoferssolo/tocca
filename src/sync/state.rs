@@ -1,7 +1,7 @@
 use crate::{
     domain::{
         Context, ContextMark, ContextStatus, Mark, Note, NoteId, PullRequest, StatusCategory,
-        Thread, ThreadId, TicketKey, Turn,
+        Thread, ThreadId, ThreadState, TicketKey, Turn,
     },
     engine::{Input, WorkflowConfig, build_threads, incoming_at, slack_turn},
     store::{Source, Store, SyncState},
@@ -11,6 +11,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
+    fmt::Write,
     sync::Arc,
 };
 use tokio::sync::watch;
@@ -98,6 +99,7 @@ pub(super) struct CachedInputs {
     shared_for_review: HashSet<ThreadId>,
     auto_transitions: HashMap<TicketKey, Timestamp>,
     sync_states: HashMap<Source, SyncState>,
+    dirty_threads: bool,
 }
 
 impl CachedInputs {
@@ -123,6 +125,7 @@ impl CachedInputs {
             shared_for_review,
             auto_transitions: loaded.auto_transitions,
             sync_states: loaded.sync_states,
+            dirty_threads: false,
         })
     }
 
@@ -166,37 +169,62 @@ impl CachedInputs {
     /// Unchanged threads reuse their prior [`Arc<Thread>`] so downstream UI
     /// diffs can short-circuit via pointer equality.
     pub(super) fn rebuild_and_publish(
-        &self,
+        &mut self,
         config: &RebuildConfig,
         now: Timestamp,
         watch_tx: &watch::Sender<Arc<InboxSnapshot>>,
     ) -> Arc<InboxSnapshot> {
-        let built = self.build_threads(config, now);
         let previous = Arc::clone(&watch_tx.borrow());
-        let threads_unchanged = previous.threads.len() == built.len()
-            && previous
-                .threads
-                .iter()
-                .zip(&built)
-                .all(|(prev, next)| **prev == *next);
+        if !self.dirty_threads && self.snooze_state_unchanged(&previous.threads, now) {
+            if previous.sync_states == self.sync_states {
+                return previous;
+            }
+            let next = Arc::new(InboxSnapshot {
+                revision: previous.revision.saturating_add(1),
+                threads: Arc::clone(&previous.threads),
+                sync_states: self.sync_states.clone(),
+            });
+            watch_tx.send_replace(Arc::clone(&next));
+            return next;
+        }
+
+        let built = self.build_threads(config, now);
+        self.dirty_threads = false;
+        let mut reused = Vec::with_capacity(built.len());
+        let mut prev_by_id: Option<HashMap<&ThreadId, &Arc<Thread>>> = None;
+        let mut threads_unchanged = previous.threads.len() == built.len();
+        for (index, thread) in built.into_iter().enumerate() {
+            if let Some(prev) = previous.threads.get(index)
+                && prev.id == thread.id
+            {
+                if **prev == thread {
+                    reused.push(Arc::clone(prev));
+                } else {
+                    threads_unchanged = false;
+                    reused.push(Arc::new(thread));
+                }
+                continue;
+            }
+            threads_unchanged = false;
+            let map = prev_by_id.get_or_insert_with(|| {
+                let mut by_id = HashMap::with_capacity(previous.threads.len());
+                for existing in previous.threads.iter() {
+                    by_id.insert(&existing.id, existing);
+                }
+                by_id
+            });
+            match map.get(&thread.id) {
+                Some(existing) if ***existing == thread => reused.push(Arc::clone(existing)),
+                _ => reused.push(Arc::new(thread)),
+            }
+        }
         if previous.sync_states == self.sync_states && threads_unchanged {
             return previous;
         }
         let threads: Arc<[Arc<Thread>]> = if threads_unchanged {
             Arc::clone(&previous.threads)
         } else {
-            let prev_by_id: HashMap<&ThreadId, &Arc<Thread>> = previous
-                .threads
-                .iter()
-                .map(|thread| (&thread.id, thread))
-                .collect();
-            built
-                .into_iter()
-                .map(|thread| match prev_by_id.get(&thread.id) {
-                    Some(existing) if ***existing == thread => Arc::clone(existing),
-                    _ => Arc::new(thread),
-                })
-                .collect()
+            Arc::from(reused)
         };
         let next = Arc::new(InboxSnapshot {
             revision: previous.revision.saturating_add(1),
@@ -205,6 +233,23 @@ impl CachedInputs {
         });
         watch_tx.send_replace(Arc::clone(&next));
         next
+    }
+
+    fn snooze_state_unchanged(&self, previous: &[Arc<Thread>], now: Timestamp) -> bool {
+        if !self
+            .marks
+            .values()
+            .any(|mark| matches!(mark, Mark::Snoozed { .. }))
+        {
+            return true;
+        }
+        previous
+            .iter()
+            .all(|thread| match (thread.state, self.marks.get(&thread.id)) {
+                (ThreadState::Snoozed { until }, _) => until > now,
+                (_, Some(Mark::Snoozed { until })) => *until <= now,
+                _ => true,
+            })
     }
 
     /// Return true when cached contexts for `source` already equal `incoming`
@@ -216,14 +261,18 @@ impl CachedInputs {
     }
 
     /// Return true when `(repo, number)` is already recorded in `shared_for_review`
-    pub(super) fn is_pr_shared(&self, repo: &str, number: u64) -> bool {
-        self.shared_for_review
-            .contains(&ThreadId::for_pull_request(repo, number))
+    pub(super) fn is_pr_shared(&self, repo: &str, number: u64, key_buf: &mut String) -> bool {
+        if self.shared_for_review.is_empty() {
+            return false;
+        }
+        key_buf.clear();
+        let _ = write!(key_buf, "pr:{repo}#{number}");
+        self.shared_for_review.contains(key_buf.as_str())
     }
 
     /// Apply a batch of per-source refresh outcomes in one pass without cloning unchanged sources
     pub(super) fn apply_refresh_updates(&mut self, updates: Vec<AppliedSourceUpdate>) {
-        let mut replaced_sources = HashSet::new();
+        let mut replaced_mask: u8 = 0;
         let mut incoming_count: usize = 0;
 
         for update in &updates {
@@ -233,14 +282,16 @@ impl CachedInputs {
                 ..
             } = update
             {
-                replaced_sources.insert(*source);
+                replaced_mask |= source_bit(*source);
                 incoming_count = incoming_count.saturating_add(contexts.len());
             }
         }
 
-        if !replaced_sources.is_empty() {
+        if replaced_mask != 0 {
+            self.dirty_threads = true;
             self.contexts.retain(|context| {
-                context_source(context).is_none_or(|source| !replaced_sources.contains(&source))
+                context_source(context)
+                    .is_none_or(|source| (replaced_mask & source_bit(source)) == 0)
             });
             self.contexts.reserve(incoming_count);
         }
@@ -255,6 +306,9 @@ impl CachedInputs {
                 } => {
                     if let Some(contexts) = contexts {
                         self.contexts.extend(contexts);
+                    }
+                    if !shared_prs.is_empty() {
+                        self.dirty_threads = true;
                     }
                     for pr in shared_prs {
                         self.shared_for_review.insert(pr.to_thread_id());
@@ -285,14 +339,20 @@ impl CachedInputs {
     }
 
     pub(super) fn set_mark(&mut self, thread_id: ThreadId, mark: Mark) {
+        self.dirty_threads = true;
         self.marks.insert(thread_id, mark);
     }
 
     pub(super) fn remove_mark(&mut self, thread_id: &ThreadId) -> bool {
-        self.marks.remove(thread_id).is_some()
+        let removed = self.marks.remove(thread_id).is_some();
+        if removed {
+            self.dirty_threads = true;
+        }
+        removed
     }
 
     pub(super) fn set_context_mark(&mut self, context_key: String, mark: ContextMark) {
+        self.dirty_threads = true;
         self.context_marks.insert(context_key, mark);
     }
 
@@ -300,32 +360,51 @@ impl CachedInputs {
         self.context_marks.get(context_key).copied()
     }
 
+    pub(super) fn has_context_marks(&self) -> bool {
+        !self.context_marks.is_empty()
+    }
+
     pub(super) fn remove_context_mark(&mut self, context_key: &str) -> bool {
-        self.context_marks.remove(context_key).is_some()
+        let removed = self.context_marks.remove(context_key).is_some();
+        if removed {
+            self.dirty_threads = true;
+        }
+        removed
     }
 
     /// Context keys whose stored mark no longer holds in `threads`. Contexts
     /// that are not present keep their marks, as their source may be down,
     /// except a merged DM row from before each DM message stood alone, which
     /// never comes back once a sync replaced it.
-    pub(super) fn lapsed_context_marks(&self, threads: &[std::sync::Arc<Thread>]) -> Vec<String> {
-        let present: HashSet<String> = threads
-            .iter()
-            .flat_map(|thread| &thread.contexts)
-            .map(|context| context.context.key())
-            .collect();
-        let lapsed = threads
-            .iter()
-            .flat_map(|thread| &thread.contexts)
-            .filter(|context| context.manual.is_none())
-            .map(|context| context.context.key())
-            .filter(|key| self.context_marks.contains_key(key));
-        let merged_dms = self
-            .context_marks
-            .keys()
-            .filter(|key| is_merged_dm_key(key) && !present.contains(*key))
-            .cloned();
-        lapsed.chain(merged_dms).collect()
+    pub(super) fn lapsed_context_marks(&self, threads: &[Arc<Thread>]) -> Vec<String> {
+        if self.context_marks.is_empty() {
+            return Vec::new();
+        }
+        let has_merged_dm_marks = self.context_marks.keys().any(|key| is_merged_dm_key(key));
+        let mut present = HashSet::new();
+        let mut lapsed = Vec::new();
+        let mut key_buf = String::new();
+        for context in threads.iter().flat_map(|thread| &thread.contexts) {
+            let need_key = context.manual.is_none() || has_merged_dm_marks;
+            if !need_key {
+                continue;
+            }
+            context.context.write_key(&mut key_buf);
+            if has_merged_dm_marks && is_merged_dm_key(&key_buf) {
+                present.insert(key_buf.clone());
+            }
+            if context.manual.is_none() && self.context_marks.contains_key(key_buf.as_str()) {
+                lapsed.push(key_buf.clone());
+            }
+        }
+        if has_merged_dm_marks {
+            for key in self.context_marks.keys() {
+                if is_merged_dm_key(key) && !present.contains(key.as_str()) {
+                    lapsed.push(key.clone());
+                }
+            }
+        }
+        lapsed
     }
 
     /// Done marks that keep what the user already answered in merged DM rows
@@ -370,14 +449,15 @@ impl CachedInputs {
                 let Context::Slack(slack) = split else {
                     continue;
                 };
-                let key = split.key();
-                let seen_since = slack.messages.iter().any(|message| message.at > cutoff);
+                if slack.channel_id != merged.channel_id || slack.thread_ts.is_empty() {
+                    continue;
+                }
                 let auto = slack_turn(slack);
-                if slack.channel_id != merged.channel_id
-                    || slack.thread_ts.is_empty()
-                    || seen_since
-                    || auto == Turn::Done
-                    || self.context_marks.contains_key(&key)
+                if auto == Turn::Done || slack.messages.iter().any(|message| message.at > cutoff) {
+                    continue;
+                }
+                let key = split.key();
+                if self.context_marks.contains_key(&key)
                     || carried.iter().any(|(known, _)| *known == key)
                 {
                     continue;
@@ -409,10 +489,14 @@ impl CachedInputs {
                 found = true;
             }
         }
+        if found {
+            self.dirty_threads = true;
+        }
         found
     }
 
     pub(super) fn add_note(&mut self, note: Note) {
+        self.dirty_threads = true;
         self.contexts.push(Context::Note(note));
     }
 
@@ -422,6 +506,7 @@ impl CachedInputs {
                 && existing.id == updated.id
             {
                 existing.text.clone_from(&updated.text);
+                self.dirty_threads = true;
                 return true;
             }
         }
@@ -432,10 +517,15 @@ impl CachedInputs {
         let before = self.contexts.len();
         self.contexts
             .retain(|context| !matches!(context, Context::Note(note) if note.id == *id));
-        self.contexts.len() < before
+        let deleted = self.contexts.len() < before;
+        if deleted {
+            self.dirty_threads = true;
+        }
+        deleted
     }
 
     pub(super) fn record_auto_transition(&mut self, key: TicketKey, merged_at: Timestamp) {
+        self.dirty_threads = true;
         self.auto_transitions.insert(key, merged_at);
     }
 
@@ -447,8 +537,12 @@ impl CachedInputs {
     }
 
     pub(super) fn mark_pr_shared(&mut self, repo: &str, number: u64) {
-        self.shared_for_review
-            .insert(ThreadId::for_pull_request(repo, number));
+        if self
+            .shared_for_review
+            .insert(ThreadId::for_pull_request(repo, number))
+        {
+            self.dirty_threads = true;
+        }
     }
 
     pub(super) fn find_pull_request(&self, repo: &str, number: u64) -> Option<&PullRequest> {
@@ -456,6 +550,14 @@ impl CachedInputs {
             Context::PullRequest(pr) if pr.repo == repo && pr.number == number => Some(pr),
             _ => None,
         })
+    }
+}
+
+const fn source_bit(source: Source) -> u8 {
+    match source {
+        Source::Jira => 1,
+        Source::GitHub => 2,
+        Source::Slack => 4,
     }
 }
 
@@ -479,11 +581,14 @@ fn is_merged_dm_key(key: &str) -> bool {
 mod tests {
     use super::*;
     use crate::domain::{
-        ChannelKind, Checks, Message, Person, PrRole, PrState, ReviewDecision, SlackThread,
-        Staging, StatusCategory, Ticket, TicketKey,
+        ChannelKind, Checks, Discussion, Message, Person, PrRole, PrState, Relations,
+        ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
     };
     use claims::assert_ok;
-    use std::time::{Duration, Instant};
+    use std::{
+        hint::black_box,
+        time::{Duration, Instant},
+    };
 
     fn bench_ticket(idx: u32, at: Timestamp) -> Context {
         Context::Ticket(Ticket {
@@ -493,8 +598,8 @@ mod tests {
             category: StatusCategory::InProgress,
             url: format!("https://jira.example.test/browse/OPS-{idx}"),
             updated_at: at,
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         })
     }
 
@@ -603,6 +708,7 @@ mod tests {
             shared_for_review: HashSet::new(),
             auto_transitions: HashMap::new(),
             sync_states: HashMap::new(),
+            dirty_threads: false,
         };
         let config = RebuildConfig {
             jira_projects: vec!["OPS".to_owned()],
@@ -646,7 +752,7 @@ mod tests {
         let read_start = Instant::now();
         for _ in 0_u32..10_000 {
             let snap = Arc::clone(&watch_tx.borrow());
-            std::hint::black_box(snap.revision);
+            black_box(snap.revision);
         }
         let read_ns = read_start.elapsed().as_secs_f64() * 1e9 / 10_000.0;
 
@@ -666,6 +772,7 @@ mod tests {
             shared_for_review: HashSet::new(),
             auto_transitions: HashMap::new(),
             sync_states: HashMap::new(),
+            dirty_threads: false,
         };
         let config = RebuildConfig {
             jira_projects: vec!["OPS".to_owned()],

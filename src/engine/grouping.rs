@@ -6,14 +6,9 @@ pub(super) fn group_contexts<'a>(
     contexts: &'a [Context],
     jira_projects: &[&str],
 ) -> HashMap<ThreadId, Vec<&'a Context>> {
-    let mut pull_requests: HashMap<u64, Vec<&PullRequest>> = HashMap::new();
-    for context in contexts {
-        if let Context::PullRequest(pr) = context {
-            pull_requests.entry(pr.number).or_default().push(pr);
-        }
-    }
+    let mut pull_requests: Option<HashMap<u64, Vec<&'a PullRequest>>> = None;
 
-    let mut groups = HashMap::<_, Vec<_>>::new();
+    let mut groups = HashMap::<_, Vec<_>>::with_capacity(contexts.len().div_ceil(2));
     let mut notes = BTreeMap::new();
     for context in contexts {
         let id = match context {
@@ -24,6 +19,9 @@ pub(super) fn group_contexts<'a>(
                 .as_ref()
                 .map(ThreadId::for_ticket)
                 .or_else(|| {
+                    if jira_projects.is_empty() {
+                        return None;
+                    }
                     slack
                         .messages
                         .iter()
@@ -32,6 +30,18 @@ pub(super) fn group_contexts<'a>(
                         .map(ThreadId::for_ticket)
                 })
                 .or_else(|| {
+                    let pull_requests = pull_requests.get_or_insert_with(|| {
+                        let mut by_number: HashMap<u64, Vec<&'a PullRequest>> = HashMap::new();
+                        for candidate in contexts {
+                            if let Context::PullRequest(pr) = candidate {
+                                by_number.entry(pr.number).or_default().push(pr);
+                            }
+                        }
+                        by_number
+                    });
+                    if pull_requests.is_empty() {
+                        return None;
+                    }
                     slack
                         .messages
                         .iter()
@@ -141,9 +151,9 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Checks, Mark, Message, Note, NoteId, Person, PrRole, PrState,
-            ReviewDecision, SlackThread, Staging, StatusCategory, Thread, ThreadState, Ticket,
-            Turn,
+            ChannelKind, Checks, Discussion, Mark, Message, Note, NoteId, Person, PrRole, PrState,
+            Relations, ReviewDecision, SlackThread, Staging, StatusCategory, Thread, ThreadState,
+            Ticket, Turn,
         },
         engine::{Input, WorkflowConfig, build_threads},
     };
@@ -287,8 +297,8 @@ mod tests {
                 category: StatusCategory::InProgress,
                 url: "https://example.test/browse/TWR-17".to_owned(),
                 updated_at: time(12),
-                discussion: crate::domain::Discussion::default(),
-                relations: crate::domain::Relations::default(),
+                discussion: Discussion::default(),
+                relations: Relations::default(),
             }));
         }
 
