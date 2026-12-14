@@ -2,7 +2,7 @@ use crate::{
     domain::{
         Checks, Message, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging, TicketKey,
     },
-    sources::github::GitHubError,
+    sources::github::{GitHubError, markdown},
 };
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -19,6 +19,9 @@ pub struct PullRequestNode {
     number: u64,
     title: String,
     url: String,
+    /// GitHub-flavored Markdown, empty when the pull request has none
+    #[serde(default)]
+    body: String,
     is_draft: bool,
     head_ref_name: String,
     base_ref_name: String,
@@ -78,6 +81,7 @@ impl PullRequestNode {
             number: self.number,
             title: self.title,
             url: self.url,
+            description: markdown::to_mrkdwn(&self.body),
             author: Actor::person(self.author),
             role,
             state,

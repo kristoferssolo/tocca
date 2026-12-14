@@ -173,6 +173,7 @@ mod tests {
             number: 99,
             title: "OPS-42: Ship feature".to_owned(),
             url: "https://github.example.test/acme/api/pull/99".to_owned(),
+            description: String::new(),
             author: Person {
                 id: "me".to_owned(),
                 name: "Me".to_owned(),

@@ -330,6 +330,7 @@ mod tests {
             number: idx,
             title: format!("OPS-{idx}: Tighten idempotency checks for webhook ingest"),
             url: format!("https://github.example.test/{repo}/pull/{idx}"),
+            description: String::new(),
             author: Person {
                 id: format!("dev-{idx}"),
                 name: format!("Developer {idx}"),

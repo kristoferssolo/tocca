@@ -631,6 +631,7 @@ pub fn matches(thread: &Thread, query: &str) -> bool {
                     found(&format!("#{}", pr.number))
                         || found(&pr.repo)
                         || found(&pr.title)
+                        || found(&pr.description)
                         || found(&pr.author.name)
                         || in_messages(&pr.unanswered)
                 }
@@ -1267,6 +1268,7 @@ mod tests {
                                 url: format!(
                                     "https://github.example.test/acme/backend-service/pull/{idx}"
                                 ),
+                                description: String::new(),
                                 author: Person {
                                     id: format!("dev-{idx}"),
                                     name: format!("Developer {idx}"),

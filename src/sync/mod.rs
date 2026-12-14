@@ -289,6 +289,7 @@ mod tests {
             number: 12,
             title: format!("{key}: Implement startup cache"),
             url: "https://github.example.test/acme/api/pull/12".to_owned(),
+            description: String::new(),
             author: Person {
                 id: "me".to_owned(),
                 name: "Me".to_owned(),

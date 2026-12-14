@@ -297,6 +297,7 @@ mod tests {
             number,
             title: title.to_owned(),
             url: format!("https://github.example.test/{repo}/pull/{number}"),
+            description: String::new(),
             author,
             role: PrRole::Author,
             state: PrState::Open,

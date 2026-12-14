@@ -332,6 +332,7 @@ mod tests {
                 number: 42,
                 title: "Avoid retrying after validation errors".to_owned(),
                 url: "https://github.example.test/studio/app/pull/42".to_owned(),
+                description: String::new(),
                 author: Person {
                     id: "author".to_owned(),
                     name: "Author".to_owned(),

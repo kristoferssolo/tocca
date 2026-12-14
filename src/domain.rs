@@ -240,6 +240,10 @@ pub struct PullRequest {
     pub number: u64,
     pub title: String,
     pub url: String,
+    /// The description in Slack mrkdwn, so it renders like messages. Empty
+    /// when the pull request has none.
+    #[serde(default)]
+    pub description: String,
     pub author: Person,
     pub role: PrRole,
     pub state: PrState,

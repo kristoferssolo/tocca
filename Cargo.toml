@@ -9,6 +9,7 @@ edition = "2024"
 [dependencies]
 dioxus = "0.7"
 jiff = { version = "1.1", features = ["serde"] }
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 regex = { version = "1.13", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"], optional = true }
 serde = { version = "1.0", features = ["derive", "rc"] }
@@ -48,7 +49,7 @@ mobile = ["dioxus/fullstack", "dioxus/mobile"]
 server = ["dioxus/fullstack", "dioxus/server", "store", "github", "jira", "standup", "config", "slack", "sync"]
 # Server-only modules. Each one turns on its own optional dependencies.
 store = ["dep:serde_json", "dep:sqlx", "dep:thiserror", "dep:tokio"]
-github = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
+github = ["dep:pulldown-cmark", "dep:reqwest", "dep:serde_json", "dep:thiserror"]
 jira = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 standup = ["dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio"]
 config = ["dep:rpassword", "dep:serde_path_to_error", "dep:thiserror", "dep:toml", "dep:url", "dep:zeroize"]

@@ -383,6 +383,7 @@ mod tests {
             number,
             title: "Stack the blocks".to_owned(),
             url: format!("https://example.test/blocks/pull/{number}"),
+            description: String::new(),
             author: person(),
             role,
             state,

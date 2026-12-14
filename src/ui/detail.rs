@@ -48,12 +48,16 @@ pub fn ContextPanel(
                 TicketDiscussion { discussion: ticket.discussion, url: ticket.url }
             }
         },
-        Context::PullRequest(pr) => rsx! {
-            div {
-                {header}
-                Messages { messages: pr.unanswered, ruled: false }
+        Context::PullRequest(pr) => {
+            let described = !pr.description.trim().is_empty();
+            rsx! {
+                div {
+                    {header}
+                    Description { text: pr.description }
+                    Messages { messages: pr.unanswered, ruled: described }
+                }
             }
-        },
+        }
         Context::Slack(slack) => rsx! {
             div {
                 {header}
@@ -177,7 +181,8 @@ fn ContextHeader(
     }
 }
 
-/// A ticket's description in mrkdwn. Renders nothing when it is empty.
+/// A ticket's or pull request's description in mrkdwn. Renders nothing
+/// when it is empty.
 #[component]
 fn Description(text: String) -> Element {
     let blocks = mrkdwn::parse(&text);

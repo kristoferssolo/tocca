@@ -18,6 +18,7 @@
           "number": 41,
           "title": "APP-999 Clean up delivery",
           "url": "https://github.com/paper-grove/relay/pull/41",
+          "body": "<!-- Describe the change -->\n## Why\nRetries **failed** deliveries",
           "author": {
             "login": "fern-owl",
             "name": "Fern Owl"

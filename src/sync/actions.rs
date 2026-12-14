@@ -211,6 +211,7 @@ mod tests {
             number,
             title: format!("PR #{number}"),
             url: format!("https://github.example.test/{repo}/pull/{number}"),
+            description: String::new(),
             author: Person {
                 id: "me".to_owned(),
                 name: "Me".to_owned(),

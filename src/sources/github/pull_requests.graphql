@@ -17,6 +17,7 @@ query SearchPullRequests($query: String!, $cursor: String, $includeThreads: Bool
         number
         title
         url
+        body
         author {
           ...ActorIdentity
         }

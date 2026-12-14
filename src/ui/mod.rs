@@ -530,6 +530,7 @@ mod tests {
                                 url: format!(
                                     "https://github.example.test/acme/backend-service/pull/{idx}"
                                 ),
+                                description: String::new(),
                                 author: Person {
                                     id: format!("dev-{idx}"),
                                     name: format!("Developer {idx}"),

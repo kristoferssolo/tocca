@@ -153,6 +153,7 @@ pub fn pull_request(
         number,
         title: title.to_owned(),
         url: format!("https://github.com/{ORG}/{repo}/pull/{number}"),
+        description: String::new(),
         role: if author.id == "me" {
             PrRole::Author
         } else {

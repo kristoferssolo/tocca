@@ -250,6 +250,7 @@ mod tests {
             number: 400,
             title: "DEMO-60: Map pre-offer status".to_owned(),
             url: "https://github.com/northwind/billing-api/pull/400".to_owned(),
+            description: String::new(),
             author: Person {
                 id: "sam".to_owned(),
                 name: "Sam Rivers".to_owned(),

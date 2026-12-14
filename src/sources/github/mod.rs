@@ -1,6 +1,7 @@
 //! Pull requests the user authored, was asked to review, or already reviewed
 
 mod graphql;
+mod markdown;
 mod model;
 
 use crate::{
@@ -601,6 +602,11 @@ mod tests {
                 "Please keep the original error."
             ]
         );
+        assert_eq!(
+            pull_requests[0].description,
+            "*Why*\n\nRetries *failed* deliveries"
+        );
+        assert_eq!(pull_requests[1].description, "");
         claims::assert_some_eq!(
             pull_requests[1].ticket.as_ref(),
             &claims::assert_some!(TicketKey::parse("APP-215"))
