@@ -1,31 +1,53 @@
-//! What the user has read: contexts read after showing for a moment, marked
-//! unread by hand, or all marked read at once.
+//! What the user has read: contexts read after showing for a moment, and
+//! marked unread by hand.
 
 use crate::{
     domain::{Context, ThreadContext},
     sync::{SyncService, error::Result, state::InboxSnapshot},
 };
+use jiff::Timestamp;
 use std::sync::{Arc, PoisonError};
 
 impl SyncService {
-    /// Marks the contexts with `context_keys` read now. Keys of contexts
-    /// that are gone or already read are skipped.
+    /// Marks each context in `seen` read through the latest activity the
+    /// user saw in it, as [`crate::engine::latest_activity`] gives it, so
+    /// activity that arrived since stays unread. `None` reads a context
+    /// marked unread by hand that has no activity. Contexts that are gone or
+    /// already read are skipped.
     ///
     /// # Errors
     ///
     /// [`crate::sync::SyncError::Store`] when the reads cannot be saved.
-    pub async fn mark_read(&self, context_keys: &[String]) -> Result<Arc<InboxSnapshot>> {
+    pub async fn mark_read(
+        &self,
+        seen: &[(String, Option<Timestamp>)],
+    ) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
-        let keys = matching(&current, context_keys, |context| context.unread.is_some());
+        let keys = matching(
+            &current,
+            |key| seen.iter().any(|(seen, _)| seen == key),
+            |context| context.unread.is_some(),
+        );
         if keys.is_empty() {
             return Ok(current);
         }
-        let now = (self.inner.clock)();
-        self.inner.store.mark_read(&keys, now).await?;
+        let since = self.read_since();
+        let reads: Vec<(String, Timestamp)> = keys
+            .into_iter()
+            .map(|key| {
+                let through = seen
+                    .iter()
+                    .find_map(|(seen, through)| (*seen == key).then_some(*through))
+                    .flatten()
+                    .unwrap_or(since);
+                (key, through)
+            })
+            .collect();
+        self.inner.store.mark_read(&reads).await?;
         Ok(self
             .inner
-            .mutate_and_rebuild(|inputs| inputs.mark_read(&keys, now)))
+            .mutate_and_rebuild(|inputs| inputs.mark_read(&reads)))
     }
 
     /// Marks the contexts with `context_keys` unread until the user reads
@@ -38,52 +60,43 @@ impl SyncService {
     pub async fn mark_unread(&self, context_keys: &[String]) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
-        let keys = matching(&current, context_keys, |context| {
-            context.unread.is_none() && !matches!(context.context, Context::Note(_))
-        });
+        let keys = matching(
+            &current,
+            |key| context_keys.iter().any(|wanted| wanted == key),
+            |context| context.unread.is_none() && !matches!(context.context, Context::Note(_)),
+        );
         if keys.is_empty() {
             return Ok(current);
         }
-        let since = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .reads()
-            .since;
+        let since = self.read_since();
         self.inner.store.mark_unread(&keys, since).await?;
         Ok(self
             .inner
             .mutate_and_rebuild(|inputs| inputs.mark_unread(&keys)))
     }
 
-    /// Counts everything up to now as read, including contexts the user
-    /// marked unread
-    ///
-    /// # Errors
-    ///
-    /// [`crate::sync::SyncError::Store`] when the reads cannot be saved.
-    pub async fn mark_all_read(&self) -> Result<Arc<InboxSnapshot>> {
-        let _mutation = self.inner.mutation_lock.lock().await;
-        let now = (self.inner.clock)();
-        self.inner.store.mark_all_read(now).await?;
-        Ok(self
-            .inner
-            .mutate_and_rebuild(|inputs| inputs.mark_all_read(now)))
+    fn read_since(&self) -> Timestamp {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reads()
+            .since
     }
 }
 
-/// The keys among `wanted` of current contexts that pass `keep`, each once
+/// The keys of current contexts that `wanted` names and that pass `keep`,
+/// each once
 fn matching(
     snapshot: &InboxSnapshot,
-    wanted: &[String],
+    wanted: impl Fn(&str) -> bool,
     keep: impl Fn(&ThreadContext) -> bool,
 ) -> Vec<String> {
     let mut key_buf = String::new();
     let mut keys = Vec::new();
     for context in snapshot.threads.iter().flat_map(|thread| &thread.contexts) {
         context.context.write_key(&mut key_buf);
-        if keep(context) && wanted.contains(&key_buf) && !keys.contains(&key_buf) {
+        if keep(context) && wanted(&key_buf) && !keys.contains(&key_buf) {
             keys.push(key_buf.clone());
         }
     }
@@ -98,7 +111,6 @@ mod tests {
         store::{Source, Store},
     };
     use claims::{assert_ok, assert_some};
-    use jiff::Timestamp;
     use std::sync::Mutex;
     use tempfile::{TempDir, tempdir};
 
@@ -160,7 +172,7 @@ mod tests {
                 .create_note(None, "Ask about the release", synced)
                 .await
         );
-        assert_ok!(store.mark_all_read(ts("2026-12-14T09:00:00Z")).await);
+        assert_ok!(store.set_read_since(ts("2026-12-14T09:00:00Z")).await);
         let clock = Arc::new(Mutex::new(ts("2026-12-14T11:00:00Z")));
         let service = service(store, Arc::clone(&clock)).await;
         Setup {
@@ -204,17 +216,34 @@ mod tests {
         let since = ts("2026-12-14T09:00:00Z");
         assert_eq!(slack_unread(&setup.service.snapshot()), Some(since));
 
-        let read = assert_ok!(setup.service.mark_read(&[SLACK.to_owned()]).await);
+        let pat_wrote = ts("2026-12-14T10:00:00Z");
+        let seen = [(SLACK.to_owned(), Some(pat_wrote))];
+        let read = assert_ok!(setup.service.mark_read(&seen).await);
         assert_eq!(slack_unread(&read), None);
 
-        // Unread again, from when it was read, with no new message
+        // Unread again, from where it was read, with no new message
         let unread = assert_ok!(setup.service.mark_unread(&[SLACK.to_owned()]).await);
-        let read_at = ts("2026-12-14T11:00:00Z");
-        assert_eq!(slack_unread(&unread), Some(read_at));
+        assert_eq!(slack_unread(&unread), Some(pat_wrote));
 
         let store = assert_ok!(Store::open(setup.dir.path().join("tocca.sqlite3")).await);
         let restarted = service(store, setup.clock).await;
-        assert_eq!(slack_unread(&restarted.snapshot()), Some(read_at));
+        assert_eq!(slack_unread(&restarted.snapshot()), Some(pat_wrote));
+        let read = assert_ok!(restarted.mark_read(&seen).await);
+        assert_eq!(slack_unread(&read), None);
+    }
+
+    #[tokio::test]
+    async fn a_read_stops_at_the_activity_the_user_saw() {
+        let setup = setup().await;
+        // The user saw the thread before Pat's 10:00 message reached tocca
+        let saw = ts("2026-12-14T09:30:00Z");
+        let read = assert_ok!(
+            setup
+                .service
+                .mark_read(&[(SLACK.to_owned(), Some(saw))])
+                .await
+        );
+        assert_eq!(slack_unread(&read), Some(saw));
     }
 
     #[tokio::test]
@@ -238,16 +267,5 @@ mod tests {
                 .all(|context| matches!(context.context, Context::Slack(_))
                     || context.unread.is_none())
         );
-    }
-
-    #[tokio::test]
-    async fn marking_everything_read_clears_marks_made_by_hand() {
-        let setup = setup().await;
-        assert_ok!(setup.service.mark_read(&[SLACK.to_owned()]).await);
-        assert_ok!(setup.service.mark_unread(&[SLACK.to_owned()]).await);
-        *setup.clock.lock().expect("lock") = ts("2026-12-14T12:00:00Z");
-
-        let all = assert_ok!(setup.service.mark_all_read().await);
-        assert_eq!(slack_unread(&all), None);
     }
 }

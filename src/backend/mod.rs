@@ -371,14 +371,14 @@ impl Backend {
         Ok(live.inbox(&snapshot))
     }
 
-    /// Marks the contexts with `context_keys` read
+    /// Marks each context in `seen` read through the activity the user saw
     ///
     /// # Errors
     ///
     /// Fails without a live backend or when the reads cannot be saved.
-    pub async fn mark_read(&self, context_keys: &[String]) -> Result<Inbox, ApiError> {
+    pub async fn mark_read(&self, seen: &[(String, Option<Timestamp>)]) -> Result<Inbox, ApiError> {
         let live = self.live()?;
-        let snapshot = live.service.mark_read(context_keys).await?;
+        let snapshot = live.service.mark_read(seen).await?;
         Ok(live.inbox(&snapshot))
     }
 
@@ -390,17 +390,6 @@ impl Backend {
     pub async fn mark_unread(&self, context_keys: &[String]) -> Result<Inbox, ApiError> {
         let live = self.live()?;
         let snapshot = live.service.mark_unread(context_keys).await?;
-        Ok(live.inbox(&snapshot))
-    }
-
-    /// Counts everything up to now as read
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or when the reads cannot be saved.
-    pub async fn mark_all_read(&self) -> Result<Inbox, ApiError> {
-        let live = self.live()?;
-        let snapshot = live.service.mark_all_read().await?;
         Ok(live.inbox(&snapshot))
     }
 

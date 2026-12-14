@@ -9,7 +9,7 @@ use crate::{
         ReviewDecision, SlackThread, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState,
         Ticket, TicketKey, Turn, pull_request_url,
     },
-    engine::incoming_at,
+    engine,
     mrkdwn::{self, Block},
     ui::time,
 };
@@ -404,8 +404,30 @@ pub fn latest_activity(thread: &Thread, indexes: &[usize]) -> Option<Timestamp> 
     indexes
         .iter()
         .filter_map(|&index| thread.contexts.get(index))
-        .filter_map(|context| incoming_at(&context.context).max(context.ask))
+        .filter_map(engine::latest_activity)
         .max()
+}
+
+/// The unread contexts of `threads` whose keys `wanted` accepts, each with
+/// the latest activity the user sees in it, which marking it read reads
+/// through
+#[must_use]
+pub fn unread_activity<'a>(
+    threads: impl IntoIterator<Item = &'a Thread>,
+    wanted: impl Fn(&str) -> bool,
+) -> Vec<(String, Option<Timestamp>)> {
+    threads
+        .into_iter()
+        .flat_map(|thread| &thread.contexts)
+        .filter(|context| context.unread.is_some())
+        .map(|context| {
+            (
+                context_key(&context.context),
+                engine::latest_activity(context),
+            )
+        })
+        .filter(|(key, _)| wanted(key))
+        .collect()
 }
 
 /// How long a tab stays in view before it counts as read, in milliseconds

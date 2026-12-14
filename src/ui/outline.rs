@@ -867,22 +867,17 @@ fn use_read_after_dwell(id: ThreadId, keys: Vec<String>, activity: Option<Timest
             let Some(due) = dwell.borrow().due(serial).map(<[String]>::to_vec) else {
                 return;
             };
-            let unread: Vec<String> = state
-                .inbox
-                .peek()
-                .threads
-                .iter()
-                .find(|thread| thread.id == id)
-                .map_or_default(|thread| {
-                    thread
-                        .contexts
-                        .iter()
-                        .filter(|context| context.unread.is_some())
-                        .map(|context| view::context_key(&context.context))
-                        .filter(|key| due.contains(key))
-                        .collect()
-                });
-            state.mark_read(unread);
+            let seen = view::unread_activity(
+                state
+                    .inbox
+                    .peek()
+                    .threads
+                    .iter()
+                    .filter(|thread| thread.id == id)
+                    .map(AsRef::as_ref),
+                |key| due.iter().any(|due| due == key),
+            );
+            state.mark_read(seen);
         });
     }));
 }
@@ -925,7 +920,12 @@ fn ReadMenu() -> Element {
                 onclick: move |_| {
                     state.close_menu();
                     if menu.unread {
-                        state.mark_read(menu.contexts.clone());
+                        let wanted = |key: &str| menu.contexts.iter().any(|wanted| wanted == key);
+                        let seen = view::unread_activity(
+                            state.inbox.peek().threads.iter().map(AsRef::as_ref),
+                            wanted,
+                        );
+                        state.mark_read(seen);
                     } else {
                         state.mark_unread(menu.contexts.clone());
                     }

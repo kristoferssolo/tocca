@@ -387,17 +387,22 @@ impl CachedInputs {
         &self.reads
     }
 
-    /// Marks the contexts `keys` read at `at`
-    pub(super) fn mark_read(&mut self, keys: &[String], at: Timestamp) {
+    /// Marks each context in `reads` read through its time, which never
+    /// moves a read time back
+    pub(super) fn mark_read(&mut self, reads: &[(String, Timestamp)]) {
         self.dirty_threads = true;
-        for key in keys {
-            self.reads.contexts.insert(
-                key.clone(),
-                ReadMark {
-                    read_at: at,
+        for (key, through) in reads {
+            self.reads
+                .contexts
+                .entry(key.clone())
+                .and_modify(|read| {
+                    read.read_at = read.read_at.max(*through);
+                    read.unread = false;
+                })
+                .or_insert(ReadMark {
+                    read_at: *through,
                     unread: false,
-                },
-            );
+                });
         }
     }
 
@@ -415,15 +420,6 @@ impl CachedInputs {
                     unread: true,
                 });
         }
-    }
-
-    /// Counts everything up to `at` as read
-    pub(super) fn mark_all_read(&mut self, at: Timestamp) {
-        self.dirty_threads = true;
-        self.reads = ReadState {
-            since: at,
-            contexts: HashMap::new(),
-        };
     }
 
     pub(super) fn placement(&self, context_key: &str) -> Option<&Placement> {

@@ -508,6 +508,13 @@ pub fn incoming_at(context: &Context) -> Option<Timestamp> {
     }
 }
 
+/// The latest activity by someone else in `context` that unread state
+/// counts: a message from someone else, or the arrival of its ask
+#[must_use]
+pub fn latest_activity(context: &ThreadContext) -> Option<Timestamp> {
+    incoming_at(&context.context).max(context.ask)
+}
+
 /// The latest message the user wrote in `context`
 fn outgoing_at(context: &Context) -> Option<Timestamp> {
     let latest = |messages: &[Message]| {

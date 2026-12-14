@@ -338,17 +338,18 @@ pub async fn clear_placement(context: String) -> Result<Inbox, ServerFnError> {
         .map_err(ServerFnError::new)
 }
 
-/// Marks the contexts with `contexts`, by [`crate::domain::Context::key`],
-/// read
+/// Marks each context in `seen`, by [`crate::domain::Context::key`], read
+/// through the latest activity the user saw in it, as
+/// [`crate::engine::latest_activity`] gives it. Newer activity stays unread.
 ///
 /// # Errors
 ///
 /// Fails when the reads cannot be saved.
 #[post("/api/reads/read")]
-pub async fn mark_read(contexts: Vec<String>) -> Result<Inbox, ServerFnError> {
+pub async fn mark_read(seen: Vec<(String, Option<Timestamp>)>) -> Result<Inbox, ServerFnError> {
     backend::shared()
         .await
-        .mark_read(&contexts)
+        .mark_read(&seen)
         .await
         .map_err(ServerFnError::new)
 }
@@ -364,20 +365,6 @@ pub async fn mark_unread(contexts: Vec<String>) -> Result<Inbox, ServerFnError> 
     backend::shared()
         .await
         .mark_unread(&contexts)
-        .await
-        .map_err(ServerFnError::new)
-}
-
-/// Counts everything up to now as read
-///
-/// # Errors
-///
-/// Fails when the reads cannot be saved.
-#[post("/api/reads/all")]
-pub async fn mark_all_read() -> Result<Inbox, ServerFnError> {
-    backend::shared()
-        .await
-        .mark_all_read()
         .await
         .map_err(ServerFnError::new)
 }

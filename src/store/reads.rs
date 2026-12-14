@@ -61,15 +61,17 @@ impl Store {
         })
     }
 
-    /// Mark the contexts with `context_keys` read at `at`
+    /// Mark each context in `reads`, a context key and the time it is read
+    /// through, read and no longer unread by hand. A context's read time
+    /// never moves back.
     ///
     /// # Errors
     ///
     /// Returns an error if a database write or the transaction fails.
-    pub async fn mark_read(&self, context_keys: &[String], at: Timestamp) -> Result<()> {
-        let read_at = format_timestamp(at);
+    pub async fn mark_read(&self, reads: &[(String, Timestamp)]) -> Result<()> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        for context_key in context_keys {
+        for (context_key, through) in reads {
+            let read_at = format_timestamp(*through);
             sqlx::query!(
                 r#"
                 INSERT INTO
@@ -78,7 +80,7 @@ impl Store {
                     (?1, ?2, 0) ON CONFLICT (context_key) DO
                 UPDATE
                 SET
-                    read_at = excluded.read_at,
+                    read_at = MAX(read_at, excluded.read_at),
                     marked_unread = 0
                 "#,
                 context_key,
@@ -121,15 +123,10 @@ impl Store {
         Ok(())
     }
 
-    /// Count everything up to `at` as read, including contexts marked
-    /// unread by hand
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a database write or the transaction fails.
-    pub async fn mark_all_read(&self, at: Timestamp) -> Result<()> {
-        let since = format_timestamp(at);
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+    /// Count activity before `since` as read, in place of the first launch
+    #[cfg(test)]
+    pub(crate) async fn set_read_since(&self, since: Timestamp) -> Result<()> {
+        let since = format_timestamp(since);
         sqlx::query!(
             r#"
             UPDATE
@@ -141,17 +138,8 @@ impl Store {
             "#,
             since,
         )
-        .execute(&mut *tx)
+        .execute(&self.pool)
         .await?;
-        sqlx::query!(
-            r#"
-            DELETE FROM
-                context_reads
-            "#
-        )
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
         Ok(())
     }
 }
@@ -190,11 +178,15 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    async fn reads_unreads_and_marks_everything_read(#[future] db: TempStore) {
+    async fn reads_and_unreads_contexts(#[future] db: TempStore) {
         let db = db.await;
+        assert_ok!(db.store.set_read_since(ts("2026-12-14T08:00:00Z")).await);
         let read = ts("2026-12-14T10:00:00.5Z");
-        let keys = ["slack:C1/1.0".to_owned(), "ticket:OPS-7".to_owned()];
-        assert_ok!(db.store.mark_read(&keys, read).await);
+        let reads = [
+            ("slack:C1/1.0".to_owned(), read),
+            ("ticket:OPS-7".to_owned(), read),
+        ];
+        assert_ok!(db.store.mark_read(&reads).await);
         let since = assert_ok!(db.store.load_reads().await).since;
 
         // Marking unread keeps when it was read, and a context never read
@@ -225,7 +217,7 @@ mod tests {
                         }
                     ),
                     (
-                        never_read,
+                        never_read.clone(),
                         ReadMark {
                             read_at: since,
                             unread: true
@@ -235,32 +227,30 @@ mod tests {
             }
         );
 
-        // Reading it again clears the mark
-        let again = ts("2026-12-14T11:00:00Z");
+        // Reading it again clears the mark, without moving the read time back
         assert_ok!(
             db.store
-                .mark_read(&["ticket:OPS-7".to_owned()], again)
+                .mark_read(&[("ticket:OPS-7".to_owned(), ts("2026-12-14T09:00:00Z"))])
                 .await
         );
-        assert_ok_eq!(
-            db.store
-                .load_reads()
-                .await
-                .map(|reads| reads.contexts.get("ticket:OPS-7").copied()),
-            Some(ReadMark {
-                read_at: again,
-                unread: false
-            })
-        );
-
-        let all = ts("2026-12-14T12:00:00Z");
-        assert_ok!(db.store.mark_all_read(all).await);
-        assert_ok_eq!(
-            db.store.load_reads().await,
-            ReadState {
-                since: all,
-                contexts: HashMap::new(),
-            }
+        let later = ts("2026-12-14T11:00:00Z");
+        assert_ok!(db.store.mark_read(&[(never_read.clone(), later)]).await);
+        let reads = assert_ok!(db.store.load_reads().await);
+        assert_eq!(
+            (
+                reads.contexts.get("ticket:OPS-7").copied(),
+                reads.contexts.get(&never_read).copied(),
+            ),
+            (
+                Some(ReadMark {
+                    read_at: read,
+                    unread: false
+                }),
+                Some(ReadMark {
+                    read_at: later,
+                    unread: false
+                }),
+            )
         );
     }
 }

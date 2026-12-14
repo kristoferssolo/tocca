@@ -332,12 +332,13 @@ impl AppState {
         self.query.set((!open).then(String::new));
     }
 
-    /// Marks the contexts with `contexts` read
-    fn mark_read(self, contexts: Vec<String>) {
-        if contexts.is_empty() {
+    /// Marks each context in `seen` read through the activity the user saw
+    /// in it, as [`view::unread_activity`] gives it
+    fn mark_read(self, seen: Vec<(String, Option<Timestamp>)>) {
+        if seen.is_empty() {
             return;
         }
-        self.request(api::mark_read(contexts));
+        self.request(api::mark_read(seen));
     }
 
     /// Marks the contexts with `contexts` unread until the user reads them
@@ -349,8 +350,13 @@ impl AppState {
         self.request(api::mark_unread(contexts));
     }
 
+    /// Marks every unread context read through what the user sees now
     fn mark_all_read(self) {
-        self.request(api::mark_all_read());
+        let seen =
+            view::unread_activity(self.inbox.peek().threads.iter().map(AsRef::as_ref), |_| {
+                true
+            });
+        self.mark_read(seen);
     }
 
     /// Opens the right-click menu at `(x, y)` for the contexts `contexts`
