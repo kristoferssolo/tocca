@@ -4,12 +4,12 @@
 //! bar pinned to the bottom of the window.
 
 use crate::{
-    domain::{Thread, ThreadId, ThreadState},
+    domain::{Thread, ThreadId, ThreadState, Waiting},
     ui::{
         AppState, Standup, Starting,
         detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
         icons::{Glyph, Icon},
-        snooze::{CustomSnoozeSlot, SnoozeMenu},
+        snooze::{CustomSnoozeSlot, MenuKind, SnoozeMenu},
         time, use_replay,
         view::{self, Dwell, READ_DWELL_MS, SearchQuery, Section, Shelf, StartKind, Tab},
     },
@@ -328,7 +328,7 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
     let readable = view::readable_keys(&thread, 0..thread.contexts.len());
     let menu_keys = readable.clone();
     let now = Timestamp::now();
-    let next = if is_marked(thread.state) {
+    let next = if is_marked(thread.state) || thread.waiting.is_some() {
         view::next_step(&thread, now, &TimeZone::system())
     } else {
         view::next_step(&thread, now, &TimeZone::UTC)
@@ -411,6 +411,8 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
                     id: thread.id.clone(),
                     state: thread.state,
                     start: view::start_kind(&thread),
+                    waiting: thread.waiting,
+                    asked: thread.asked.is_some(),
                 }
             }
             if expanded {
@@ -420,11 +422,57 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
     }
 }
 
-/// Start for an item that asks something, then Snooze and Settle, on hover
-/// or focus; or Back to inbox for a snoozed or settled item.
+/// Start for an item that asks something, then Snooze, Waiting, and Settle,
+/// on hover or focus; Remind, then Resume for a wait set by hand or Snooze,
+/// and Settle for a waiting item; or Back to inbox for a snoozed or settled
+/// item.
 #[component]
-fn RowActions(id: ThreadId, state: ThreadState, start: Option<StartKind>) -> Element {
+fn RowActions(
+    id: ThreadId,
+    state: ThreadState,
+    start: Option<StartKind>,
+    waiting: Option<Waiting>,
+    asked: bool,
+) -> Element {
     let app = use_context::<AppState>();
+    if state == ThreadState::Waiting {
+        let reminder = waiting.and_then(|waiting| waiting.remind_at);
+        let resume_id = id.clone();
+        return rsx! {
+            span { class: "row-actions",
+                SnoozeMenu {
+                    id: id.clone(),
+                    menu_id: format!("remind-row-{id}"),
+                    labelled: false,
+                    kind: MenuKind::Remind,
+                    reminder,
+                }
+                if waiting.is_some() {
+                    button {
+                        r#type: "button",
+                        class: "btn-icon",
+                        "data-tip": "Resume",
+                        aria_label: "Resume",
+                        onclick: move |_| app.reopen(resume_id.clone()),
+                        Icon { glyph: Glyph::Undo }
+                    }
+                } else {
+                    SnoozeMenu {
+                        id: id.clone(),
+                        menu_id: format!("snooze-row-{id}"),
+                        labelled: false,
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "btn-icon btn-label",
+                    onclick: move |_| app.settle(id.clone()),
+                    Icon { glyph: Glyph::Check }
+                    "Settle"
+                }
+            }
+        };
+    }
     if is_marked(state) {
         return rsx! {
             span { class: "row-actions",
@@ -450,12 +498,39 @@ fn RowActions(id: ThreadId, state: ThreadState, start: Option<StartKind>) -> Ele
                 menu_id: format!("snooze-row-{id}"),
                 labelled: false,
             }
+            WaitButton { id: id.clone(), labelled: false, suggested: asked }
             button {
                 r#type: "button",
                 class: "btn-icon btn-label",
                 onclick: move |_| app.settle(id.clone()),
                 Icon { glyph: Glyph::Check }
                 "Settle"
+            }
+        }
+    }
+}
+
+/// Puts an item in Waiting without a reminder, in one click. `suggested`
+/// lights it when the user's question has no reply yet.
+#[component]
+fn WaitButton(id: ThreadId, labelled: bool, suggested: bool) -> Element {
+    let app = use_context::<AppState>();
+    let tip = if suggested {
+        "Waiting: your question has no reply yet"
+    } else {
+        "Waiting on someone else"
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            class: if labelled { "btn-icon btn-label" } else { "btn-icon" },
+            class: if suggested { "text-blue" },
+            "data-tip": tip,
+            aria_label: (!labelled).then_some(tip),
+            onclick: move |_| app.wait(id.clone(), None),
+            Icon { glyph: Glyph::Hourglass }
+            if labelled {
+                "Waiting"
             }
         }
     }
@@ -618,7 +693,12 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                             if let Some(kind) = start {
                                 StartButton { id: thread.id.clone(), kind }
                             }
-                            MarkButtons { id: thread.id.clone(), state: thread.state }
+                            MarkButtons {
+                                id: thread.id.clone(),
+                                state: thread.state,
+                                waiting: thread.waiting,
+                                asked: thread.asked.is_some(),
+                            }
                         }
                         if !multi {
                             {add_ticket}
@@ -1023,10 +1103,47 @@ fn ReadMenu() -> Element {
     }
 }
 
-/// Snooze and Settle for an unmarked item; Reopen for a snoozed or settled one.
+/// Snooze, Waiting, and Settle for an unmarked item; Remind, then Resume for
+/// a wait set by hand or Snooze, and Settle for a waiting one; Reopen for a
+/// snoozed or settled one.
 #[component]
-fn MarkButtons(id: ThreadId, state: ThreadState) -> Element {
+fn MarkButtons(id: ThreadId, state: ThreadState, waiting: Option<Waiting>, asked: bool) -> Element {
     let app = use_context::<AppState>();
+    if state == ThreadState::Waiting {
+        let reminder = waiting.and_then(|waiting| waiting.remind_at);
+        let resume_id = id.clone();
+        return rsx! {
+            SnoozeMenu {
+                id: id.clone(),
+                menu_id: format!("remind-detail-{id}"),
+                labelled: true,
+                kind: MenuKind::Remind,
+                reminder,
+            }
+            if waiting.is_some() {
+                button {
+                    r#type: "button",
+                    class: "btn-icon btn-label",
+                    onclick: move |_| app.reopen(resume_id.clone()),
+                    Icon { glyph: Glyph::Undo }
+                    "Resume"
+                }
+            } else {
+                SnoozeMenu {
+                    id: id.clone(),
+                    menu_id: format!("snooze-detail-{id}"),
+                    labelled: true,
+                }
+            }
+            button {
+                r#type: "button",
+                class: "btn-icon btn-label",
+                onclick: move |_| app.settle(id.clone()),
+                Icon { glyph: Glyph::Check }
+                "Settle"
+            }
+        };
+    }
     if is_marked(state) {
         return rsx! {
             button {
@@ -1044,6 +1161,7 @@ fn MarkButtons(id: ThreadId, state: ThreadState) -> Element {
             menu_id: format!("snooze-detail-{id}"),
             labelled: true,
         }
+        WaitButton { id: id.clone(), labelled: true, suggested: asked }
         button {
             r#type: "button",
             class: "btn-icon btn-label",

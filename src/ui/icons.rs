@@ -13,6 +13,7 @@ pub enum Glyph {
     Hash,
     Pencil,
     Clock,
+    Hourglass,
     Check,
     ChevronRight,
     Search,
@@ -98,6 +99,12 @@ fn shape(glyph: Glyph) -> Element {
         Glyph::Clock => rsx! {
             circle { cx: "12", cy: "12", r: "9" }
             path { d: "M12 7v5l3 2" }
+        },
+        Glyph::Hourglass => rsx! {
+            path { d: "M5 22h14" }
+            path { d: "M5 2h14" }
+            path { d: "M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22" }
+            path { d: "M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" }
         },
         Glyph::Check => rsx! {
             path { d: "M20 6 9 17l-5-5" }

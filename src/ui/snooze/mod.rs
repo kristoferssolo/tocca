@@ -1,7 +1,8 @@
 //! Snoozing an item: the menu of presets off each snooze button, the custom
 //! snooze dialog, and the editor for the presets in Settings. Behavior and
 //! copy follow t3code's snooze menu, `CustomSnoozeDialog`, and snooze options
-//! setting; [`presets`] holds the ported time logic and its license.
+//! setting; [`presets`] holds the ported time logic and its license. The same
+//! menu and dialog set the reminder of an item waiting on someone else.
 
 pub mod presets;
 
@@ -53,14 +54,35 @@ impl AppState {
         self.mark(crate::api::snooze(id.clone(), until), id, text);
     }
 
-    /// Snoozes item `id` with the option `picked` from the menu `shown`.
-    fn snooze_with(mut self, id: ThreadId, shown: &[SnoozeOption], picked: &str) {
+    /// Puts item `id` in Waiting, to come back at `remind_at` unless someone
+    /// responds first, and offers Undo.
+    pub(super) fn wait(self, id: ThreadId, remind_at: Option<Timestamp>) {
+        let text = remind_at.map_or_else(
+            || {
+                let title = self
+                    .inbox
+                    .peek()
+                    .threads
+                    .iter()
+                    .find(|thread| thread.id == id)
+                    .map_or_else(|| "thread".to_owned(), |thread| thread.title.clone());
+                format!("Waiting on {title}")
+            },
+            |remind_at| presets::reminder_text(remind_at, &local_now()),
+        );
+        self.mark(crate::api::wait(id.clone(), remind_at), id, text);
+    }
+
+    /// Snoozes item `id`, or sets its reminder for `kind`, with the option
+    /// `picked` from the menu `shown`.
+    fn snooze_with(mut self, id: ThreadId, kind: MenuKind, shown: &[SnoozeOption], picked: &str) {
         self.close_snooze_menu();
         let presets = self.snooze_presets.peek().clone();
-        match presets::pick(shown, picked, &presets, &local_now()) {
-            Some(option) => self.snooze(id, option.until),
-            None => self.notice.set(Some(
-                "That snooze time has passed. Choose another time.".to_owned(),
+        match (presets::pick(shown, picked, &presets, &local_now()), kind) {
+            (Some(option), MenuKind::Snooze) => self.snooze(id, option.until),
+            (Some(option), MenuKind::Remind) => self.wait(id, Some(option.until)),
+            (None, _) => self.notice.set(Some(
+                "That time has passed. Choose another time.".to_owned(),
             )),
         }
     }
@@ -83,9 +105,9 @@ impl AppState {
         }
     }
 
-    fn open_custom_snooze(mut self, id: ThreadId) {
+    fn open_custom_snooze(mut self, id: ThreadId, kind: MenuKind) {
         self.close_snooze_menu();
-        self.custom_snooze.set(Some(id));
+        self.custom_snooze.set(Some((id, kind)));
         focus_after_render(CUSTOM_FIRST_FIELD.to_owned());
     }
 
@@ -100,34 +122,70 @@ impl AppState {
     }
 }
 
+/// What a snooze menu, or the custom dialog it opens, sets
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MenuKind {
+    /// Hides the item until the chosen time
+    #[default]
+    Snooze,
+    /// Waits on someone else, and brings the item back at the chosen time
+    /// unless they respond first
+    Remind,
+}
+
+impl MenuKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Snooze => "Snooze",
+            Self::Remind => "Remind",
+        }
+    }
+}
+
 /// A snooze button that opens the menu of presets, soonest first, then
 /// Custom…. Opening it focuses the first preset, so Enter or one more click
 /// snoozes with it. `labelled` shows `Snooze` beside the icon.
+///
+/// As a [`MenuKind::Remind`] button it sets the item's wait reminder
+/// instead: Indefinitely gives way to No reminder, listed while `reminder`
+/// is set.
 #[component]
-pub fn SnoozeMenu(id: ThreadId, menu_id: String, labelled: bool) -> Element {
+pub fn SnoozeMenu(
+    id: ThreadId,
+    menu_id: String,
+    labelled: bool,
+    #[props(default)] kind: MenuKind,
+    #[props(default)] reminder: Option<Timestamp>,
+) -> Element {
     let app = use_context::<AppState>();
     let open_for = menu_id.clone();
     let open = use_memo(move || app.snooze_menu.read().as_deref() == Some(open_for.as_str()))();
     let toggle_for = menu_id.clone();
+    let label = kind.label();
     rsx! {
         span { class: "snooze-anchor",
             button {
                 r#type: "button",
                 id: "{menu_id}-trigger",
                 class: if labelled { "btn-icon btn-label" } else { "btn-icon" },
-                "data-tip": (!labelled).then_some("Snooze"),
+                "data-tip": (!labelled).then_some(label),
                 "data-open": if open { "" },
-                aria_label: (!labelled).then_some("Snooze"),
+                aria_label: (!labelled).then_some(label),
                 aria_haspopup: "menu",
                 aria_expanded: open,
                 onclick: move |_| app.toggle_snooze_menu(toggle_for.clone()),
                 Icon { glyph: Glyph::Clock }
                 if labelled {
-                    "Snooze"
+                    "{label}"
                 }
             }
             if open {
-                SnoozeMenuPopup { id, menu_id: menu_id.clone() }
+                SnoozeMenuPopup {
+                    id,
+                    menu_id: menu_id.clone(),
+                    kind,
+                    clearable: reminder.is_some(),
+                }
             }
         }
     }
@@ -137,10 +195,15 @@ pub fn SnoozeMenu(id: ThreadId, menu_id: String, labelled: bool) -> Element {
 /// reads the clock afresh. Arrow keys, Home, and End move between rows;
 /// Escape closes it and returns to the button; a click outside closes it.
 #[component]
-fn SnoozeMenuPopup(id: ThreadId, menu_id: String) -> Element {
+fn SnoozeMenuPopup(id: ThreadId, menu_id: String, kind: MenuKind, clearable: bool) -> Element {
     let app = use_context::<AppState>();
-    let shown: Rc<[SnoozeOption]> =
-        use_hook(|| presets::resolve_all(&app.snooze_presets.peek(), &local_now()).into());
+    let shown: Rc<[SnoozeOption]> = use_hook(|| {
+        let mut options = presets::resolve_all(&app.snooze_presets.peek(), &local_now());
+        if kind == MenuKind::Remind {
+            options.retain(|option| !presets::is_indefinite(option.until));
+        }
+        options.into()
+    });
     // A row that leaves while its menu is open, as after a live update moves
     // the item, must not leave the menu open for when the row comes back.
     let open_menu = menu_id.clone();
@@ -149,10 +212,13 @@ fn SnoozeMenuPopup(id: ThreadId, menu_id: String) -> Element {
             app.close_snooze_menu();
         }
     });
-    let custom_index = shown.len();
+    let clear = (kind == MenuKind::Remind && clearable).then_some(shown.len());
+    let custom_index = shown.len().saturating_add(usize::from(clear.is_some()));
     let rows = custom_index.saturating_add(1);
     let custom_id = id.clone();
     let custom_menu = menu_id.clone();
+    let clear_id = id.clone();
+    let clear_menu = menu_id.clone();
     rsx! {
         div {
             class: "snooze-backdrop",
@@ -174,7 +240,7 @@ fn SnoozeMenuPopup(id: ThreadId, menu_id: String) -> Element {
                     tabindex: "-1",
                     onclick: {
                         let (id, shown, picked) = (id.clone(), Rc::clone(&shown), option.id.clone());
-                        move |_| app.snooze_with(id.clone(), &shown, &picked)
+                        move |_| app.snooze_with(id.clone(), kind, &shown, &picked)
                     },
                     onkeydown: {
                         let menu_id = menu_id.clone();
@@ -185,13 +251,28 @@ fn SnoozeMenuPopup(id: ThreadId, menu_id: String) -> Element {
                 }
             }
             div { role: "separator", class: "snooze-separator" }
+            if let Some(clear_index) = clear {
+                button {
+                    r#type: "button",
+                    role: "menuitem",
+                    id: "{menu_id}-{clear_index}",
+                    class: "snooze-item",
+                    tabindex: "-1",
+                    onclick: move |_| {
+                        app.close_snooze_menu();
+                        app.wait(clear_id.clone(), None);
+                    },
+                    onkeydown: move |event| step_focus(&app, &event, clear_index, rows, &clear_menu),
+                    "No reminder"
+                }
+            }
             button {
                 r#type: "button",
                 role: "menuitem",
                 id: "{menu_id}-{custom_index}",
                 class: "snooze-item",
                 tabindex: "-1",
-                onclick: move |_| app.open_custom_snooze(custom_id.clone()),
+                onclick: move |_| app.open_custom_snooze(custom_id.clone(), kind),
                 onkeydown: move |event| step_focus(&app, &event, custom_index, rows, &custom_menu),
                 "Custom…"
             }
@@ -236,20 +317,21 @@ enum CustomMode {
 #[component]
 pub fn CustomSnoozeSlot() -> Element {
     let app = use_context::<AppState>();
-    let Some(thread) = app.custom_snooze.read().clone() else {
+    let Some((thread, kind)) = app.custom_snooze.read().clone() else {
         return rsx! {};
     };
     rsx! {
-        for key in iter::once(thread.to_string()) {
-            CustomSnoozeDialog { key: "{key}", thread: thread.clone() }
+        for key in iter::once(format!("{thread}-{kind:?}")) {
+            CustomSnoozeDialog { key: "{key}", thread: thread.clone(), kind }
         }
     }
 }
 
-/// Snoozes one item until a date and time, or for a duration. It starts an
-/// hour from now. Escape or a click outside cancels it.
+/// Snoozes one item, or sets its wait reminder, at a date and time or after
+/// a duration. It starts an hour from now. Escape or a click outside cancels
+/// it.
 #[component]
-fn CustomSnoozeDialog(thread: ThreadId) -> Element {
+fn CustomSnoozeDialog(thread: ThreadId, kind: MenuKind) -> Element {
     let mut app = use_context::<AppState>();
     let initial = use_hook(|| {
         let now = local_now();
@@ -285,7 +367,10 @@ fn CustomSnoozeDialog(thread: ThreadId) -> Element {
             return;
         };
         close();
-        app.snooze(thread.clone(), until);
+        match kind {
+            MenuKind::Snooze => app.snooze(thread.clone(), until),
+            MenuKind::Remind => app.wait(thread.clone(), Some(until)),
+        }
     };
     let mut choose = move |next: CustomMode| {
         mode.set(next);
@@ -316,7 +401,11 @@ fn CustomSnoozeDialog(thread: ThreadId) -> Element {
                 h2 {
                     id: "custom-snooze-title",
                     class: "text-[15px] font-semibold text-text",
-                    "Custom snooze"
+                    if kind == MenuKind::Remind {
+                        "Custom reminder"
+                    } else {
+                        "Custom snooze"
+                    }
                 }
                 div {
                     class: "segmented",
@@ -369,7 +458,11 @@ fn CustomSnoozeDialog(thread: ThreadId) -> Element {
                 } else {
                     div { class: "dialog-fields",
                         label { class: "dialog-field",
-                            "Snooze for"
+                            if kind == MenuKind::Remind {
+                                "Remind in"
+                            } else {
+                                "Snooze for"
+                            }
                             input {
                                 class: "dialog-input",
                                 r#type: "number",
@@ -423,7 +516,7 @@ fn CustomSnoozeDialog(thread: ThreadId) -> Element {
                         onclick: move |_| close(),
                         "Cancel"
                     }
-                    button { r#type: "submit", class: "btn btn-primary", "Snooze" }
+                    button { r#type: "submit", class: "btn btn-primary", "{kind.label()}" }
                 }
             }
         }
@@ -794,6 +887,55 @@ mod tests {
         }
     }
 
+    fn remind_menu() -> Element {
+        rsx! {
+            SnoozeMenu {
+                id: ThreadId::from_stored("ticket:OPS-1".to_owned()),
+                menu_id: "menu".to_owned(),
+                labelled: true,
+                kind: MenuKind::Remind,
+            }
+        }
+    }
+
+    fn remind_menu_with_reminder() -> Element {
+        rsx! {
+            SnoozeMenu {
+                id: ThreadId::from_stored("ticket:OPS-1".to_owned()),
+                menu_id: "menu".to_owned(),
+                labelled: true,
+                kind: MenuKind::Remind,
+                reminder: Timestamp::now(),
+            }
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::without_a_reminder(remind_menu, &["In 1 hour", "In 3 hours", "Custom…"])]
+    #[case::with_a_reminder(remind_menu_with_reminder, &["In 1 hour", "In 3 hours", "No reminder", "Custom…"])]
+    fn the_remind_menu_offers_presets_and_clears_only_a_set_reminder(
+        #[case] view: fn() -> Element,
+        #[case] rows: &[&str],
+    ) {
+        let mut screen = Screen::new(view);
+        let closed = screen.after(durations);
+        assert!(closed.contains(">Remind<"), "{closed}");
+        let open = screen.after(|mut state| state.snooze_menu.set(Some("menu".to_owned())));
+        assert!(!open.contains("Indefinitely"), "{open}");
+        assert_eq!(
+            open.contains("No reminder"),
+            rows.contains(&"No reminder"),
+            "{open}"
+        );
+        let positions = rows
+            .iter()
+            .map(|row| open.find(row).unwrap_or_else(|| panic!("{row} in {open}")))
+            .collect::<Vec<_>>();
+        assert!(positions.is_sorted(), "{open}");
+        let last = rows.len().saturating_sub(1);
+        assert!(open.contains(&format!(r#"id="menu-{last}""#)), "{open}");
+    }
+
     fn durations(mut state: AppState) {
         state.snooze_presets.set(vec![
             SnoozePreset::After { minutes: 180 },
@@ -931,9 +1073,10 @@ mod tests {
     fn the_custom_dialog_opens_on_a_date_an_hour_ahead_and_closes() {
         let mut screen = Screen::new(dialog);
         let html = screen.after(|mut state| {
-            state
-                .custom_snooze
-                .set(Some(ThreadId::from_stored("ticket:OPS-1".to_owned())));
+            state.custom_snooze.set(Some((
+                ThreadId::from_stored("ticket:OPS-1".to_owned()),
+                MenuKind::Snooze,
+            )));
         });
         assert!(html.contains(r#"role="dialog""#), "{html}");
         assert!(html.contains("aria-pressed=true>Date and time"), "{html}");
@@ -950,5 +1093,19 @@ mod tests {
 
         let closed = screen.after(|mut state| state.custom_snooze.set(None));
         assert!(!closed.contains(r#"role="dialog""#), "{closed}");
+    }
+
+    #[test]
+    fn the_custom_dialog_sets_a_reminder_for_a_waiting_item() {
+        let mut screen = Screen::new(dialog);
+        let html = screen.after(|mut state| {
+            state.custom_snooze.set(Some((
+                ThreadId::from_stored("ticket:OPS-1".to_owned()),
+                MenuKind::Remind,
+            )));
+        });
+        assert!(html.contains("Custom reminder"), "{html}");
+        assert!(html.contains(">Remind</button>"), "{html}");
+        assert!(!html.contains("Snooze for"), "{html}");
     }
 }

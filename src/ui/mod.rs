@@ -161,8 +161,9 @@ struct AppState {
     snooze_presets: Signal<Vec<SnoozePreset>>,
     /// The open snooze menu, by its element id
     snooze_menu: Signal<Option<String>>,
-    /// The item the custom snooze dialog is open for
-    custom_snooze: Signal<Option<ThreadId>>,
+    /// The item the custom snooze dialog is open for, and whether it snoozes
+    /// the item or sets its wait reminder
+    custom_snooze: Signal<Option<(ThreadId, snooze::MenuKind)>>,
     /// The Settings screen
     settings: SettingsState,
 }
