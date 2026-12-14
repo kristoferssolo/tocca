@@ -31,7 +31,8 @@
  * measured from the list itself. After Dioxus inserts, removes, or reorders
  * rows, kept rows slide from their old place (FLIP), removed rows fade out as
  * inert clones, and new rows fade in. A row that moves to another section is
- * a removal from one list and an insertion into another.
+ * a removal from one list and an insertion into another. Rows that wrap, such
+ * as an item's side tabs in a narrow window, also slide sideways.
  *
  * A MutationObserver runs the update in the microtask after Dioxus applies an
  * edit batch, so the new layout is never painted before its animation starts.
@@ -57,6 +58,7 @@
     const entering = new Map();
     const exiting = new Map();
     const scroller = parent.closest("[data-motion-scroll]");
+    const nested = parent.parentElement?.closest("[data-motion-list]") != null;
     let scrollTop = scroller?.scrollTop ?? 0;
     const trackScroll = () => {
       scrollTop = scroller.scrollTop;
@@ -69,6 +71,10 @@
       const entry = entering.get(node);
       const enter = entry ? entry.travel * (1 - progress(entry.animation)) : 0;
       return run + enter;
+    };
+    const remainingOffsetX = (node) => {
+      const current = running.get(node);
+      return current ? current.offsetX * (1 - progress(current.animation)) : 0;
     };
     const clearFades = () => {
       for (const entry of entering.values()) entry.animation.cancel();
@@ -96,7 +102,7 @@
       Object.assign(clone.style, {
         position: "absolute",
         top: `${position.top + remainingOffset(node) + shift}px`,
-        left: `${position.left}px`,
+        left: `${position.left + remainingOffsetX(node)}px`,
         width: `${position.width}px`,
         height: `${position.height}px`,
         margin: "0",
@@ -136,16 +142,16 @@
       clearFades();
       positions = null;
     };
-    const move = (node, offset) => {
+    const move = (node, offset, offsetX) => {
       cancel(node);
       const entry = entering.get(node);
       if (entry) entry.travel = 0;
-      if (offset === 0 && !entry) return;
+      if (offset === 0 && offsetX === 0 && !entry) return;
       const animation = node.animate(
-        [{ transform: `translateY(${offset}px)` }, { transform: "translateY(0px)" }],
+        [{ transform: `translate(${offsetX}px, ${offset}px)` }, { transform: "translate(0px, 0px)" }],
         motionTiming,
       );
-      running.set(node, { animation, offset });
+      running.set(node, { animation, offset, offsetX });
       animation.addEventListener(
         "finish",
         () => {
@@ -193,11 +199,13 @@
         // A removal near the bottom shrinks the list and the browser clamps scrollTop, moving
         // every row on screen; offsets include that shift so those rows slide instead of jump.
         let shift = 0;
-        if (scroller !== null) {
+        // A list nested in another list's row rides that row's shift already.
+        if (scroller !== null && !nested) {
           const max = scroller.scrollHeight - scroller.clientHeight;
           if (scrollTop > max && scroller.scrollTop >= max - 1) shift = scroller.scrollTop - scrollTop;
         }
         const movedDelta = new Map();
+        const movedX = new Map();
         const nextOrder = [...next.keys()];
         const oldOrder = positions === null ? [] : [...positions.keys()];
         const ridingDelta = (order, index, retained) => {
@@ -212,9 +220,12 @@
         if (!shouldAnimate) clearFades();
         else {
           for (const [node, position] of next) {
-            const previousTop = positions.get(node)?.top;
-            if (previousTop === undefined || previousTop + shift === position.top) continue;
-            movedDelta.set(node, previousTop + remainingOffset(node) - position.top + shift);
+            const previous = positions.get(node);
+            if (previous === undefined) continue;
+            const movedSideways = previous.left !== position.left;
+            if (previous.top + shift === position.top && !movedSideways) continue;
+            movedDelta.set(node, previous.top + remainingOffset(node) - position.top + shift);
+            movedX.set(node, previous.left + remainingOffsetX(node) - position.left);
           }
           for (const [node, position] of positions) {
             if (next.has(node)) continue;
@@ -257,7 +268,7 @@
               continue;
             }
             const delta = movedDelta.get(node);
-            if (delta !== undefined) move(node, delta);
+            if (delta !== undefined) move(node, delta, movedX.get(node));
           }
         }
         positions = next;

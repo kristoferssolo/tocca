@@ -291,7 +291,9 @@
     flex-direction: column;
     gap: 2px;
   }
+  /* Relative, so `assets/sidebar-motion.js` measures each tab from the list */
   .work-tabs {
+    position: relative;
     padding-top: 10px;
   }
   .work-tab.work-tab-add {
