@@ -473,7 +473,7 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
         }
     };
     rsx! {
-        div { id: "{id}", class: "work-detail",
+        div { id: "{id}", class: "work-detail", class: if multi { "work-tree" },
             div { class: if multi { "work-inner" },
                 if multi {
                     div { class: "work-side",
@@ -629,7 +629,7 @@ fn TabButton(
                 role: "tab",
                 id: "{dom_id}",
                 class: "work-tab",
-                class: if is_dragged { "opacity-50" },
+                class: if is_dragged { "work-tab-dragged" },
                 "data-tip": hint,
                 aria_selected: selected,
                 aria_controls: "{panel}",

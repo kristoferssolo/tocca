@@ -394,6 +394,62 @@
     background: var(--quick-done-bg, transparent);
   }
 
+  /* The dragged tab's slot; its connector stays at full strength */
+  .work-tab > :not(.work-tab-done, .work-tab-ask, .work-tab-blocked) {
+    transition: opacity 120ms ease-out;
+  }
+  .work-tab-dragged > * {
+    opacity: 0.4;
+  }
+
+  /* Tree connectors from the item's chevron into each side tab and the Add
+     ticket button, after the outline rows in t3code's `SidebarThreadRow.tsx`
+     (https://github.com/pingdotgg/t3code, MIT). The detail's left border
+     becomes the rail: each tab draws its stretch of it plus a rounded elbow
+     to its middle, and the Add ticket button, always last, draws only the
+     elbow so the rail ends there. The lines are opaque, so the 2px reaching
+     over the gap above a row never doubles up with the row before it. Tabs
+     line up with the item's title, and the wider column gap keeps the panel
+     where the plain layout puts it. */
+  @media (min-width: 571px) {
+    .work-tree {
+      padding-left: 8px;
+      border-left-color: transparent;
+    }
+    .work-tree .work-inner {
+      column-gap: 26px;
+    }
+    .work-tree :is(.work-tab-item, .work-tab-add) {
+      position: relative;
+    }
+    .work-tree :is(.work-tab-item, .work-tab-add)::before,
+    .work-tree :is(.work-tab-item, .work-tab-add)::after {
+      content: "";
+      position: absolute;
+      top: -2px;
+      left: -9px;
+      color: color-mix(in srgb, var(--color-text) 20%, var(--color-canvas));
+      pointer-events: none;
+    }
+    .work-tree .work-tab-item::before {
+      bottom: 0;
+      width: 1px;
+      background: currentColor;
+    }
+    .work-tree :is(.work-tab-item, .work-tab-add)::after {
+      bottom: calc(50% - 0.5px);
+      width: 9px;
+      border-bottom: 1px solid;
+      border-left: 1px solid;
+      border-bottom-left-radius: 4px;
+    }
+    /* The first tab reaches up over the list's top padding to the item */
+    .work-tree .work-tab-item:first-child::before,
+    .work-tree .work-tab-item:first-child::after {
+      top: -10px;
+    }
+  }
+
   /* A ticket's parent, sub-tasks, and links under its header */
   .relations {
     display: grid;
