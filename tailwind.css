@@ -206,7 +206,7 @@
   .read-menu {
     position: fixed;
     z-index: 30;
-    min-width: 140px;
+    width: 140px;
     padding: 3px;
     border: 1px solid var(--color-border-strong);
     border-radius: 6px;

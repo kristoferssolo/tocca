@@ -907,7 +907,9 @@ fn ReadMenu() -> Element {
         div {
             class: "read-menu",
             role: "menu",
-            style: "left: {menu.x}px; top: {menu.y}px",
+            // Stays inside the window near its right and bottom edges: 144px and
+            // 40px are the menu's width and height with a small margin
+            style: "left: min({menu.x}px, calc(100vw - 144px)); top: min({menu.y}px, calc(100vh - 40px))",
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
                     state.close_menu();
