@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                context_key,\n                STATUS,\n                auto_turn,\n                marked_at\n            FROM\n                context_marks\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "context_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_marks",
+            "name": "context_key"
+          }
+        }
+      },
+      {
+        "name": "status",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_marks",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "auto_turn",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_marks",
+            "name": "auto_turn"
+          }
+        }
+      },
+      {
+        "name": "marked_at",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_marks",
+            "name": "marked_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b72042c817569b3faffd6b32ec31397ff8f53a81b90f63c7798526c57603f127"
+}

@@ -48,7 +48,20 @@ pub fn threads(now: Timestamp) -> Option<Vec<Thread>> {
         statement_dates(at, &statements),
     ];
     threads.extend(conversations(at));
+    for context in threads.iter_mut().flat_map(|thread| &mut thread.contexts) {
+        context.ask = (context.turn == Turn::New).then(|| ask_at(&context.context, now));
+    }
     Some(threads)
+}
+
+/// When a new fixture ask arrived: its latest message, or else its update
+fn ask_at(context: &Context, now: Timestamp) -> Timestamp {
+    match context {
+        Context::Ticket(ticket) => ticket.updated_at,
+        Context::PullRequest(pr) => pr.updated_at,
+        Context::Slack(slack) => slack.messages.last().map_or(now, |message| message.at),
+        Context::Note(note) => note.created_at,
+    }
 }
 
 /// Slack threads that mention no ticket: a channel question, a DM, a group
@@ -155,6 +168,8 @@ fn legacy_hold_flags(at: Clock) -> Thread {
         vec![ThreadContext {
             context: Context::PullRequest(pr),
             turn: Turn::Done,
+            manual: None,
+            ask: None,
         }],
         ThreadState::Settled {
             at: at.hours_ago(48),
@@ -175,6 +190,8 @@ fn statement_dates(at: Clock, key: &TicketKey) -> Thread {
                 at.hours_ago(80),
             ),
             turn: Turn::Done,
+            manual: None,
+            ask: None,
         }],
         ThreadState::Settled {
             at: at.hours_ago(72),
@@ -254,6 +271,8 @@ fn payment_holds(at: Clock, key: &TicketKey) -> Thread {
                 ThreadContext {
                     context: Context::Note(note),
                     turn: Turn::Done,
+                    manual: None,
+                    ask: None,
                 },
             ],
             ThreadState::Inbox,
@@ -310,6 +329,8 @@ fn invoice_footer(at: Clock, key: &TicketKey) -> Thread {
                         )
                     }),
                     turn: Turn::Done,
+                    manual: None,
+                    ask: None,
                 },
             ],
             ThreadState::Inbox,

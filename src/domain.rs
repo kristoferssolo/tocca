@@ -147,6 +147,10 @@ pub struct Message {
     pub text: String,
     pub at: Timestamp,
     pub url: Option<String>,
+    /// Someone else mentioned the user by name in it, as the source marks
+    /// mentions. Mentions of a group, `@here`, or `@channel` do not count.
+    #[serde(default)]
+    pub mentions_me: bool,
 }
 
 /// Jira's status category, which stays stable when status names change.
@@ -323,11 +327,63 @@ pub enum Context {
     Note(Note),
 }
 
+impl Context {
+    /// Stable key of the context, which the store keys its
+    /// [`ContextMark`] by. The format must not change once data exists.
+    #[must_use]
+    pub fn key(&self) -> String {
+        match self {
+            Self::Ticket(ticket) => format!("ticket:{}", ticket.key),
+            Self::PullRequest(pr) => format!("pr:{}#{}", pr.repo, pr.number),
+            Self::Slack(slack) => format!("slack:{}/{}", slack.channel_id, slack.thread_ts),
+            Self::Note(note) => format!("note:{}", note.id.0),
+        }
+    }
+}
+
 /// A context together with whose move it is in that context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadContext {
     pub context: Context,
     pub turn: Turn,
+    /// The status the user set by hand, while it holds. `turn` follows it.
+    #[serde(default)]
+    pub manual: Option<ContextStatus>,
+    /// When an ask the user has not taken up arrived: a new ticket, a review
+    /// request, an unanswered Slack thread or direct message, or a direct
+    /// mention after the user's last reply. Such a thread also shows in Todo.
+    #[serde(default)]
+    pub ask: Option<Timestamp>,
+}
+
+/// Whose move a conversation is, as the user set it by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ContextStatus {
+    NeedsReply,
+    Waiting,
+    Done,
+}
+
+impl ContextStatus {
+    #[must_use]
+    pub const fn turn(self) -> Turn {
+        match self {
+            Self::NeedsReply => Turn::Mine,
+            Self::Waiting => Turn::Theirs,
+            Self::Done => Turn::Done,
+        }
+    }
+}
+
+/// A [`ContextStatus`] the user set, with what it was set over. It holds
+/// until someone else writes in the context after `at`, or the derived turn
+/// moves away from `auto`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ContextMark {
+    pub status: ContextStatus,
+    /// The derived turn when the status was set
+    pub auto: Turn,
+    pub at: Timestamp,
 }
 
 /// A one-click fix the app offers for a thread.

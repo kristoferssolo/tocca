@@ -234,11 +234,32 @@ impl ReviewThread {
         Some(Message {
             author: Actor::person(comment.author),
             from_me: false,
+            mentions_me: mentions(&comment.body_text, login),
             text: comment.body_text,
             at: comment.created_at,
             url: Some(comment.url),
         })
     }
+}
+
+/// Whether `text` mentions `login` as `@login`, in any case and not as part
+/// of a longer login or an email address
+fn mentions(text: &str, login: &str) -> bool {
+    text.match_indices('@').any(|(at, _)| {
+        let before = text.get(..at).and_then(|before| before.chars().next_back());
+        let rest = text.get(at..).and_then(|rest| rest.strip_prefix('@'));
+        let (Some(name), Some(after)) = (
+            rest.and_then(|rest| rest.get(..login.len())),
+            rest.and_then(|rest| rest.get(login.len()..)),
+        ) else {
+            return false;
+        };
+        let continues = after
+            .chars()
+            .next()
+            .is_some_and(|next| next.is_ascii_alphanumeric() || matches!(next, '-' | '_'));
+        !before.is_some_and(char::is_alphanumeric) && !continues && name.eq_ignore_ascii_case(login)
+    })
 }
 
 #[derive(Deserialize)]
@@ -295,7 +316,19 @@ mod tests {
                 url: Some(
                     "https://github.com/paper-grove/relay/pull/41#discussion_r811".to_owned()
                 ),
+                mentions_me: false,
             }],
         );
+    }
+
+    #[rstest]
+    #[case::plain("@samb can you check?", true)]
+    #[case::any_case("thanks @SamB.", true)]
+    #[case::longer_login("@samb-bot ran", false)]
+    #[case::email("mail sam@samb.dev", false)]
+    #[case::non_ascii_after_at("@ŝamb hi", false)]
+    #[case::absent("looks good", false)]
+    fn mentions_match_the_whole_login(#[case] text: &str, #[case] expected: bool) {
+        assert_eq!(mentions(text, "samb"), expected);
     }
 }

@@ -2,6 +2,7 @@
 //! requests, automatic ticket transition attempts, and sync state.
 
 mod auto_transitions;
+mod context_marks;
 mod contexts;
 mod error;
 mod marks;
@@ -259,6 +260,7 @@ mod tests {
             vec![
                 Some("auto_transitions".to_owned()),
                 Some("cached_contexts".to_owned()),
+                Some("context_marks".to_owned()),
                 Some("notes".to_owned()),
                 Some("shared_prs".to_owned()),
                 Some("sync_state".to_owned()),
@@ -323,6 +325,7 @@ mod tests {
                 url: Some(format!(
                     "https://github.example.test/{repo}/pull/{idx}#r{comment}"
                 )),
+                mentions_me: false,
             })
             .collect();
         Context::PullRequest(PullRequest {
@@ -360,6 +363,7 @@ mod tests {
                 ),
                 at,
                 url: None,
+                mentions_me: false,
             })
             .collect();
         Context::Slack(SlackThread {

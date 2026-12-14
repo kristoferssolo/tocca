@@ -16,8 +16,15 @@
 //! approved. Open review requests are new asks while requested. Closed and
 //! merged PRs are done. A Slack thread where someone else spoke last is a new
 //! ask until the user has posted in it, then the user's move; it is done when
-//! the user spoke last or it is empty.
+//! the user spoke last or it is empty. A direct message, or a message that
+//! mentions the user, after the user's last reply makes it a new ask again.
 //! Attached notes are informational. Standalone notes are the user's move.
+//!
+//! A context carries an ask while it is a new ask, or while a ticket comment
+//! or review comment mentions the user after the user's last comment there.
+//! A status the user set on a context replaces its turn and clears its ask
+//! until someone else writes there after it was set or its derived turn
+//! changes. A thread with an ask and nothing that is the user's move is to do.
 //!
 //! An open, non-draft authored PR can prompt a share to the review channel and,
 //! unless the ticket is in the after-merge status, a ticket transition to the
@@ -40,7 +47,9 @@
 //! An active snooze takes precedence. A settled mark survives until newer
 //! activity makes the thread the user's move or a new ask. Otherwise,
 //! actionable threads are in the inbox, threads whose only open asks are new
-//! are to do, all-done threads are settled, and the rest are waiting.
+//! are to do, all-done threads are settled, and the rest are waiting. A ticket
+//! the user marked done that Jira has not closed keeps its thread waiting
+//! instead of settled.
 //!
 //! Titles prefer the ticket, PR, first Slack message, and note in that order.
 //! A message title takes up to 80 Unicode characters, including an ellipsis
@@ -54,8 +63,9 @@ mod presentation;
 
 use crate::{
     domain::{
-        Action, Checks, Context, Mark, PrRole, PrState, PullRequest, ReviewDecision, Staging,
-        StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket, TicketKey, Turn,
+        Action, ChannelKind, Checks, Context, ContextMark, ContextStatus, Mark, Message, PrRole,
+        PrState, PullRequest, ReviewDecision, Staging, StatusCategory, Thread, ThreadContext,
+        ThreadId, ThreadState, Ticket, TicketKey, Turn,
     },
     engine::{
         grouping::group_contexts,
@@ -70,6 +80,8 @@ use std::collections::{HashMap, HashSet};
 pub struct WorkflowConfig {
     pub review_status: String,
     pub after_merge_status: String,
+    /// Where Start moves a ticket that is still to do
+    pub start_status: String,
 }
 
 impl Default for WorkflowConfig {
@@ -77,6 +89,7 @@ impl Default for WorkflowConfig {
         Self {
             review_status: "In review".to_owned(),
             after_merge_status: "QA".to_owned(),
+            start_status: "In Progress".to_owned(),
         }
     }
 }
@@ -86,6 +99,8 @@ impl Default for WorkflowConfig {
 pub struct Input<'a> {
     pub contexts: &'a [Context],
     pub marks: &'a HashMap<ThreadId, Mark>,
+    /// Statuses set on single contexts, by [`Context::key`]
+    pub context_marks: &'a HashMap<String, ContextMark>,
     /// IDs from [`ThreadId::for_pull_request`], even for PRs grouped under tickets
     pub shared_for_review: &'a HashSet<ThreadId>,
     pub jira_projects: &'a [&'a str],
@@ -132,9 +147,9 @@ fn build_thread(id: ThreadId, contexts: &[&Context], input: &Input<'_>, now: Tim
     });
     let thread_contexts: Vec<_> = contexts
         .iter()
-        .map(|&context| ThreadContext {
-            context: context.clone(),
-            turn: context_turn(context, &id, has_open_pr, &step),
+        .map(|&context| {
+            let auto = context_turn(context, &id, has_open_pr, &step);
+            with_mark(context, auto, input.context_marks.get(&context.key()))
         })
         .collect();
     let all_prs_finished = authored_prs
@@ -233,15 +248,104 @@ fn context_turn(context: &Context, id: &ThreadId, has_open_pr: bool, step: &Tick
             _ => Turn::Theirs,
         },
         Context::PullRequest(pr) => pr_turn(pr),
-        // Having the last word is not waiting on anyone; a reply makes it the user's move
+        // Having the last word is not waiting on anyone; a reply makes it the
+        // user's move, unless it asks the user directly
         Context::Slack(slack) => match slack.messages.last() {
             Some(message) if message.from_me => Turn::Done,
-            Some(_) if slack.messages.iter().any(|message| message.from_me) => Turn::Mine,
-            Some(_) => Turn::New,
             None => Turn::Done,
+            Some(_) => {
+                let replied = slack.messages.iter().any(|message| message.from_me);
+                let direct = slack.kind == ChannelKind::DirectMessage
+                    || unanswered(&slack.messages)
+                        .iter()
+                        .any(|message| message.mentions_me);
+                if replied && !direct {
+                    Turn::Mine
+                } else {
+                    Turn::New
+                }
+            }
         },
         Context::Note(note) if *id == ThreadId::for_note(&note.id) => Turn::Mine,
         Context::Note(_) => Turn::Done,
+    }
+}
+
+/// Messages after the user's last one
+fn unanswered(messages: &[Message]) -> &[Message] {
+    let start = messages
+        .iter()
+        .rposition(|message| message.from_me)
+        .map_or(0, |mine| mine.saturating_add(1));
+    messages.get(start..).unwrap_or_default()
+}
+
+/// The latest message someone else wrote that mentions the user and that the
+/// user has not answered since
+fn unanswered_mention(messages: &[Message]) -> Option<Timestamp> {
+    unanswered(messages)
+        .iter()
+        .filter(|message| message.mentions_me && !message.from_me)
+        .map(|message| message.at)
+        .max()
+}
+
+/// When `context`, whose derived turn is `auto`, started asking the user
+fn ask_at(context: &Context, auto: Turn) -> Option<Timestamp> {
+    let new = auto == Turn::New;
+    match context {
+        Context::Ticket(ticket) => new
+            .then_some(ticket.updated_at)
+            .max(unanswered_mention(&ticket.discussion.comments)),
+        Context::PullRequest(pr) => new
+            .then_some(pr.updated_at)
+            .max(unanswered_mention(&pr.unanswered)),
+        Context::Slack(slack) => new
+            .then(|| slack.messages.last().map(|message| message.at))
+            .flatten(),
+        Context::Note(_) => None,
+    }
+}
+
+/// The latest message someone else wrote in `context`
+#[must_use]
+pub fn incoming_at(context: &Context) -> Option<Timestamp> {
+    let latest = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter(|message| !message.from_me)
+            .map(|message| message.at)
+            .max()
+    };
+    match context {
+        Context::Ticket(ticket) => latest(&ticket.discussion.comments),
+        Context::PullRequest(pr) => latest(&pr.unanswered),
+        Context::Slack(slack) => latest(&slack.messages),
+        Context::Note(_) => None,
+    }
+}
+
+/// Whether `mark` still holds over a context whose derived turn is `auto`
+#[must_use]
+pub fn mark_holds(context: &Context, auto: Turn, mark: &ContextMark) -> bool {
+    !matches!(context, Context::Note(_))
+        && mark.auto == auto
+        && incoming_at(context).is_none_or(|incoming| incoming <= mark.at)
+}
+
+fn with_mark(context: &Context, auto: Turn, mark: Option<&ContextMark>) -> ThreadContext {
+    let manual = mark
+        .filter(|mark| mark_holds(context, auto, mark))
+        .map(|mark| mark.status);
+    ThreadContext {
+        context: context.clone(),
+        turn: manual.map_or(auto, ContextStatus::turn),
+        manual,
+        ask: if manual.is_some() {
+            None
+        } else {
+            ask_at(context, auto)
+        },
     }
 }
 
@@ -331,7 +435,7 @@ fn thread_state(
 ) -> ThreadState {
     let has_turn = |turn| contexts.iter().any(|context| context.turn == turn);
     let is_my_move = !actions.is_empty() || has_turn(Turn::Mine);
-    let is_new = has_turn(Turn::New);
+    let is_new = has_turn(Turn::New) || contexts.iter().any(|context| context.ask.is_some());
     match mark {
         Some(Mark::Snoozed { until }) if until > now => return ThreadState::Snoozed { until },
         Some(Mark::Settled { at }) if updated_at <= at || !(is_my_move || is_new) => {
@@ -340,11 +444,17 @@ fn thread_state(
         _ => {}
     }
 
+    // Marking a ticket done here does not close it in Jira
+    let open_ticket_marked_done = contexts.iter().any(|context| {
+        context.manual == Some(ContextStatus::Done)
+            && matches!(&context.context, Context::Ticket(ticket) if ticket.category != StatusCategory::Done)
+    });
     if is_my_move {
         ThreadState::Inbox
     } else if is_new {
         ThreadState::Todo
-    } else if contexts.iter().all(|context| context.turn == Turn::Done) {
+    } else if !open_ticket_marked_done && contexts.iter().all(|context| context.turn == Turn::Done)
+    {
         ThreadState::Settled { at: updated_at }
     } else {
         ThreadState::Waiting
@@ -404,6 +514,7 @@ mod tests {
             text: "How tall is the tower?".to_owned(),
             at: time(second),
             url: None,
+            mentions_me: false,
         }
     }
 
@@ -431,6 +542,7 @@ mod tests {
             &Input {
                 contexts,
                 marks: &marks,
+                context_marks: &HashMap::new(),
                 shared_for_review: shared,
                 jira_projects: &["TWR"],
                 workflow: &WorkflowConfig::default(),
@@ -549,6 +661,7 @@ mod tests {
             &Input {
                 contexts: &[ticket, Context::PullRequest(authored)],
                 marks: &HashMap::new(),
+                context_marks: &HashMap::new(),
                 shared_for_review: &HashSet::from([ThreadId::for_pull_request(
                     "example/blocks",
                     1,
@@ -557,6 +670,7 @@ mod tests {
                 workflow: &WorkflowConfig {
                     review_status: "Peer review".to_owned(),
                     after_merge_status: "Verify".to_owned(),
+                    start_status: "In Progress".to_owned(),
                 },
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
@@ -650,6 +764,7 @@ mod tests {
             &Input {
                 contexts,
                 marks: &marks,
+                context_marks: &HashMap::new(),
                 shared_for_review: &shared,
                 jira_projects: &["TWR"],
                 workflow: &WorkflowConfig::default(),
@@ -748,6 +863,207 @@ mod tests {
         }));
 
         let thread = ticket_thread(&contexts, mark, None, on_merge);
+        assert_eq!(thread.state, expected);
+    }
+
+    fn said(from_me: bool, second: i64, mentions_me: bool) -> Message {
+        Message {
+            mentions_me,
+            ..message(from_me, second)
+        }
+    }
+
+    fn slack(kind: ChannelKind, thread_ts: &str, messages: Vec<Message>) -> Context {
+        Context::Slack(SlackThread {
+            skipped: 0,
+            channel_id: "C-TOWERS".to_owned(),
+            channel_name: "tower-planning".to_owned(),
+            kind,
+            thread_ts: thread_ts.to_owned(),
+            permalink: "https://example.test/slack/towers".to_owned(),
+            messages,
+            ticket: Some(tower_key()),
+        })
+    }
+
+    /// Builds the TWR-17 thread with the given hand-set context statuses
+    fn marked_thread(contexts: &[Context], context_marks: &[(&Context, ContextMark)]) -> Thread {
+        let context_marks = context_marks
+            .iter()
+            .map(|(context, mark)| (context.key(), *mark))
+            .collect();
+        let threads = build_threads(
+            &Input {
+                contexts,
+                marks: &HashMap::new(),
+                context_marks: &context_marks,
+                shared_for_review: &HashSet::new(),
+                jira_projects: &["TWR"],
+                workflow: &WorkflowConfig::default(),
+                auto_transitions: &HashMap::new(),
+                auto_settle_on_merge: true,
+            },
+            time(20),
+        );
+        assert_eq!(threads.len(), 1);
+        assert_some!(threads.into_iter().next())
+    }
+
+    fn mark(status: ContextStatus, auto: Turn, second: i64) -> ContextMark {
+        ContextMark {
+            status,
+            auto,
+            at: time(second),
+        }
+    }
+
+    #[rstest]
+    #[case::channel_reply(ChannelKind::Channel, false, Turn::Mine, None)]
+    #[case::channel_mention(ChannelKind::Channel, true, Turn::New, Some(12))]
+    #[case::direct_message(ChannelKind::DirectMessage, false, Turn::New, Some(12))]
+    #[case::group_reply(ChannelKind::Group, false, Turn::Mine, None)]
+    fn direct_asks_after_a_reply_are_new_again(
+        #[case] kind: ChannelKind,
+        #[case] mentions_me: bool,
+        #[case] expected: Turn,
+        #[case] ask: Option<i64>,
+    ) {
+        let messages = vec![
+            said(false, 10, false),
+            said(true, 11, false),
+            said(false, 12, mentions_me),
+        ];
+        let thread = marked_thread(&[slack(kind, "1.0", messages)], &[]);
+        assert_eq!(thread.contexts[0].turn, expected);
+        assert_eq!(thread.contexts[0].ask, ask.map(time));
+    }
+
+    #[rstest]
+    #[case::unanswered_mention(&[(false, 9, false), (true, 10, false), (false, 12, true)], Some(12))]
+    #[case::answered_mention(&[(false, 9, true), (true, 10, false)], None)]
+    #[case::mention_then_chatter(&[(false, 9, true), (false, 11, false)], Some(9))]
+    #[case::no_mention(&[(false, 9, false)], None)]
+    fn ticket_comments_that_mention_the_user_ask_without_moving_active_work(
+        #[case] comments: &[(bool, i64, bool)],
+        #[case] ask: Option<i64>,
+    ) {
+        let Context::Ticket(mut active) =
+            ticket(&tower_key(), "Building", StatusCategory::InProgress)
+        else {
+            panic!("expected a ticket");
+        };
+        active.discussion.comments = comments
+            .iter()
+            .map(|&(from_me, second, mentions_me)| said(from_me, second, mentions_me))
+            .collect();
+        let thread = marked_thread(&[Context::Ticket(active)], &[]);
+        assert_eq!(thread.contexts[0].turn, Turn::Mine);
+        assert_eq!(thread.contexts[0].ask, ask.map(time));
+        assert_eq!(thread.state, ThreadState::Inbox);
+    }
+
+    #[test]
+    fn a_mention_on_a_ticket_others_hold_makes_the_thread_to_do() {
+        let Context::Ticket(mut in_qa) = ticket(&tower_key(), "QA", StatusCategory::InProgress)
+        else {
+            panic!("expected a ticket");
+        };
+        // Jira counts a comment as an update
+        in_qa.updated_at = time(16);
+        in_qa.discussion.comments = vec![said(false, 16, true)];
+        let contexts = [Context::Ticket(in_qa), merged_pr(1, Staging::Untracked)];
+        let thread = marked_thread(&contexts, &[]);
+        assert_eq!(thread.state, ThreadState::Todo);
+    }
+
+    #[rstest]
+    // Waiting for approval after posting links: holds until someone answers
+    #[case::waiting_after_posting(&[(true, 10)], ContextStatus::Waiting, Turn::Done, 11, Turn::Theirs, true)]
+    #[case::waiting_survives_own_follow_up(&[(true, 10), (true, 12)], ContextStatus::Waiting, Turn::Done, 11, Turn::Theirs, true)]
+    #[case::answer_ends_waiting(&[(true, 10), (false, 12)], ContextStatus::Waiting, Turn::Done, 11, Turn::Mine, false)]
+    #[case::done_over_unanswered(&[(true, 9), (false, 10)], ContextStatus::Done, Turn::Mine, 11, Turn::Done, true)]
+    #[case::new_message_ends_done(&[(true, 9), (false, 10), (false, 12)], ContextStatus::Done, Turn::Mine, 11, Turn::Mine, false)]
+    #[case::own_reply_ends_needs_reply(&[(false, 9), (true, 12)], ContextStatus::NeedsReply, Turn::New, 10, Turn::Done, false)]
+    fn hand_set_statuses_hold_until_someone_else_writes_or_the_turn_moves(
+        #[case] messages: &[(bool, i64)],
+        #[case] status: ContextStatus,
+        #[case] auto: Turn,
+        #[case] at: i64,
+        #[case] expected: Turn,
+        #[case] holds: bool,
+    ) {
+        let messages = messages
+            .iter()
+            .map(|&(from_me, second)| message(from_me, second))
+            .collect();
+        let context = slack(ChannelKind::Channel, "1.0", messages);
+        let thread = marked_thread(
+            std::slice::from_ref(&context),
+            &[(&context, mark(status, auto, at))],
+        );
+        assert_eq!(thread.contexts[0].turn, expected);
+        assert_eq!(thread.contexts[0].manual, holds.then_some(status));
+    }
+
+    #[test]
+    fn statuses_of_sibling_conversations_stay_apart() {
+        let asked = slack(ChannelKind::Channel, "1.0", vec![said(false, 10, true)]);
+        let posted = slack(ChannelKind::Channel, "2.0", vec![said(true, 10, false)]);
+        let contexts = [
+            ticket(&tower_key(), "Building", StatusCategory::InProgress),
+            asked,
+            posted.clone(),
+        ];
+        let thread = marked_thread(
+            &contexts,
+            &[(&posted, mark(ContextStatus::Waiting, Turn::Done, 11))],
+        );
+        let turns: Vec<(Turn, Option<ContextStatus>, bool)> = thread
+            .contexts
+            .iter()
+            .map(|context| (context.turn, context.manual, context.ask.is_some()))
+            .collect();
+        assert_eq!(
+            turns,
+            [
+                (Turn::Mine, None, false),
+                (Turn::New, None, true),
+                (Turn::Theirs, Some(ContextStatus::Waiting), false),
+            ]
+        );
+        assert_eq!(thread.state, ThreadState::Inbox);
+    }
+
+    #[test]
+    fn taking_up_an_ask_moves_it_to_the_users_work() {
+        let asked = slack(ChannelKind::Channel, "1.0", vec![said(false, 10, true)]);
+        let thread = marked_thread(
+            std::slice::from_ref(&asked),
+            &[(&asked, mark(ContextStatus::NeedsReply, Turn::New, 11))],
+        );
+        assert_eq!(thread.contexts[0].turn, Turn::Mine);
+        assert_eq!(thread.contexts[0].ask, None);
+        assert_eq!(thread.state, ThreadState::Inbox);
+    }
+
+    #[rstest]
+    #[case::open_ticket(StatusCategory::InProgress, ThreadState::Waiting)]
+    #[case::closed_ticket(StatusCategory::Done, ThreadState::Settled { at: time(10) })]
+    fn marking_an_open_ticket_done_does_not_settle_its_thread(
+        #[case] category: StatusCategory,
+        #[case] expected: ThreadState,
+    ) {
+        let tower = ticket(&tower_key(), "Building", category);
+        let answered = slack(ChannelKind::Channel, "1.0", vec![said(true, 10, false)]);
+        let auto = if category == StatusCategory::Done {
+            Turn::Done
+        } else {
+            Turn::Mine
+        };
+        let thread = marked_thread(
+            &[tower.clone(), answered],
+            &[(&tower, mark(ContextStatus::Done, auto, 11))],
+        );
         assert_eq!(thread.state, expected);
     }
 }

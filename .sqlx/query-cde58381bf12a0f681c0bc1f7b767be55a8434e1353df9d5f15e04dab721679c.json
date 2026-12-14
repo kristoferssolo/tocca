@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            DELETE FROM\n                context_marks\n            WHERE\n                context_key = ?1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "cde58381bf12a0f681c0bc1f7b767be55a8434e1353df9d5f15e04dab721679c"
+}

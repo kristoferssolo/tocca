@@ -588,6 +588,7 @@ mod tests {
                     text: "Should we cap retries on 429?".to_owned(),
                     at: base_ts,
                     url: None,
+                    mentions_me: false,
                 }];
                 Context::PullRequest(p)
             })
@@ -617,6 +618,7 @@ mod tests {
                             text: format!("Rollout status OPS-{idx} msg {msg}"),
                             at: base_ts,
                             url: None,
+                            mentions_me: false,
                         })
                         .collect(),
                     ticket: TicketKey::parse(&format!("OPS-{idx}")),

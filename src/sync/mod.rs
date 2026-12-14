@@ -17,6 +17,7 @@ mod polling;
 mod refresh;
 mod snooze;
 mod source;
+mod start;
 mod state;
 
 #[cfg(feature = "github")]

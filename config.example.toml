@@ -37,6 +37,8 @@ lookback_days = 7 # Positive integer, defaults to 7
 [workflow]
 review_status = "In review" # Default
 after_merge_status = "QA" # Default
+# Start moves a linked ticket that is still to do here.
+start_status = "In Progress" # Default
 # GitHub Actions workflow file that deploys a push on the default branch to
 # staging. When set, the ticket of a merged pull request moves to
 # after_merge_status once a successful run of this workflow starts at or after

@@ -140,6 +140,7 @@ mod tests {
                     text: text.to_owned(),
                     at: timestamp(at),
                     url: None,
+                    mentions_me: false,
                 })
                 .collect(),
             ticket: None,

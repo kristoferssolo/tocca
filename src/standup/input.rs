@@ -225,6 +225,8 @@ mod tests {
                     discussion: crate::domain::Discussion::default(),
                 }),
                 turn: Turn::Mine,
+                manual: None,
+                ask: None,
             }],
             state: ThreadState::Inbox,
             actions: Vec::new(),
@@ -348,6 +350,8 @@ mod tests {
                 staging: Staging::Untracked,
             }),
             turn,
+            manual: None,
+            ask: None,
         }
     }
 
@@ -407,6 +411,8 @@ mod tests {
                 created_at: thread.updated_at,
             }),
             turn: Turn::Done,
+            manual: None,
+            ask: None,
         });
         let input = build_input(slice::from_ref(&thread), &window, THRESHOLD);
         let data = include_str!("../../tests/fixtures/standup/prompt-data.txt");

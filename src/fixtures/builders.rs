@@ -72,6 +72,7 @@ pub fn message(author: &Person, text: &str, at: Timestamp) -> Message {
         text: text.to_owned(),
         at,
         url: None,
+        mentions_me: author.id != me().id && text.contains(&format!("@{}", me().name)),
     }
 }
 
@@ -79,6 +80,8 @@ pub const fn mine(context: Context) -> ThreadContext {
     ThreadContext {
         context,
         turn: Turn::Mine,
+        manual: None,
+        ask: None,
     }
 }
 
@@ -86,6 +89,8 @@ pub const fn theirs(context: Context) -> ThreadContext {
     ThreadContext {
         context,
         turn: Turn::Theirs,
+        manual: None,
+        ask: None,
     }
 }
 
@@ -196,6 +201,8 @@ pub fn slack_thread(
         vec![ThreadContext {
             context: Context::Slack(slack),
             turn,
+            manual: None,
+            ask: None,
         }],
         state,
     )

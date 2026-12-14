@@ -29,6 +29,14 @@ pub fn to_mrkdwn(doc: &Value) -> String {
     kept.join("\n")
 }
 
+/// Whether the document mentions the account `account_id`
+pub fn mentions(doc: &Value, account_id: &str) -> bool {
+    (kind(doc) == "mention" && attr(doc, "id") == Some(account_id))
+        || children(doc)
+            .iter()
+            .any(|child| mentions(child, account_id))
+}
+
 fn children(node: &Value) -> &[Value] {
     node.get("content")
         .and_then(Value::as_array)
@@ -339,5 +347,31 @@ mod tests {
     fn an_empty_document_is_empty() {
         assert_eq!(to_mrkdwn(&doc(json!([paragraph(json!([]))]))), "");
         assert_eq!(to_mrkdwn(&Value::Null), "");
+    }
+
+    #[rstest]
+    #[case::nested_mention("acc-me", true)]
+    #[case::someone_else("acc-other", false)]
+    fn mentions_find_the_account_anywhere_in_the_document(
+        #[case] account_id: &str,
+        #[case] expected: bool,
+    ) {
+        let body = doc(json!([
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Ready for QA" }] },
+            {
+                "type": "bulletList",
+                "content": [{
+                    "type": "listItem",
+                    "content": [{
+                        "type": "paragraph",
+                        "content": [
+                            { "type": "mention", "attrs": { "id": "acc-me", "text": "@Sam" } },
+                            { "type": "text", "text": " can you check?" }
+                        ]
+                    }]
+                }]
+            }
+        ]));
+        assert_eq!(mentions(&body, account_id), expected);
     }
 }

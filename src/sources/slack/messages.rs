@@ -226,6 +226,7 @@ pub fn message(
     let at = error::timestamp(&message.ts)?;
     let text = message.body();
     let from_me = message.user.as_deref() == Some(me);
+    let mentions_me = !from_me && message.involves(me);
     let author = if let Some(id) = message.user {
         let name = names.get(&id).cloned().unwrap_or_else(|| id.clone());
         Person { id, name }
@@ -244,6 +245,7 @@ pub fn message(
         text: render_mentions(text, names),
         at,
         url: None,
+        mentions_me,
     })
 }
 
@@ -413,7 +415,22 @@ mod tests {
                 text: "On it".to_owned(),
                 at: "2026-12-11T10:00:00.0001Z".parse().unwrap(),
                 url: None,
+                mentions_me: false,
             }
         );
+    }
+
+    #[rstest]
+    #[case::mention_by_someone_else("U0LIN", "<@U0ME> can you look?", true)]
+    #[case::own_mention("U0ME", "note to self <@U0ME>", false)]
+    #[case::channel_ping("U0LIN", "<!channel> deploy at 3", false)]
+    fn only_others_mentioning_the_user_flag_a_message(
+        #[case] author: &str,
+        #[case] body: &str,
+        #[case] expected: bool,
+    ) {
+        let raw = parse(json!({ "user": author, "text": body, "ts": "1796983200.000100" }));
+        let mapped = assert_ok!(message(raw, &HashMap::new(), "U0ME"));
+        assert_eq!(mapped.mentions_me, expected);
     }
 }

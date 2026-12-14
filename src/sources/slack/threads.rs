@@ -422,6 +422,7 @@ mod tests {
             text: text.to_owned(),
             at: at.parse().unwrap(),
             url: None,
+            mentions_me: false,
         }
     }
 
@@ -502,11 +503,14 @@ mod tests {
                     kind: ChannelKind::Channel,
                     thread_ts: "1796990400.000100".to_owned(),
                     permalink: permalink("C0BILLING", "1796990400.000100"),
-                    messages: vec![sent(
-                        &lin,
-                        "@sam can you check the DEMO-42 export?",
-                        "2026-12-11T12:00:00.0001Z"
-                    )],
+                    messages: vec![Message {
+                        mentions_me: true,
+                        ..sent(
+                            &lin,
+                            "@sam can you check the DEMO-42 export?",
+                            "2026-12-11T12:00:00.0001Z"
+                        )
+                    }],
                     ticket: demo("DEMO-42"),
                 },
                 SlackThread {

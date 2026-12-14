@@ -150,6 +150,14 @@ pub enum SyncError {
     /// In-flight refresh task ended without publishing a result
     #[error("refresh task ended unexpectedly")]
     RefreshAborted,
+
+    /// No current thread has a context with this key
+    #[error("that conversation is no longer in the inbox")]
+    UnknownContext(String),
+
+    /// No current thread has this id
+    #[error("that work item is no longer in the inbox")]
+    UnknownThread(crate::domain::ThreadId),
 }
 
 impl From<StoreError> for SyncError {

@@ -29,6 +29,9 @@ impl SyncService {
         if self.apply_automatic_transitions().await? {
             report.snapshot = self.snapshot();
         }
+        if let Some(snapshot) = self.prune_context_marks().await? {
+            report.snapshot = snapshot;
+        }
         Ok(report)
     }
 

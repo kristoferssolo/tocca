@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO\n                context_marks (context_key, STATUS, auto_turn, marked_at)\n            VALUES\n                (?1, ?2, ?3, ?4) ON CONFLICT (context_key) DO\n            UPDATE\n            SET\n                STATUS = excluded.status,\n                auto_turn = excluded.auto_turn,\n                marked_at = excluded.marked_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "0a8f447f5c632e1db31e82c2579c3ec5078e1818620a974e5a47c7495a0b0615"
+}

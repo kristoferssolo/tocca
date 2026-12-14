@@ -161,6 +161,7 @@ mod tests {
             &Input {
                 contexts,
                 marks,
+                context_marks: &HashMap::new(),
                 shared_for_review: &HashSet::new(),
                 jira_projects: &["TWR"],
                 workflow: &WorkflowConfig::default(),
@@ -213,6 +214,7 @@ mod tests {
                     text: (*text).to_owned(),
                     at: time(second),
                     url: None,
+                    mentions_me: false,
                 })
                 .collect(),
             ticket,

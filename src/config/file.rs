@@ -271,6 +271,7 @@ impl Slack {
 struct Workflow {
     review_status: Option<String>,
     after_merge_status: Option<String>,
+    start_status: Option<String>,
     #[serde(rename = "staging_workflow")]
     staging: Option<String>,
 }
@@ -287,9 +288,12 @@ impl Workflow {
         if let Some(staging) = &self.staging {
             nonblank(path, "workflow.staging_workflow", staging)?;
         }
+        let start_status = self.start_status.unwrap_or(defaults.start_status);
+        nonblank(path, "workflow.start_status", &start_status)?;
         let workflow = WorkflowConfig {
             review_status,
             after_merge_status,
+            start_status,
         };
         Ok((workflow, self.staging))
     }

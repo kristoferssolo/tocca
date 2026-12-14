@@ -241,6 +241,7 @@ mod tests {
                 url: Some(format!(
                     "https://github.example.test/{repo}/pull/{number}#discussion_1"
                 )),
+                mentions_me: false,
             }],
             ticket: TicketKey::parse("OPS-100"),
             updated_at: ts("2026-04-08T10:05:00Z"),
@@ -266,6 +267,7 @@ mod tests {
                 text: text.to_owned(),
                 at: ts("2026-04-08T10:10:00Z"),
                 url: None,
+                mentions_me: false,
             }],
             ticket: None,
         })

@@ -201,12 +201,14 @@ fn discussion(url: &str, description: &Value, page: CommentPage, me: Option<&str
                 || (String::new(), "Someone".to_owned()),
                 |user| (user.account_id, user.display_name),
             );
+            let from_me = me.is_some_and(|me| me == id);
             Message {
-                from_me: me.is_some_and(|me| me == id),
+                from_me,
                 author: Person { id, name },
                 text: adf::to_mrkdwn(&comment.body),
                 at: comment.created,
                 url: Some(format!("{url}?focusedCommentId={}", comment.id)),
+                mentions_me: !from_me && me.is_some_and(|me| adf::mentions(&comment.body, me)),
             }
         })
         .collect();
@@ -281,6 +283,7 @@ mod tests {
             url: Some(format!(
                 "https://your-domain.atlassian.net/browse/DEMO-42?focusedCommentId={comment_id}"
             )),
+            mentions_me: false,
         }
     }
 

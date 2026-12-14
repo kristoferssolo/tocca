@@ -81,7 +81,7 @@ pub struct RowIcon {
 #[must_use]
 pub fn row_icons(thread: &Thread) -> Vec<RowIcon> {
     let mut icons: Vec<(Discriminant<Context>, RowIcon)> = Vec::new();
-    for ThreadContext { context, turn } in &thread.contexts {
+    for ThreadContext { context, turn, .. } in &thread.contexts {
         let mine = *turn == Turn::Mine;
         let kind = discriminant(context);
         match icons.iter_mut().find(|(seen, _)| *seen == kind) {
@@ -417,7 +417,7 @@ const NOTES_TAB: &str = "notes";
 #[must_use]
 pub fn tabs(thread: &Thread) -> Vec<Tab> {
     let mut tabs: Vec<Tab> = Vec::new();
-    for (index, ThreadContext { context, turn }) in thread.contexts.iter().enumerate() {
+    for (index, ThreadContext { context, turn, .. }) in thread.contexts.iter().enumerate() {
         if matches!(context, Context::Note(_))
             && let Some(notes) = tabs.iter_mut().find(|tab| tab.key == NOTES_TAB)
         {
@@ -935,6 +935,7 @@ mod tests {
                     text: "How tall is the tower?".to_owned(),
                     at: ts("2026-12-10T12:00:00Z"),
                     url: None,
+                    mentions_me: false,
                 })
                 .collect(),
             ticket: None,
@@ -1001,6 +1002,7 @@ mod tests {
                 text: "Ready?".to_owned(),
                 at: ts(&format!("2026-12-10T{at}:00Z")),
                 url: None,
+                mentions_me: false,
             })
             .collect();
         assert_eq!(starts_group(&messages, index), expected);
@@ -1371,6 +1373,8 @@ mod tests {
                                 discussion: crate::domain::Discussion::default(),
                             }),
                             turn: Turn::Mine,
+                            manual: None,
+                            ask: None,
                         },
                         ThreadContext {
                             context: Context::PullRequest(PullRequest {
@@ -1398,6 +1402,7 @@ mod tests {
                                     text: "Looks good, one question on retry budget.".to_owned(),
                                     at,
                                     url: None,
+                                    mentions_me: false,
                                 }],
                                 ticket: Some(key.clone()),
                                 updated_at: at,
@@ -1405,6 +1410,8 @@ mod tests {
                                 staging: Staging::Untracked,
                             }),
                             turn: Turn::Mine,
+                            manual: None,
+                            ask: None,
                         },
                     ],
                     state,

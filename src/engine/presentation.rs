@@ -132,6 +132,7 @@ mod tests {
                 text: if index == 0 { first_message } else { "A reply" }.to_owned(),
                 at: time(second),
                 url: None,
+                mentions_me: false,
             })
             .collect();
         let mut threads = build_threads(
@@ -147,6 +148,7 @@ mod tests {
                     ticket: None,
                 })],
                 marks: &HashMap::new(),
+                context_marks: &HashMap::new(),
                 shared_for_review: &HashSet::new(),
                 jira_projects: &[],
                 workflow: &WorkflowConfig::default(),

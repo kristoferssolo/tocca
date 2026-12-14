@@ -5,7 +5,7 @@
 //! the `server` feature, so tokens and source clients stay out of client-only
 //! builds. The bodies delegate to [`crate::backend`].
 
-use crate::domain::{Action, Note, NoteId, Thread, ThreadId};
+use crate::domain::{Action, ContextStatus, Note, NoteId, Thread, ThreadId};
 use dioxus::prelude::*;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -207,6 +207,40 @@ pub async fn perform_action(action: Action) -> Result<Inbox, ServerFnError> {
     crate::backend::shared()
         .await
         .perform_action(&action)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Sets whose move one conversation is by hand, or with `None` hands it back
+/// to what tocca derives. `context` is [`crate::domain::Context::key`].
+///
+/// # Errors
+///
+/// Fails when the conversation is gone or the status cannot be saved.
+#[post("/api/contexts/status")]
+pub async fn set_context_status(
+    context: String,
+    status: Option<ContextStatus>,
+) -> Result<Inbox, ServerFnError> {
+    crate::backend::shared()
+        .await
+        .set_context_status(&context, status)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Takes up `thread`: moves its tickets that are still to do to the start
+/// status in Jira, and marks its open asks as needing the user's reply
+///
+/// # Errors
+///
+/// Fails when the thread is gone, Jira rejects the move, or a status cannot
+/// be saved. Nothing changes here when the move fails.
+#[post("/api/threads/start")]
+pub async fn start(thread: ThreadId) -> Result<Inbox, ServerFnError> {
+    crate::backend::shared()
+        .await
+        .start(&thread)
         .await
         .map_err(ServerFnError::new)
 }

@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Context, Mark, Note, ThreadId, TicketKey},
+    domain::{Context, ContextMark, Mark, Note, ThreadId, TicketKey},
     store::{
         Result, Source, Store, SyncState,
         contexts::{replace_contexts_in_tx, serialize_snapshot},
@@ -17,6 +17,8 @@ pub struct StartupSnapshot {
     pub contexts: Vec<Context>,
     pub notes: Vec<Note>,
     pub marks: HashMap<ThreadId, Mark>,
+    /// Statuses set by hand on single contexts, by [`crate::domain::Context::key`]
+    pub context_marks: HashMap<String, ContextMark>,
     pub shared_prs: HashMap<(String, u64), Timestamp>,
     /// Latest merge time covered by each ticket's automatic transition attempt
     pub auto_transitions: HashMap<TicketKey, Timestamp>,
@@ -76,6 +78,7 @@ impl Store {
         let contexts = Self::load_contexts_with(&mut *tx).await?;
         let notes = Self::list_notes_with(&mut *tx).await?;
         let marks = Self::load_marks_with(&mut *tx).await?;
+        let context_marks = Self::load_context_marks_with(&mut *tx).await?;
         let shared_prs = Self::load_shared_prs_with(&mut *tx).await?;
         let auto_transitions = Self::load_auto_transitions_with(&mut *tx).await?;
         let sync_states = Self::load_sync_states_with(&mut *tx).await?;
@@ -85,6 +88,7 @@ impl Store {
             contexts,
             notes,
             marks,
+            context_marks,
             shared_prs,
             auto_transitions,
             sync_states,

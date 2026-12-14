@@ -1,5 +1,8 @@
 use crate::{
-    domain::{Context, Mark, Note, NoteId, PullRequest, Thread, ThreadId, TicketKey},
+    domain::{
+        Context, ContextMark, Mark, Note, NoteId, PullRequest, StatusCategory, Thread, ThreadId,
+        TicketKey,
+    },
     engine::{Input, WorkflowConfig, build_threads},
     store::{Source, Store, SyncState},
     sync::{error::Result, source::PullRequestRef},
@@ -91,6 +94,7 @@ pub(super) enum AppliedSourceUpdate {
 pub(super) struct CachedInputs {
     contexts: Vec<Context>,
     marks: HashMap<ThreadId, Mark>,
+    context_marks: HashMap<String, ContextMark>,
     shared_for_review: HashSet<ThreadId>,
     auto_transitions: HashMap<TicketKey, Timestamp>,
     sync_states: HashMap<Source, SyncState>,
@@ -115,6 +119,7 @@ impl CachedInputs {
         Ok(Self {
             contexts,
             marks: loaded.marks,
+            context_marks: loaded.context_marks,
             shared_for_review,
             auto_transitions: loaded.auto_transitions,
             sync_states: loaded.sync_states,
@@ -128,6 +133,7 @@ impl CachedInputs {
             &Input {
                 contexts: &self.contexts,
                 marks: &self.marks,
+                context_marks: &self.context_marks,
                 shared_for_review: &self.shared_for_review,
                 jira_projects: &jira_projects,
                 workflow: &config.workflow,
@@ -286,6 +292,46 @@ impl CachedInputs {
         self.marks.remove(thread_id).is_some()
     }
 
+    pub(super) fn set_context_mark(&mut self, context_key: String, mark: ContextMark) {
+        self.context_marks.insert(context_key, mark);
+    }
+
+    pub(super) fn context_mark(&self, context_key: &str) -> Option<ContextMark> {
+        self.context_marks.get(context_key).copied()
+    }
+
+    pub(super) fn remove_context_mark(&mut self, context_key: &str) -> bool {
+        self.context_marks.remove(context_key).is_some()
+    }
+
+    /// Context keys whose stored mark no longer holds in `threads`. Contexts
+    /// that are not present keep their marks, as their source may be down.
+    pub(super) fn lapsed_context_marks(&self, threads: &[std::sync::Arc<Thread>]) -> Vec<String> {
+        threads
+            .iter()
+            .flat_map(|thread| &thread.contexts)
+            .filter(|context| context.manual.is_none())
+            .map(|context| context.context.key())
+            .filter(|key| self.context_marks.contains_key(key))
+            .collect()
+    }
+
+    /// Records that Jira moved `key` to `status`, ahead of the next fetch,
+    /// returning whether the ticket is cached
+    pub(super) fn start_ticket(&mut self, key: &TicketKey, status: &str) -> bool {
+        let mut found = false;
+        for context in &mut self.contexts {
+            if let Context::Ticket(ticket) = context
+                && ticket.key == *key
+            {
+                status.clone_into(&mut ticket.status);
+                ticket.category = StatusCategory::InProgress;
+                found = true;
+            }
+        }
+        found
+    }
+
     pub(super) fn add_note(&mut self, note: Note) {
         self.contexts.push(Context::Note(note));
     }
@@ -379,6 +425,7 @@ mod tests {
                 url: Some(format!(
                     "https://github.example.test/{repo}/pull/{idx}#r{comment}"
                 )),
+                mentions_me: false,
             })
             .collect();
         Context::PullRequest(PullRequest {
@@ -420,6 +467,7 @@ mod tests {
                 ),
                 at,
                 url: None,
+                mentions_me: false,
             })
             .collect();
         Context::Slack(SlackThread {
@@ -463,6 +511,7 @@ mod tests {
         let mut inputs = CachedInputs {
             contexts,
             marks: HashMap::new(),
+            context_marks: HashMap::new(),
             shared_for_review: HashSet::new(),
             auto_transitions: HashMap::new(),
             sync_states: HashMap::new(),
@@ -525,6 +574,7 @@ mod tests {
         let mut inputs = CachedInputs {
             contexts: vec![bench_ticket(1, now), bench_ticket(2, now)],
             marks: HashMap::new(),
+            context_marks: HashMap::new(),
             shared_for_review: HashSet::new(),
             auto_transitions: HashMap::new(),
             sync_states: HashMap::new(),

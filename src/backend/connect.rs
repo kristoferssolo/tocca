@@ -403,6 +403,7 @@ mod tests {
                         url: Some(format!(
                             "https://github.example.test/acme/backend-service/pull/{idx}#r1"
                         )),
+                        mentions_me: false,
                     }],
                     ticket: TicketKey::parse(&format!("OPS-{idx}")),
                     updated_at: at,
@@ -432,6 +433,7 @@ mod tests {
                             text: format!("Rollout status for OPS-{idx} message {msg}"),
                             at,
                             url: None,
+                            mentions_me: false,
                         })
                         .collect(),
                     ticket: TicketKey::parse(&format!("OPS-{idx}")),

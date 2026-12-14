@@ -16,7 +16,7 @@ pub use crate::backend::{
 use crate::{
     api::{Inbox, NoteAdded, SourceStatus, StandupDraft},
     config::StandupConfig,
-    domain::{Action, NoteId, ThreadId},
+    domain::{Action, ContextStatus, NoteId, ThreadId},
     fixtures,
     store::Source,
     sync::{InboxSnapshot, PollConfig, PollHandle, SyncError, SyncService},
@@ -254,6 +254,34 @@ impl Backend {
         let live = self.live()?;
         let outcome = live.service.perform_action(action).await?;
         Ok(live.inbox(&outcome.snapshot))
+    }
+
+    /// Sets or clears the hand-set status of the context with `context_key`
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend, for a context that is gone, or when the
+    /// status cannot be saved.
+    pub async fn set_context_status(
+        &self,
+        context_key: &str,
+        status: Option<ContextStatus>,
+    ) -> Result<Inbox, ApiError> {
+        let live = self.live()?;
+        let snapshot = live.service.set_context_status(context_key, status).await?;
+        Ok(live.inbox(&snapshot))
+    }
+
+    /// Takes up `thread`, moving its to-do tickets in Jira first
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend, for a thread that is gone, when Jira
+    /// rejects the move, or when a status cannot be saved.
+    pub async fn start(&self, thread: &ThreadId) -> Result<Inbox, ApiError> {
+        let live = self.live()?;
+        let snapshot = live.service.start(thread).await?;
+        Ok(live.inbox(&snapshot))
     }
 
     /// Drafts a standup update from the current threads with the Claude CLI
@@ -533,6 +561,7 @@ mod tests {
                         url: Some(format!(
                             "https://github.example.test/acme/backend-service/pull/{idx}#r1"
                         )),
+                        mentions_me: false,
                     }],
                     ticket: TicketKey::parse(&format!("OPS-{idx}")),
                     updated_at: at,
@@ -562,6 +591,7 @@ mod tests {
                             text: format!("Rollout status for OPS-{idx} message {msg}"),
                             at,
                             url: None,
+                            mentions_me: false,
                         })
                         .collect(),
                     ticket: TicketKey::parse(&format!("OPS-{idx}")),

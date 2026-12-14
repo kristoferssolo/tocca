@@ -529,6 +529,8 @@ mod tests {
                                 discussion: crate::domain::Discussion::default(),
                             }),
                             turn: Turn::Mine,
+                            manual: None,
+                            ask: None,
                         },
                         ThreadContext {
                             context: Context::PullRequest(PullRequest {
@@ -556,6 +558,7 @@ mod tests {
                                     text: "Looks good, one question on retry budget.".to_owned(),
                                     at,
                                     url: None,
+                                    mentions_me: false,
                                 }],
                                 ticket: Some(key.clone()),
                                 updated_at: at,
@@ -563,6 +566,8 @@ mod tests {
                                 staging: Staging::Untracked,
                             }),
                             turn: Turn::Mine,
+                            manual: None,
+                            ask: None,
                         },
                     ],
                     state,
