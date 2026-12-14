@@ -64,7 +64,11 @@ pub fn ContextPanel(
                 div {
                     {header}
                     Description { text: pr.description, fold_key }
-                    Messages { messages: pr.unanswered, ruled: described }
+                    Messages {
+                        messages: pr.unanswered,
+                        ruled: described,
+                        fold_key: None,
+                    }
                 }
             }
         }
@@ -275,33 +279,13 @@ fn Description(text: String, fold_key: String) -> Element {
     if let (Some(len), false) = (folds, unfolded) {
         blocks.truncate(len);
     }
-    let label = if unfolded {
-        "Show less"
-    } else {
-        "Show full description"
-    };
     rsx! {
         div { class: "flex max-w-[75ch] flex-col gap-1.5 pt-3 text-[14px] leading-[1.6] [overflow-wrap:anywhere]",
             for (index, block) in blocks.into_iter().enumerate() {
                 MessageBlock { key: "{index}", block }
             }
-        }
-        if folds.is_some() {
-            button {
-                r#type: "button",
-                class: "flex cursor-pointer items-center gap-1.5 pt-2 text-xs text-muted hover:text-text",
-                aria_expanded: unfolded,
-                onclick: move |_| {
-                    let mut set = state.unfolded;
-                    let mut set = set.write();
-                    if !set.remove(&fold_key) {
-                        set.insert(fold_key.clone());
-                    }
-                },
-                span { class: "chevron inline-flex",
-                    Icon { glyph: Glyph::ChevronRight }
-                }
-                "{label}"
+            if folds.is_some() {
+                FoldToggle { fold_key, unfolded, what: "description" }
             }
         }
     }
@@ -318,7 +302,7 @@ fn TicketDiscussion(discussion: Discussion, url: String, fold_key: String) -> El
         count => Some(format!("{count} earlier comments in Jira")),
     };
     rsx! {
-        Description { text: discussion.description, fold_key }
+        Description { text: discussion.description, fold_key: fold_key.clone() }
         if let Some(earlier) = earlier {
             a {
                 class: "block pt-4 text-xs text-muted hover:text-text",
@@ -329,23 +313,35 @@ fn TicketDiscussion(discussion: Discussion, url: String, fold_key: String) -> El
         Messages {
             messages: discussion.comments,
             ruled: described && discussion.earlier == 0,
+            fold_key: Some(fold_key),
         }
     }
 }
 
 /// Messages under their context: a pull request's unanswered review
 /// comments or a ticket's comments. `ruled` draws a rule above the first,
-/// to set them apart from a description.
+/// to set them apart from a description. With a `fold_key`, long messages
+/// other than the latest fold like a description.
 #[component]
-fn Messages(messages: Vec<Message>, ruled: bool) -> Element {
+fn Messages(messages: Vec<Message>, ruled: bool, fold_key: Option<String>) -> Element {
     let now = Timestamp::now();
     let headers: Vec<bool> = (0..messages.len())
         .map(|index| view::starts_group(&messages, index))
         .collect();
+    let latest = messages.len().saturating_sub(1);
     rsx! {
         for ((index, message), header) in messages.into_iter().enumerate().zip(headers) {
             MessageRow {
                 key: "{index}",
+                fold_key: fold_key
+                    .as_ref()
+                    .filter(|_| index < latest)
+                    .map(|prefix| {
+                        format!(
+                            "{prefix}/{}",
+                            message.url.as_deref().unwrap_or(&message.at.to_string()),
+                        )
+                    }),
                 message,
                 now,
                 header,
@@ -419,6 +415,7 @@ fn SlackConversation(slack: SlackThread) -> Element {
                     now,
                     header,
                     rule,
+                    fold_key: None,
                 }
                 if index == 0 && slack.skipped > 0 {
                     a {
@@ -434,15 +431,33 @@ fn SlackConversation(slack: SlackThread) -> Element {
 
 /// One message, under an author line with its age when it starts a group of
 /// messages, and below a rule when that group follows another. The user's own
-/// messages are dimmed.
+/// messages are dimmed. With a `fold_key`, a long message folds to its first
+/// lines until the user unfolds it.
 #[component]
-fn MessageRow(message: Message, now: Timestamp, header: bool, rule: bool) -> Element {
+fn MessageRow(
+    message: Message,
+    now: Timestamp,
+    header: bool,
+    rule: bool,
+    fold_key: Option<String>,
+) -> Element {
+    let state = use_context::<AppState>();
+    let unfolded_key = fold_key.clone();
+    let unfolded = use_memo(move || {
+        unfolded_key
+            .as_ref()
+            .is_none_or(|key| state.unfolded.read().contains(key))
+    })();
     let author = if message.from_me {
         "You"
     } else {
         &message.author.name
     };
-    let blocks = mrkdwn::parse(&message.text);
+    let mut blocks = mrkdwn::parse(&message.text);
+    let folds = fold_key.as_ref().and_then(|_| view::folded_len(&blocks));
+    if let (Some(len), false) = (folds, unfolded) {
+        blocks.truncate(len);
+    }
     let spacing = match (header, rule) {
         (true, true) => "mt-4 border-t border-border-strong pt-4",
         (true, false) => "pt-3",
@@ -466,6 +481,39 @@ fn MessageRow(message: Message, now: Timestamp, header: bool, rule: bool) -> Ele
             for (index, block) in blocks.into_iter().enumerate() {
                 MessageBlock { key: "{index}", block }
             }
+            if let (Some(_), Some(fold_key)) = (folds, fold_key) {
+                FoldToggle { fold_key, unfolded, what: "comment" }
+            }
+        }
+    }
+}
+
+/// Unfolds or folds the long text under `fold_key`, for as long as the app
+/// runs.
+#[component]
+fn FoldToggle(fold_key: String, unfolded: bool, what: &'static str) -> Element {
+    let state = use_context::<AppState>();
+    let label = if unfolded {
+        "Show less".to_owned()
+    } else {
+        format!("Show full {what}")
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            class: "flex cursor-pointer items-center gap-1.5 pt-1 text-xs text-muted hover:text-text",
+            aria_expanded: unfolded,
+            onclick: move |_| {
+                let mut set = state.unfolded;
+                let mut set = set.write();
+                if !set.remove(&fold_key) {
+                    set.insert(fold_key.clone());
+                }
+            },
+            span { class: "chevron inline-flex",
+                Icon { glyph: Glyph::ChevronRight }
+            }
+            "{label}"
         }
     }
 }
