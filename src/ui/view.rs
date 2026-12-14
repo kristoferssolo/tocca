@@ -1471,7 +1471,7 @@ pub fn folded_len(blocks: &[Block]) -> Option<usize> {
     let lines = |block: &Block| match block {
         Block::Code(code) => code.lines().count().max(1),
         Block::Gap => 0,
-        Block::Line(_) | Block::Quote(_) | Block::Item { .. } => 1,
+        Block::Line(_) | Block::Quote(_) | Block::Item { .. } | Block::Attachment { .. } => 1,
     };
     if blocks.iter().map(lines).sum::<usize>() <= FOLD_AFTER_LINES {
         return None;

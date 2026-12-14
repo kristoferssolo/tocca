@@ -4,7 +4,7 @@
 use crate::{
     api::{self, StandupDraft},
     domain::{
-        Action, Context, ContextStatus, Discussion, Message, Note, Placed, SlackThread,
+        Action, Attachment, Context, ContextStatus, Discussion, Message, Note, Placed, SlackThread,
         StatusCategory, Thread, ThreadId, TicketKey, Turn,
     },
     mrkdwn::{self, Block, Span},
@@ -803,11 +803,16 @@ pub fn QuickDoneButton(
     }
 }
 
-/// A ticket's or pull request's description in mrkdwn. A long one folds to
-/// its first lines until the user unfolds it, which lasts while the app
-/// runs. Renders nothing when it is empty.
+/// A ticket's or pull request's description in mrkdwn, showing the ticket's
+/// `attachments` where it refers to them. A long one folds to its first lines
+/// until the user unfolds it, which lasts while the app runs. Renders nothing
+/// when it is empty.
 #[component]
-fn Description(text: String, fold_key: String) -> Element {
+fn Description(
+    text: String,
+    fold_key: String,
+    #[props(default)] attachments: Vec<Attachment>,
+) -> Element {
     let state = use_context::<AppState>();
     let unfolded_key = fold_key.clone();
     let unfolded = use_memo(move || state.unfolded.read().contains(&unfolded_key))();
@@ -822,7 +827,11 @@ fn Description(text: String, fold_key: String) -> Element {
     rsx! {
         div { class: "flex max-w-[75ch] flex-col gap-1.5 pt-3 text-[14px] leading-[1.6] [overflow-wrap:anywhere]",
             for (index, block) in blocks.into_iter().enumerate() {
-                MessageBlock { key: "{index}", block }
+                MessageBlock {
+                    key: "{index}",
+                    block,
+                    attachments: attachments.clone(),
+                }
             }
             if folds.is_some() {
                 FoldToggle { fold_key, unfolded, what: "description" }
@@ -847,7 +856,11 @@ fn TicketDiscussion(
         count => Some(format!("{count} earlier comments in Jira")),
     };
     rsx! {
-        Description { text: discussion.description, fold_key: fold_key.clone() }
+        Description {
+            text: discussion.description,
+            fold_key: fold_key.clone(),
+            attachments: discussion.attachments.clone(),
+        }
         if let Some(earlier) = earlier {
             a {
                 class: "block pt-4 text-xs text-muted hover:text-text",
@@ -860,6 +873,7 @@ fn TicketDiscussion(
             ruled: described && discussion.earlier == 0,
             fold_key: Some(fold_key),
             unread_since,
+            attachments: discussion.attachments,
         }
     }
 }
@@ -869,12 +883,14 @@ fn TicketDiscussion(
 /// to set them apart from a description. With a `fold_key`, long messages
 /// other than the latest fold like a description. A "New" divider sits
 /// above the first message someone else wrote after `unread_since`.
+/// A ticket's comments show its `attachments` where they refer to them.
 #[component]
 fn Messages(
     messages: Vec<Message>,
     ruled: bool,
     fold_key: Option<String>,
     unread_since: Option<Timestamp>,
+    #[props(default)] attachments: Vec<Attachment>,
 ) -> Element {
     let now = Timestamp::now();
     let first_unread = view::first_unread(&messages, unread_since);
@@ -901,6 +917,7 @@ fn Messages(
                     age: header.then(|| time::age(message.at, now)),
                     message,
                     rule: header && (index > 0 || ruled) && first_unread != Some(index),
+                    attachments: attachments.clone(),
                 }
             }
         }
@@ -1010,6 +1027,7 @@ fn MessageRow(
     age: Option<String>,
     rule: bool,
     fold_key: ReadSignal<Option<String>>,
+    #[props(default)] attachments: Vec<Attachment>,
 ) -> Element {
     let state = use_context::<AppState>();
     let unfolded = use_memo(move || {
@@ -1050,7 +1068,11 @@ fn MessageRow(
                 }
             }
             for (index, block) in blocks.into_iter().enumerate() {
-                MessageBlock { key: "{index}", block }
+                MessageBlock {
+                    key: "{index}",
+                    block,
+                    attachments: attachments.clone(),
+                }
             }
             if let (Some(_), Some(fold_key)) = (folds, fold_key) {
                 FoldToggle { fold_key, unfolded, what: "comment" }
@@ -1089,11 +1111,11 @@ fn FoldToggle(fold_key: String, unfolded: bool, what: &'static str) -> Element {
     }
 }
 
-/// One line, list item, quote, or code block of a Slack message. List
-/// markers hang in their own column, and nested items sit under the text of
-/// the item above.
+/// One line, list item, quote, code block, or attachment of a Slack
+/// message. List markers hang in their own column, and nested items sit
+/// under the text of the item above. Attachments come from `attachments`.
 #[component]
-fn MessageBlock(block: Block) -> Element {
+fn MessageBlock(block: Block, #[props(default)] attachments: Vec<Attachment>) -> Element {
     match block {
         Block::Line(spans) => {
             let heading = spans
@@ -1101,13 +1123,13 @@ fn MessageBlock(block: Block) -> Element {
                 .all(|span| matches!(span, Span::Text { style, .. } if style.bold));
             rsx! {
                 div { class: if heading { "text-[15px]" },
-                    Spans { spans }
+                    Spans { spans, attachments }
                 }
             }
         }
         Block::Quote(spans) => rsx! {
             div { class: "border-l-2 border-faint pl-3 text-sidebar-muted",
-                Spans { spans }
+                Spans { spans, attachments }
             }
         },
         Block::Item {
@@ -1120,7 +1142,7 @@ fn MessageBlock(block: Block) -> Element {
                 class: if nested { "ml-[26px] grid-cols-[18px_1fr] text-sidebar-muted" } else { "grid-cols-[22px_1fr]" },
                 span { class: "text-muted tabular-nums", "{marker}" }
                 div { class: "min-w-0",
-                    Spans { spans }
+                    Spans { spans, attachments }
                 }
             }
         },
@@ -1129,15 +1151,79 @@ fn MessageBlock(block: Block) -> Element {
                 "{code}"
             }
         },
+        Block::Attachment { id, label } => {
+            match attachments.into_iter().find(|file| file.id == id) {
+                Some(file) if file.shows_inline() => rsx! {
+                    AttachedImage { file }
+                },
+                Some(file) => rsx! {
+                    div {
+                        FileLink { file }
+                    }
+                },
+                None => rsx! {
+                    div { class: "text-muted", "{label}" }
+                },
+            }
+        }
         Block::Gap => rsx! {
             div { class: "h-1" }
         },
     }
 }
 
-/// Styled text, with mentions of the user highlighted.
+/// An image attached to a ticket, loaded through the backend when it first
+/// shows. Until then, or when it cannot load, it is listed like any file.
+/// Clicking it opens the attachment in Jira.
 #[component]
-fn Spans(spans: Vec<Span>) -> Element {
+fn AttachedImage(file: ReadSignal<Attachment>) -> Element {
+    let image = use_resource(move || {
+        let id = file.read().id.clone();
+        async move { api::jira_attachment(id).await }
+    });
+    let file = file();
+    match &*image.read() {
+        Some(Ok(src)) => rsx! {
+            a {
+                class: "my-1 block w-fit max-w-full",
+                href: "{file.url}",
+                "data-tip": "{file.filename}",
+                img {
+                    class: "max-h-[480px] max-w-full rounded border border-line",
+                    src: "{src}",
+                    alt: "{file.filename}",
+                }
+            }
+        },
+        Some(Err(_)) => rsx! {
+            div {
+                FileLink { file }
+                span { class: "text-xs text-muted", " · could not load the image" }
+            }
+        },
+        None => rsx! {
+            div {
+                FileLink { file }
+            }
+        },
+    }
+}
+
+/// A file attached to a ticket as its name, which opens it in Jira, and its
+/// size
+#[component]
+fn FileLink(file: Attachment) -> Element {
+    let size = file.size_label();
+    rsx! {
+        a { class: "text-link hover:underline", href: "{file.url}", "{file.filename}" }
+        span { class: "text-xs text-muted tabular-nums", " {size}" }
+    }
+}
+
+/// Styled text, with mentions of the user highlighted and attached files
+/// named from `attachments`.
+#[component]
+fn Spans(spans: Vec<Span>, #[props(default)] attachments: Vec<Attachment>) -> Element {
     let state = use_context::<AppState>();
     let names = state.mention_names.read();
     rsx! {
@@ -1172,6 +1258,18 @@ fn Spans(spans: Vec<Span>) -> Element {
                 Span::Link { label, url } => rsx! {
                     a { key: "{index}", class: "text-link hover:underline", href: "{url}", "{label}" }
                 },
+                Span::Attachment { id, label } => {
+                    let file = attachments.iter().find(|file| file.id == id).cloned();
+                    rsx! {
+                        span { key: "{index}",
+                            if let Some(file) = file {
+                                FileLink { file }
+                            } else {
+                                "{label}"
+                            }
+                        }
+                    }
+                }
             }
         }
     }

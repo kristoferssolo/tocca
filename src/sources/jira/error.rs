@@ -80,6 +80,13 @@ pub enum JiraError {
     /// 413 on linking: an issue already has as many links as the site allows.
     #[error("Jira allows no more links on these tickets: {0}")]
     TooManyLinks(JiraErrorBody),
+    /// An attachment's content is larger than the caller accepts.
+    #[error("the attachment is larger than {limit} bytes")]
+    AttachmentTooLarge { limit: u64 },
+    /// An attachment download redirected without a usable `Location`, or
+    /// redirected too many times.
+    #[error("Jira redirected the attachment download somewhere tocca cannot follow")]
+    BadRedirect,
     /// Jira would not make `parent` the parent of `key`, such as when the
     /// issue types do not allow that hierarchy.
     #[error("Jira would not make {parent} the parent of {key}: {body}")]

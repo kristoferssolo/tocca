@@ -47,7 +47,11 @@ The desktop app runs its server functions in its own process:
   the desktop app for the default platform.
 - Tokens and the Jira, GitHub, and Slack clients live in modules behind the
   `server` feature (`sources`, `store`, `fixtures`). The webview only receives
-  rendered markup, so nothing secret reaches page scripts.
+  rendered markup, so nothing secret reaches page scripts. Images attached
+  to Jira tickets arrive as `data:` URLs: the backend downloads each one with
+  the token when a panel first shows it, and keeps it in an `attachments`
+  folder beside the database. Each new download drops files older than 30
+  days, then the oldest ones past 200 MB.
 - `dx serve --web` still works the usual fullstack way: a WebAssembly client
   that calls a separately built server over HTTP.
 

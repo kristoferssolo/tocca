@@ -4,23 +4,28 @@
 
 use crate::{
     domain::{
-        Discussion, LinkDirection, LinkType, Message, Person, RelatedTicket, Relations,
+        Attachment, Discussion, LinkDirection, LinkType, Message, Person, RelatedTicket, Relations,
         StatusCategory, Ticket, TicketKey, TicketLink,
     },
-    sources::jira::{JiraError, adf},
+    sources::jira::{
+        JiraError,
+        adf::{self, Files},
+    },
 };
 use dioxus::logger::tracing::warn;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
-use std::fmt;
+use std::{collections::HashMap, fmt};
 
 pub const SEARCH_PATH: &str = "/rest/api/3/search/jql";
 
 /// The issue fields [`ticket`] reads. `assignee` tells whether a ticket is
 /// the user's. `parent`, `subtasks`, and `issuelinks` carry the related
 /// tickets' key, summary, and status, so they need no requests of their own.
-pub const FIELDS: [&str; 9] = [
+/// `attachment` lists the files that media in the description and comments
+/// show.
+pub const FIELDS: [&str; 10] = [
     "summary",
     "status",
     "updated",
@@ -30,6 +35,7 @@ pub const FIELDS: [&str; 9] = [
     "parent",
     "subtasks",
     "issuelinks",
+    "attachment",
 ];
 
 /// How many of a ticket's latest comments the panel shows
@@ -72,7 +78,7 @@ pub fn issue_path(key: &TicketKey) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct SearchRequest<'a> {
     jql: &'a str,
-    fields: [&'static str; 9],
+    fields: [&'static str; FIELDS.len()],
     max_results: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_page_token: Option<&'a str>,
@@ -115,25 +121,17 @@ impl SearchPage {
         self.next_page_token.as_deref()
     }
 
-    /// Converts valid issues to tickets and warns about skipped issues.
-    /// `me` is the user's account id, or `None` when every issue is assigned
-    /// to the user.
-    pub fn into_tickets<'a>(
-        self,
-        site: &'a str,
-        me: Option<&'a str>,
-    ) -> impl Iterator<Item = Ticket> + 'a {
+    /// The issues that decode, warning about the others
+    pub fn into_issues(self) -> impl Iterator<Item = Issue> {
         #[derive(Deserialize)]
         struct IssueKey<'a> {
             key: Option<&'a str>,
         }
 
-        self.issues.into_iter().filter_map(move |raw| {
-            let result = serde_json::from_str::<Issue>(raw.get())
-                .map_err(JiraError::Decode)
-                .and_then(|issue| ticket(site, issue, me));
-            match result {
-                Ok(ticket) => Some(ticket),
+        self.issues
+            .into_iter()
+            .filter_map(|raw| match serde_json::from_str::<Issue>(raw.get()) {
+                Ok(issue) => Some(issue),
                 Err(error) => {
                     let issue_key = serde_json::from_str::<IssueKey<'_>>(raw.get())
                         .ok()
@@ -141,8 +139,20 @@ impl SearchPage {
                     warn!(issue_key, ?error, "Skipping malformed Jira issue");
                     None
                 }
-            }
-        })
+            })
+    }
+
+    /// Converts valid issues to tickets and warns about skipped issues,
+    /// matching media to attachments by name only. `me` is the user's
+    /// account id, or `None` when every issue is assigned to the user.
+    #[cfg(test)]
+    pub fn into_tickets<'a>(
+        self,
+        site: &'a str,
+        me: Option<&'a str>,
+    ) -> impl Iterator<Item = Ticket> + 'a {
+        self.into_issues()
+            .filter_map(move |issue| ticket(site, issue, me, HashMap::new()).ok())
     }
 }
 
@@ -150,6 +160,34 @@ impl SearchPage {
 pub struct Issue {
     key: String,
     fields: IssueFields,
+}
+
+impl Issue {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The attachments whose Media Services ids [`ticket`] needs: every
+    /// attachment when a file shown in the description or the shown
+    /// comments has no name that matches one, otherwise none.
+    pub fn attachments_to_identify(&self) -> Vec<String> {
+        let attachments = attachments(&self.key, "", self.fields.attachment.as_deref());
+        if attachments.is_empty() {
+            return Vec::new();
+        }
+        let ids = attachments.iter().map(|file| file.id.clone()).collect();
+        let files = Files::new(attachments, HashMap::new());
+        let comments = self
+            .fields
+            .comment
+            .as_ref()
+            .map_or(&[][..], |page| shown(&page.comments));
+        let needed = files.needs_media_ids(&self.fields.description)
+            || comments
+                .iter()
+                .any(|comment| files.needs_media_ids(&comment.body));
+        if needed { ids } else { Vec::new() }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -171,6 +209,51 @@ struct IssueFields {
     subtasks: Option<Vec<Box<RawValue>>>,
     #[serde(default)]
     issuelinks: Option<Vec<Box<RawValue>>>,
+    #[serde(default)]
+    attachment: Option<Vec<Box<RawValue>>>,
+}
+
+/// One entry of `attachment` (`AttachmentJsonBean`)
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentEntry {
+    id: String,
+    filename: String,
+    #[serde(default)]
+    mime_type: String,
+    #[serde(default)]
+    size: u64,
+}
+
+/// The issue `key`'s attachments on `site`, skipping and logging malformed
+/// ones. An id must be a decimal number, since it becomes part of a path.
+fn attachments(key: &str, site: &str, entries: Option<&[Box<RawValue>]>) -> Vec<Attachment> {
+    entries
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|raw| {
+            let entry = serde_json::from_str::<AttachmentEntry>(raw.get())
+                .ok()
+                .filter(|entry| {
+                    !entry.id.is_empty() && entry.id.bytes().all(|byte| byte.is_ascii_digit())
+                });
+            let Some(entry) = entry else {
+                warn!(
+                    issue_key = key,
+                    raw = raw.get(),
+                    "Skipping a malformed Jira attachment"
+                );
+                return None;
+            };
+            Some(Attachment {
+                url: format!("{site}/rest/api/3/attachment/content/{}", entry.id),
+                id: entry.id,
+                filename: entry.filename,
+                mime_type: entry.mime_type,
+                size: entry.size,
+            })
+        })
+        .collect()
 }
 
 /// Another issue as `parent`, `subtasks`, and `issuelinks` show it
@@ -299,7 +382,14 @@ pub fn unavailable(site: &str, key: TicketKey, reason: String) -> Ticket {
 /// Maps a search result to a ticket. `site` is the base URL without a
 /// trailing slash, used to build the ticket's browser link. `me` is the
 /// user's account id; without it the assignee stands for the user.
-pub fn ticket(site: &str, issue: Issue, me: Option<&str>) -> Result<Ticket, JiraError> {
+/// `by_media_id` maps the Media Services ids learned for some attachments to
+/// their attachment ids.
+pub fn ticket(
+    site: &str,
+    issue: Issue,
+    me: Option<&str>,
+    by_media_id: HashMap<String, String>,
+) -> Result<Ticket, JiraError> {
     let Issue { key, fields } = issue;
     let key = TicketKey::parse(&key).ok_or(JiraError::InvalidTicketKey(key))?;
     let Some(category) = category(&fields.status.status_category.key) else {
@@ -311,11 +401,16 @@ pub fn ticket(site: &str, issue: Issue, me: Option<&str>) -> Result<Ticket, Jira
     let url = format!("{site}/browse/{key}");
     let assignee = fields.assignee.map(|user| user.account_id);
     let not_mine = me.is_some_and(|me| assignee.as_deref() != Some(me));
+    let files = Files::new(
+        attachments(key.as_str(), site, fields.attachment.as_deref()),
+        by_media_id,
+    );
     let discussion = discussion(
         &url,
         &fields.description,
         fields.comment.unwrap_or_default(),
         me.or(assignee.as_deref()),
+        files,
     );
     let relations = relations(
         site,
@@ -423,11 +518,25 @@ fn ticket_link(site: &str, link: IssueLink) -> Option<TicketLink> {
     })
 }
 
-/// The description and the latest comments of the ticket at `url`. `me` is
-/// the user's account id.
-fn discussion(url: &str, description: &Value, page: CommentPage, me: Option<&str>) -> Discussion {
+/// The comments the panel shows: the latest [`COMMENTS_SHOWN`]
+fn shown(comments: &[Comment]) -> &[Comment] {
+    comments
+        .get(comments.len().saturating_sub(COMMENTS_SHOWN)..)
+        .unwrap_or_default()
+}
+
+/// The description and the latest comments of the ticket at `url`, with the
+/// attachments from `files` that they show. `me` is the user's account id.
+fn discussion(
+    url: &str,
+    description: &Value,
+    page: CommentPage,
+    me: Option<&str>,
+    files: Files,
+) -> Discussion {
     let CommentPage { comments, total } = page;
     let skip = comments.len().saturating_sub(COMMENTS_SHOWN);
+    let description = adf::to_mrkdwn(description, &files);
     let comments: Vec<Message> = comments
         .into_iter()
         .skip(skip)
@@ -440,7 +549,7 @@ fn discussion(url: &str, description: &Value, page: CommentPage, me: Option<&str
             Message {
                 from_me,
                 author: Person { id, name },
-                text: adf::to_mrkdwn(&comment.body),
+                text: adf::to_mrkdwn(&comment.body, &files),
                 at: comment.created,
                 url: Some(format!("{url}?focusedCommentId={}", comment.id)),
                 mentions_me: !from_me && me.is_some_and(|me| adf::mentions(&comment.body, me)),
@@ -452,9 +561,10 @@ fn discussion(url: &str, description: &Value, page: CommentPage, me: Option<&str
         .max(skip.saturating_add(comments.len()))
         .saturating_sub(comments.len());
     Discussion {
-        description: adf::to_mrkdwn(description),
+        description,
         comments,
         earlier,
+        attachments: files.into_used(),
     }
 }
 
@@ -549,6 +659,7 @@ mod tests {
             &Value::Null,
             page,
             None,
+            Files::default(),
         );
         assert_eq!(
             (discussion.comments.len(), discussion.earlier),
@@ -601,6 +712,7 @@ mod tests {
                             ),
                         ],
                         earlier: 0,
+                        attachments: Vec::new(),
                     },
                     relations: Relations::default(),
                     not_mine: false,
@@ -646,7 +758,7 @@ mod tests {
     #[test]
     fn unknown_status_categories_are_rejected() {
         assert_matches!(
-            ticket(SITE, issue("DEMO-1", "undefined"), None),
+            ticket(SITE, issue("DEMO-1", "undefined"), None, HashMap::new()),
             Err(JiraError::UnknownStatusCategory { category, .. }) if category == "undefined"
         );
     }
@@ -654,7 +766,7 @@ mod tests {
     #[test]
     fn keys_that_are_not_ticket_keys_are_rejected() {
         assert_matches!(
-            ticket(SITE, issue("DEMO_OPS-1", "new"), None),
+            ticket(SITE, issue("DEMO_OPS-1", "new"), None, HashMap::new()),
             Err(JiraError::InvalidTicketKey(key)) if key == "DEMO_OPS-1"
         );
     }
@@ -700,7 +812,7 @@ mod tests {
             issue["fields"][field] = value;
         }
         let issue: Issue = serde_json::from_value(issue).unwrap();
-        ticket(SITE, issue, None).unwrap().relations
+        ticket(SITE, issue, None, HashMap::new()).unwrap().relations
     }
 
     #[test]

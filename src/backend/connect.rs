@@ -1,7 +1,7 @@
 #[cfg(target_os = "macos")]
 use crate::config::LoginKeychain;
 use crate::{
-    backend::{Backend, FIXTURES_VAR, Live},
+    backend::{AttachmentImages, Backend, FIXTURES_VAR, Live},
     config::{
         Config, ConfigError, GitHubConfig, JiraConfig, SecretError, SecretStore, SecretToken,
         SlackConfig, TokenKind,
@@ -15,7 +15,7 @@ use crate::{
     sync::{GitHubSource, GitHubSourceConfig, JiraSource, PollConfig, SyncService},
 };
 use reqwest::{Client, redirect::Policy};
-use std::{env, io, time::Duration};
+use std::{env, io, path::Path, time::Duration};
 
 /// Per-request timeout shared by every external source client
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -130,6 +130,7 @@ pub async fn connect(config: Config, tokens: Tokens) -> Backend {
             return Backend::Unavailable { setup: problems };
         }
     };
+    let mut attachments = None;
     let mut builder = SyncService::builder(store)
         .jira_projects(config.jira.project_prefixes.iter().cloned())
         .workflow(config.workflow.clone())
@@ -139,6 +140,17 @@ pub async fn connect(config: Config, tokens: Tokens) -> Backend {
             Ok(http) => {
                 if let Some(token) = jira {
                     builder = builder.with_jira(jira_source(http.clone(), &config.jira, &token));
+                    // Attachment ids are per site
+                    let cache = config
+                        .database_path
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join("attachments")
+                        .join(config.jira.site_url.host_str().unwrap_or("jira"));
+                    attachments = Some(Box::new(AttachmentImages::new(
+                        jira_client(http.clone(), &config.jira, &token),
+                        cache,
+                    )));
                 }
                 if let Some(token) = github {
                     match github_source(http.clone(), &config, &token) {
@@ -161,6 +173,7 @@ pub async fn connect(config: Config, tokens: Tokens) -> Backend {
             setup: problems,
             standup: config.standup,
             mention_names: config.mention_names,
+            attachments,
             polling: None,
         }),
         Err(error) => {
@@ -179,13 +192,16 @@ fn shared_http_client() -> Result<Client, reqwest::Error> {
 }
 
 fn jira_source(http: Client, config: &JiraConfig, token: &SecretToken) -> JiraSource {
-    let client = JiraClient::with_http_client(
+    JiraSource::new(jira_client(http, config, token), config.done_within_days)
+}
+
+fn jira_client(http: Client, config: &JiraConfig, token: &SecretToken) -> JiraClient {
+    JiraClient::with_http_client(
         http,
         &config.site_url,
         &config.account_email,
         token.expose_secret(),
-    );
-    JiraSource::new(client, config.done_within_days)
+    )
 }
 
 fn github_source(
