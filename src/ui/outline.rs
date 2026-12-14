@@ -6,7 +6,7 @@ use crate::{
     domain::{Thread, ThreadId, ThreadState},
     ui::{
         AppState, Standup, Starting,
-        detail::{AddTicketForm, Composer, ContextPanel, StandupPanel},
+        detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
         icons::{Glyph, Icon},
         time, use_replay,
         view::{self, Groups, SearchQuery, Section, StartKind, Tab},
@@ -590,7 +590,8 @@ fn StartFailure(id: ThreadId, kind: StartKind) -> Element {
 const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
 
 /// One side tab. Arrow keys, Home, and End move between tabs and open them;
-/// Alt with an arrow key moves the tab itself, as does dragging it.
+/// Alt with an arrow key moves the tab itself, as does dragging it. Hovering
+/// or focusing it shows its quick Done button.
 #[component]
 fn TabButton(
     thread: ThreadId,
@@ -618,86 +619,98 @@ fn TabButton(
     } else {
         Some(tab.title.clone())
     };
+    let quick_key = tab.key.clone();
     rsx! {
-        button {
-            r#type: "button",
-            role: "tab",
-            id: "{dom_id}",
-            class: "work-tab",
-            class: if is_dragged { "opacity-50" },
+        div {
+            class: "work-tab-item",
             style: "--tab-tint: var(--color-{tab.icon.tint()})",
-            "data-tip": hint,
-            aria_selected: selected,
-            aria_controls: "{panel}",
-            aria_keyshortcuts: "Alt+ArrowUp Alt+ArrowDown",
-            tabindex: if selected { "0" } else { "-1" },
-            draggable: "true",
-            ondragstart: move |_| dragging_now.set(Some(drag_key.clone())),
-            ondragend: move |_| dragging_now.set(None),
-            ondragover: move |event| event.prevent_default(),
-            ondrop: move |event| {
-                event.prevent_default();
-                let Some(moved) = dragging_now.take() else {
-                    return;
-                };
-                if moved == drop_key {
-                    return;
-                }
-                let shown: Vec<String> = drop_all.iter().map(|(key, _)| key.clone()).collect();
-                let order = view::move_tab(
-                    &shown,
-                    drop_saved.as_deref(),
-                    &moved,
-                    Some(&drop_key),
-                );
-                state.order_tabs(drop_thread.clone(), order);
-            },
-            onclick: move |_| state.choose_tab(click_thread.clone(), click_key.clone()),
-            onkeydown: move |event| {
-                let key = event.key();
-                let back = matches!(key, Key::ArrowUp | Key::ArrowLeft);
-                let forward = matches!(key, Key::ArrowDown | Key::ArrowRight);
-                if event.modifiers().contains(Modifiers::ALT) && (back || forward) {
+            button {
+                r#type: "button",
+                role: "tab",
+                id: "{dom_id}",
+                class: "work-tab",
+                class: if is_dragged { "opacity-50" },
+                "data-tip": hint,
+                aria_selected: selected,
+                aria_controls: "{panel}",
+                aria_keyshortcuts: "Alt+ArrowUp Alt+ArrowDown",
+                tabindex: if selected { "0" } else { "-1" },
+                draggable: "true",
+                ondragstart: move |_| dragging_now.set(Some(drag_key.clone())),
+                ondragend: move |_| dragging_now.set(None),
+                ondragover: move |event| event.prevent_default(),
+                ondrop: move |event| {
                     event.prevent_default();
-                    let shown: Vec<String> = all.iter().map(|(key, _)| key.clone()).collect();
-                    let order = view::step_tab(&shown, saved.as_deref(), &tab.key, back);
-                    state.order_tabs(thread.clone(), order);
-                    focus_after_render(dom_id.clone());
-                    return;
+                    let Some(moved) = dragging_now.take() else {
+                        return;
+                    };
+                    if moved == drop_key {
+                        return;
+                    }
+                    let shown: Vec<String> = drop_all.iter().map(|(key, _)| key.clone()).collect();
+                    let order = view::move_tab(
+                        &shown,
+                        drop_saved.as_deref(),
+                        &moved,
+                        Some(&drop_key),
+                    );
+                    state.order_tabs(drop_thread.clone(), order);
+                },
+                onclick: move |_| state.choose_tab(click_thread.clone(), click_key.clone()),
+                onkeydown: move |event| {
+                    let key = event.key();
+                    let back = matches!(key, Key::ArrowUp | Key::ArrowLeft);
+                    let forward = matches!(key, Key::ArrowDown | Key::ArrowRight);
+                    if event.modifiers().contains(Modifiers::ALT) && (back || forward) {
+                        event.prevent_default();
+                        let shown: Vec<String> = all.iter().map(|(key, _)| key.clone()).collect();
+                        let order = view::step_tab(&shown, saved.as_deref(), &tab.key, back);
+                        state.order_tabs(thread.clone(), order);
+                        focus_after_render(dom_id.clone());
+                        return;
+                    }
+                    let last = all.len().saturating_sub(1);
+                    let target = match key {
+                        _ if forward && index >= last => 0,
+                        _ if forward => index.saturating_add(1),
+                        _ if back && index == 0 => last,
+                        _ if back => index.saturating_sub(1),
+                        Key::Home => 0,
+                        Key::End => last,
+                        _ => return,
+                    };
+                    event.prevent_default();
+                    let Some((key, dom_id)) = all.get(target).cloned() else {
+                        return;
+                    };
+                    state.choose_tab(thread.clone(), key);
+                    focus_after_render(dom_id);
+                },
+                span { class: "{tab.icon.app_class()}",
+                    Icon { glyph: tab.icon.into() }
                 }
-                let last = all.len().saturating_sub(1);
-                let target = match key {
-                    _ if forward && index >= last => 0,
-                    _ if forward => index.saturating_add(1),
-                    _ if back && index == 0 => last,
-                    _ if back => index.saturating_sub(1),
-                    Key::Home => 0,
-                    Key::End => last,
-                    _ => return,
-                };
-                event.prevent_default();
-                let Some((key, dom_id)) = all.get(target).cloned() else {
-                    return;
-                };
-                state.choose_tab(thread.clone(), key);
-                focus_after_render(dom_id);
-            },
-            span { class: "{tab.icon.app_class()}",
-                Icon { glyph: tab.icon.into() }
-            }
-            span { class: "work-tab-label", "{tab.label}" }
-            if let Some(blocked) = &tab.blocked {
-                span { class: "work-tab-blocked", "data-tip": "{blocked}", "Blocked" }
-                span { class: "sr-only", ", {blocked}" }
-            }
-            if tab.ask {
-                span { class: "new-dot work-tab-ask", "aria-hidden": "true" }
-                span { class: "sr-only", ", asks you" }
-            } else if tab.done {
-                span { class: "work-tab-done text-ok",
-                    Icon { glyph: Glyph::Check }
+                span { class: "work-tab-label", "{tab.label}" }
+                if let Some(blocked) = &tab.blocked {
+                    span { class: "work-tab-blocked", "data-tip": "{blocked}", "Blocked" }
+                    span { class: "sr-only", ", {blocked}" }
                 }
-                span { class: "sr-only", ", done" }
+                if tab.ask {
+                    span { class: "new-dot work-tab-ask", "aria-hidden": "true" }
+                    span { class: "sr-only", ", asks you" }
+                } else if tab.done {
+                    span { class: "work-tab-done text-ok",
+                        Icon { glyph: Glyph::Check }
+                    }
+                    span { class: "sr-only", ", done" }
+                }
+            }
+            if let Some(quick) = tab.quick_done {
+                QuickDoneButton {
+                    context_key: quick_key,
+                    quick,
+                    class: "work-tab-quick",
+                    focusable: selected,
+                }
             }
         }
     }

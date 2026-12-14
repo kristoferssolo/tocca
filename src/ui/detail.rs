@@ -407,11 +407,12 @@ fn ContextHeader(
                 span { class: "min-w-0 truncate", "{place}" }
             }
             StatusControl {
-                context_key,
+                context_key: context_key.clone(),
                 status,
                 manual,
                 done,
             }
+            QuickDoneButton { context_key, quick: view::QuickDone::new(manual, done) }
             if let Some(action) = action {
                 button {
                     r#type: "button",
@@ -753,6 +754,42 @@ fn StatusControl(
             span { class: "status-chevron", "aria-hidden": "true",
                 Icon { glyph: Glyph::ChevronRight }
             }
+        }
+    }
+}
+
+/// One click to mark a context Done, or to hand a Done the user set back to
+/// tocca. A side tab's button leaves the tab order unless its tab is chosen.
+#[component]
+pub fn QuickDoneButton(
+    context_key: String,
+    quick: view::QuickDone,
+    /// Extra classes, such as the side tab's placement
+    #[props(default)]
+    class: String,
+    #[props(default = true)] focusable: bool,
+) -> Element {
+    let state = use_context::<AppState>();
+    let pending_for = context_key.clone();
+    let pending =
+        use_memo(move || state.pending_status.read().as_deref() == Some(pending_for.as_str()))();
+    let label = quick.label();
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn-icon quick-done {class}",
+            "data-active": quick.active().then_some("true"),
+            "data-tip": label,
+            aria_label: label,
+            aria_disabled: (!quick.clickable()).then_some("true"),
+            tabindex: (!focusable).then_some("-1"),
+            disabled: pending,
+            onclick: move |_| {
+                if quick.clickable() {
+                    state.set_status(context_key.clone(), quick.sets());
+                }
+            },
+            Icon { glyph: Glyph::Check }
         }
     }
 }

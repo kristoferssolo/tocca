@@ -149,6 +149,60 @@ pub const fn status_label(status: ContextStatus) -> &'static str {
     }
 }
 
+/// What the quick Done button beside a context's status does, from the
+/// status the user set and whether the context is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickDone {
+    /// Sets the status to Done by hand
+    Mark,
+    /// Hands a Done the user set back to tocca
+    Unmark,
+    /// tocca already derives Done, so a click has nothing to set
+    AutoDone,
+}
+
+impl QuickDone {
+    #[must_use]
+    pub const fn new(manual: Option<ContextStatus>, done: bool) -> Self {
+        match manual {
+            Some(ContextStatus::Done) => Self::Unmark,
+            None if done => Self::AutoDone,
+            _ => Self::Mark,
+        }
+    }
+
+    /// The context is done, so the button shows as active.
+    #[must_use]
+    pub const fn active(self) -> bool {
+        !matches!(self, Self::Mark)
+    }
+
+    /// A click changes the status; not when tocca already derives Done.
+    #[must_use]
+    pub const fn clickable(self) -> bool {
+        !matches!(self, Self::AutoDone)
+    }
+
+    /// What a click passes to `set_status`: Done, or `None` to hand the
+    /// status back to tocca.
+    #[must_use]
+    pub const fn sets(self) -> Option<ContextStatus> {
+        match self {
+            Self::Mark => Some(ContextStatus::Done),
+            Self::Unmark | Self::AutoDone => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mark => "Mark done",
+            Self::Unmark => "Back to auto",
+            Self::AutoDone => "Done automatically",
+        }
+    }
+}
+
 /// The muted status beside a context's name.
 #[must_use]
 pub fn status(context: &Context) -> String {
@@ -590,6 +644,9 @@ pub struct Tab {
     pub ask: bool,
     /// Its ticket waits on another that is not done, as [`blocked_by`] says.
     pub blocked: Option<String>,
+    /// The quick Done button beside the tab; `None` for notes, which have
+    /// no status.
+    pub quick_done: Option<QuickDone>,
     /// Indexes into the thread's contexts.
     pub contexts: Vec<usize>,
 }
@@ -989,7 +1046,11 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
     for (
         index,
         ThreadContext {
-            context, turn, ask, ..
+            context,
+            turn,
+            ask,
+            manual,
+            ..
         },
     ) in thread.contexts.iter().enumerate()
     {
@@ -1018,6 +1079,8 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
                 Context::Ticket(ticket) => blocked_by([ticket]),
                 _ => None,
             },
+            quick_done: (!matches!(context, Context::Note(_)))
+                .then(|| QuickDone::new(*manual, *turn == Turn::Done)),
             contexts: vec![index],
         });
     }
@@ -1876,6 +1939,48 @@ mod tests {
             ["Jira", "ledger-api#214", "Slack", "Notes", "portal-web#214"]
         );
         assert_eq!(assert_some!(all.get(3)).contexts, [3, 4]);
+    }
+
+    #[test]
+    fn tabs_offer_quick_done_for_contexts_with_a_status_only() {
+        let mut thread = fixture("Payment holds API");
+        let pr = assert_some!(thread.contexts.get_mut(1));
+        pr.manual = Some(ContextStatus::Done);
+        pr.turn = Turn::Done;
+        let quick: Vec<Option<QuickDone>> = tabs(&thread)
+            .into_iter()
+            .map(|tab| tab.quick_done)
+            .collect();
+        assert_eq!(
+            quick,
+            [
+                Some(QuickDone::Mark),
+                Some(QuickDone::Unmark),
+                Some(QuickDone::Mark),
+                None
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::auto(None, false, QuickDone::Mark, Some(ContextStatus::Done))]
+    #[case::set_waiting(
+        Some(ContextStatus::Waiting),
+        false,
+        QuickDone::Mark,
+        Some(ContextStatus::Done)
+    )]
+    #[case::set_done(Some(ContextStatus::Done), true, QuickDone::Unmark, None)]
+    #[case::derived_done(None, true, QuickDone::AutoDone, None)]
+    fn quick_done_marks_done_or_hands_a_set_done_back(
+        #[case] manual: Option<ContextStatus>,
+        #[case] done: bool,
+        #[case] expected: QuickDone,
+        #[case] sets: Option<ContextStatus>,
+    ) {
+        let quick = QuickDone::new(manual, done);
+        assert_eq!(quick, expected);
+        assert_eq!(quick.sets(), sets);
     }
 
     /// "Payment holds API" with its Slack thread first and two more threads
