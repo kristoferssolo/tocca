@@ -17,9 +17,9 @@ use crate::{
     api::{self, Inbox, StandupDraft},
     domain::{Action, ContextStatus, NoteId, Thread, ThreadId, ThreadState},
     ui::{
-        outline::Outline,
+        outline::{Outline, Shelves},
         title_bar::TitleBar,
-        view::{Phase, Replay, Section, Toast, TodoSeen},
+        view::{Groups, Phase, Replay, Section, Shelf, Toast, TodoSeen},
     },
 };
 use dioxus::{core::spawn_forever, prelude::*};
@@ -48,6 +48,20 @@ const LOAD_TAB_ORDER_SCRIPT: &str =
     "return JSON.parse(localStorage.getItem('tocca.tab-order') ?? '{}');";
 const SAVE_TAB_ORDER_SCRIPT: &str =
     "localStorage.setItem('tocca.tab-order', JSON.stringify(await dioxus.recv())); return true;";
+
+/// Where the webview keeps the open [`Shelf`]s.
+const LOAD_SHELVES_SCRIPT: &str =
+    "return JSON.parse(localStorage.getItem('tocca.open-shelves') ?? '[]');";
+const SAVE_SHELVES_SCRIPT: &str =
+    "localStorage.setItem('tocca.open-shelves', JSON.stringify(await dioxus.recv())); return true;";
+
+/// Scrolls the element whose id it receives to the top of its scroller once
+/// it renders, so a shelf taller than its area still shows its heading.
+const REVEAL_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); \
+    const reveal = (tries) => { const element = document.getElementById(id); \
+    if (element) element.scrollIntoView({ block: 'start' }); \
+    else if (tries > 0) requestAnimationFrame(() => reveal(tries - 1)); }; \
+    requestAnimationFrame(() => reveal(10)); return true;";
 
 /// Waits as long as the Undo toast stays up. A webview timer works on every
 /// renderer, where a Rust timer would need a runtime per platform.
@@ -100,6 +114,8 @@ struct AppState {
     inbox: Signal<Inbox>,
     /// [`Inbox::mention_names`], apart so messages ignore other inbox changes
     mention_names: Memo<Vec<String>>,
+    /// The inbox's threads by section
+    groups: Memo<Groups>,
     /// Expanded items. Ids outlive syncs, so an item that leaves and comes
     /// back opens as it was.
     expanded: Signal<HashSet<ThreadId>>,
@@ -115,6 +131,9 @@ struct AppState {
     /// Long descriptions the user unfolded, by [`view::context_key`]
     unfolded: Signal<HashSet<String>>,
     section: Signal<Section>,
+    /// The shelves the user opened, `None` until they load from the
+    /// webview's storage. They last across restarts.
+    shelves: Signal<Option<HashSet<Shelf>>>,
     /// `Some` while the search bar is open
     query: Signal<Option<String>>,
     /// The new-note composer is open
@@ -145,12 +164,17 @@ fn use_app_state(inbox: Inbox) -> AppState {
     });
     let inbox = use_signal(|| inbox);
     let mention_names = use_memo(move || inbox.read().mention_names.clone());
+    // Two-stage memo: a refresh that only updates sync_states reuses the same
+    // Arc<[Arc<Thread>]> pointer, skipping Groups::of and the re-render.
+    let threads = use_memo(move || Arc::clone(&inbox.read().threads));
+    let groups = use_memo(move || Groups::of(&threads.read()));
     let tabs = use_signal(HashMap::new);
     let tab_orders = use_signal(HashMap::new);
     let starting = use_signal(HashMap::new);
     let pending_status = use_signal(|| None);
     let unfolded = use_signal(HashSet::new);
     let section = use_signal(Section::default);
+    let shelves = use_signal(|| None);
     let query = use_signal(|| None);
     let composing = use_signal(|| false);
     let notice = use_signal(|| None);
@@ -162,6 +186,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
     use_context_provider(|| AppState {
         inbox,
         mention_names,
+        groups,
         expanded,
         tabs,
         tab_orders,
@@ -169,6 +194,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
         pending_status,
         unfolded,
         section,
+        shelves,
         query,
         composing,
         notice,
@@ -259,6 +285,50 @@ impl AppState {
         if self.query.peek().is_some() {
             self.query.set(None);
         }
+    }
+
+    fn shelf_open(self, which: Shelf) -> bool {
+        self.shelves
+            .peek()
+            .as_ref()
+            .is_some_and(|shelves| shelves.contains(&which))
+    }
+
+    fn toggle_shelf(self, which: Shelf) {
+        self.set_shelf(which, !self.shelf_open(which));
+    }
+
+    /// Opens or closes shelf `which` and remembers which are open. An opened
+    /// shelf scrolls into view. Does nothing until the open shelves load, so
+    /// an early click cannot drop the ones saved.
+    fn set_shelf(mut self, which: Shelf, open: bool) {
+        if self.shelves.peek().is_none() {
+            return;
+        }
+        let stored: Vec<Shelf> = {
+            let mut shelves = self.shelves.write();
+            let shelves = shelves.get_or_insert_default();
+            if open {
+                shelves.insert(which);
+            } else {
+                shelves.remove(&which);
+            }
+            Shelf::ALL
+                .into_iter()
+                .filter(|shelf| shelves.contains(shelf))
+                .collect()
+        };
+        spawn_forever(async move {
+            let eval = document::eval(SAVE_SHELVES_SCRIPT);
+            let _ = eval.send(stored);
+            let _ = eval.join::<bool>().await;
+            if !open {
+                return;
+            }
+            let eval = document::eval(REVEAL_AFTER_RENDER_SCRIPT);
+            let _ = eval.send(format!("shelf-{}", which.key()));
+            let _ = eval.join::<bool>().await;
+        });
     }
 
     fn toggle_search(mut self) {
@@ -536,6 +606,14 @@ fn Shell(inbox: Inbox) -> Element {
         let mut tab_orders = state.tab_orders;
         tab_orders.set(stored);
     });
+    use_future(move || async move {
+        let stored = document::eval(LOAD_SHELVES_SCRIPT)
+            .join::<Vec<Shelf>>()
+            .await
+            .unwrap_or_default();
+        let mut shelves = state.shelves;
+        shelves.set(Some(stored.into_iter().collect()));
+    });
     // Live updates: in-process desktop waits directly on the sync service
     // watch channel with no 25-second timeout; remote clients long-poll.
     use_future(move || async move {
@@ -575,6 +653,7 @@ fn Shell(inbox: Inbox) -> Element {
                 "data-motion-scroll": "",
                 Outline {}
             }
+            Shelves {}
         }
     }
 }
@@ -590,7 +669,7 @@ mod tests {
         },
     };
     use claims::assert_ok;
-    use dioxus::core::Mutations;
+    use dioxus::core::{Mutation, Mutations};
     use std::{
         sync::Arc,
         time::{Duration, Instant},
@@ -749,7 +828,82 @@ mod tests {
         *handle.borrow_mut() = Some(state);
         rsx! {
             Outline {}
+            Shelves {}
         }
+    }
+
+    /// The text nodes `mutations` creates
+    fn created_text(mutations: &Mutations) -> Vec<&str> {
+        mutations
+            .edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Mutation::CreateTextNode { value, .. } => Some(value.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn opening_shelves_lists_them_below_my_work_and_pages_settled() {
+        let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
+        let threads: Arc<[Arc<Thread>]> = bench_threads("v1").into();
+        let title_in = |state: fn(ThreadState) -> bool| -> HashSet<String> {
+            threads
+                .iter()
+                .filter(|thread| state(thread.state))
+                .map(|thread| thread.title.clone())
+                .collect()
+        };
+        let snoozed = title_in(|state| matches!(state, ThreadState::Snoozed { .. }));
+        let settled = title_in(|state| matches!(state, ThreadState::Settled { .. }));
+        let mut vdom = VirtualDom::new_with_props(
+            TestHarness,
+            HarnessProps {
+                initial: bench_inbox(1, Arc::clone(&threads)),
+                handle: Rc::clone(&handle),
+            },
+        );
+        vdom.rebuild(&mut Mutations::default());
+        let state = handle.borrow().expect("state initialized");
+        vdom.in_runtime(|| state.toggle_shelf(Shelf::Snoozed));
+        assert_eq!(*state.shelves.peek(), None, "inert until the shelves load");
+        let mut shelves = state.shelves;
+        vdom.in_runtime(|| shelves.set(Some(HashSet::new())));
+
+        vdom.in_runtime(|| state.toggle_shelf(Shelf::Snoozed));
+        let mut opened = Mutations::default();
+        vdom.render_immediate(&mut opened);
+        let shown = created_text(&opened);
+        assert_eq!(
+            shown.iter().filter(|text| snoozed.contains(**text)).count(),
+            snoozed.len()
+        );
+        assert!(
+            !opened
+                .edits
+                .iter()
+                .any(|edit| matches!(edit, Mutation::Remove { .. })),
+            "opening a shelf keeps My work in place"
+        );
+
+        vdom.in_runtime(|| state.toggle_shelf(Shelf::Settled));
+        let mut paged = Mutations::default();
+        vdom.render_immediate(&mut paged);
+        let shown = created_text(&paged);
+        assert_eq!(
+            shown.iter().filter(|text| settled.contains(**text)).count(),
+            10
+        );
+        assert!(shown.contains(&"Show 25 more"));
+
+        vdom.in_runtime(|| state.toggle_shelf(Shelf::Snoozed));
+        vdom.render_immediate(&mut Mutations::default());
+        assert_eq!(
+            *state.shelves.peek(),
+            Some(HashSet::from([Shelf::Settled])),
+            "a second click closes only its own shelf"
+        );
     }
 
     #[test]

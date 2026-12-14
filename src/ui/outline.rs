@@ -1,6 +1,7 @@
 //! The user's work as one outline. Items expand in place, several at a time,
-//! with a side tab per context that the user can reorder; the sections other
-//! than the inbox sit behind switches in the header and footer.
+//! with a side tab per context that the user can reorder. Todo sits behind a
+//! switch in the header; Waiting, Snoozed, and Settled open in place from a
+//! bar pinned to the bottom of the window.
 
 use crate::{
     domain::{Thread, ThreadId, ThreadState},
@@ -9,7 +10,7 @@ use crate::{
         detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
         icons::{Glyph, Icon},
         time, use_replay,
-        view::{self, Groups, SearchQuery, Section, StartKind, Tab},
+        view::{self, SearchQuery, Section, Shelf, StartKind, Tab},
     },
 };
 use dioxus::prelude::*;
@@ -19,12 +20,11 @@ use std::{cmp::Reverse, iter, sync::Arc};
 #[component]
 pub fn Outline() -> Element {
     let state = use_context::<AppState>();
-    // Two-stage memo: a refresh that only updates sync_states reuses the same
-    // Arc<[Arc<Thread>]> pointer, skipping Groups::of and the re-render.
+    // A refresh that only updates sync states keeps the same threads, so
+    // search results skip the re-render too.
     let threads = use_memo(move || Arc::clone(&state.inbox.read().threads));
-    let groups = use_memo(move || Groups::of(&threads.read()));
     let active_query = use_memo(move || state.query.read().as_deref().and_then(SearchQuery::new));
-    let groups = groups.read();
+    let groups = state.groups.read();
     let section = (state.section)();
     let query = active_query.read();
     let shown: Vec<Arc<Thread>> = query.as_ref().map_or_else(
@@ -79,11 +79,6 @@ pub fn Outline() -> Element {
             }
             if shown.is_empty() {
                 p { class: "px-1 py-6 text-muted", "{empty}" }
-            }
-            Footer {
-                waiting: groups.waiting.len(),
-                snoozed: groups.snoozed.len(),
-                settled: groups.settled.len(),
             }
             UndoToast {}
         }
@@ -758,14 +753,24 @@ fn MarkButtons(id: ThreadId, state: ThreadState) -> Element {
     }
 }
 
-/// Switches to the secondary sections, and the sync status that refreshes on
-/// a click and lists sync errors in its tooltip.
+/// Settled items listed when the shelf opens, and how many more each Show
+/// more adds, as t3code pages its Settled section
+const SETTLED_FIRST: usize = 10;
+const SETTLED_PAGE: usize = 25;
+
+/// Waiting, Snoozed, and Settled under the outline, pinned to the bottom of
+/// the window. Each header opens its shelf above the bar, several at a time,
+/// and the open shelves scroll in a capped area so the outline stays in view.
+/// Search results already list every section, so the shelves hide while a
+/// query is open, and a header closes the search. The sync status at the
+/// bar's end refreshes on a click and lists sync errors in its tooltip.
 #[component]
-fn Footer(waiting: usize, snoozed: usize, settled: usize) -> Element {
+pub fn Shelves() -> Element {
     let state = use_context::<AppState>();
-    let sources = use_memo(move || state.inbox.read().sources.clone());
-    let section = (state.section)();
+    let groups = state.groups.read();
     let searching = use_memo(move || state.query.read().is_some())();
+    let mut settled_shown = use_signal(|| SETTLED_FIRST);
+    let sources = use_memo(move || state.inbox.read().sources.clone());
     let sources = sources.read();
     let sync = view::sync_label(&sources, (state.syncing)(), Timestamp::now());
     let sync_errors = view::sync_errors(&sources);
@@ -775,50 +780,123 @@ fn Footer(waiting: usize, snoozed: usize, settled: usize) -> Element {
     } else {
         sync_errors
     };
-    let switches = [
-        (Section::Waiting, waiting),
-        (Section::Snoozed, snoozed),
-        (Section::Settled, settled),
-    ];
+    let shown: Vec<Shelf> = match &*state.shelves.read() {
+        Some(open) if !searching => Shelf::ALL
+            .into_iter()
+            .filter(|shelf| open.contains(shelf))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let toggles = Shelf::ALL.map(|shelf| (shelf, shown.contains(&shelf)));
     rsx! {
-        footer { class: "sticky bottom-0 mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 bg-canvas px-1 pt-2 pb-3 text-xs text-muted",
-            for (target, count) in switches {
-                button {
-                    r#type: "button",
-                    class: "btn-text",
-                    class: if !searching && section == target { "text-text" },
-                    aria_pressed: !searching && section == target,
-                    onclick: move |_| {
-                        let back = !searching && section == target;
-                        state.show(if back { Section::Inbox } else { target });
-                    },
-                    "{target.title()} {count}"
+        div { class: "shrink-0 border-t border-border",
+            if !shown.is_empty() {
+                div {
+                    class: "max-h-[38vh] overflow-y-auto",
+                    "data-motion-scroll": "",
+                    div { class: "work-outline mx-auto w-full max-w-[1100px] px-5",
+                        for shelf in shown.iter().copied() {
+                            ShelfList {
+                                key: "{shelf.key()}",
+                                shelf,
+                                threads: groups.shelf(shelf).to_vec(),
+                                settled_shown,
+                            }
+                        }
+                    }
                 }
             }
-            if let Some(sync) = sync {
-                button {
-                    r#type: "button",
-                    class: "btn-text ml-auto min-w-0",
-                    class: if failed { "text-text" },
-                    "data-tip": "{sync_title}",
-                    disabled: (state.syncing)(),
-                    onclick: move |_| state.refresh(),
-                    Icon { glyph: Glyph::Refresh }
-                    span { class: "truncate", "{sync}" }
+            div { class: "work-outline mx-auto flex w-full max-w-[1100px] flex-wrap items-center gap-x-3 gap-y-1 px-5 py-1.5 text-xs text-muted",
+                for (shelf, expanded) in toggles {
+                    button {
+                        r#type: "button",
+                        class: "shelf-toggle",
+                        aria_expanded: expanded,
+                        aria_controls: if expanded { "shelf-{shelf.key()}" },
+                        onclick: move |_| {
+                            if state.query.peek().is_some() {
+                                state.toggle_search();
+                                state.set_shelf(shelf, true);
+                                return;
+                            }
+                            if shelf == Shelf::Settled && expanded {
+                                settled_shown.set(SETTLED_FIRST);
+                            }
+                            state.toggle_shelf(shelf);
+                        },
+                        "{shelf.title()}"
+                        span { class: "tabular-nums", "{groups.shelf(shelf).len()}" }
+                        span { class: "chevron",
+                            Icon { glyph: Glyph::ChevronRight }
+                        }
+                    }
+                }
+                if let Some(sync) = sync {
+                    button {
+                        r#type: "button",
+                        class: "btn-text ml-auto min-w-0",
+                        class: if failed { "text-text" },
+                        "data-tip": "{sync_title}",
+                        disabled: (state.syncing)(),
+                        onclick: move |_| state.refresh(),
+                        Icon { glyph: Glyph::Refresh }
+                        span { class: "truncate", "{sync}" }
+                    }
                 }
             }
         }
     }
 }
 
-/// Offers Undo for a few seconds after a snooze or settle.
+/// One open shelf: its name, then its items as the outline lists them.
+/// Settled lists its most recent items a page at a time.
+#[component]
+fn ShelfList(shelf: Shelf, threads: Vec<Arc<Thread>>, settled_shown: Signal<usize>) -> Element {
+    let limit = if shelf == Shelf::Settled {
+        settled_shown()
+    } else {
+        usize::MAX
+    };
+    let hidden = threads.len().saturating_sub(limit);
+    let more = hidden.min(SETTLED_PAGE);
+    let mut settled_shown = settled_shown;
+    rsx! {
+        section {
+            id: "shelf-{shelf.key()}",
+            class: "fade-in pb-1",
+            aria_label: shelf.title(),
+            h2 { class: "px-1 pt-2 pb-0.5 text-xs font-medium text-muted", "{shelf.title()}" }
+            ul { class: "relative", "data-motion-list": "shelf-{shelf.key()}",
+                for thread in threads.iter().take(limit) {
+                    WorkItem { key: "{thread.id}", thread: Arc::clone(thread) }
+                }
+            }
+            if threads.is_empty() {
+                p { class: "px-1 py-2 text-muted", "Nothing here." }
+            }
+            if more > 0 {
+                button {
+                    r#type: "button",
+                    class: "btn-text my-1 text-xs",
+                    onclick: move |_| settled_shown += SETTLED_PAGE,
+                    span { class: "inline-flex rotate-90",
+                        Icon { glyph: Glyph::ChevronRight }
+                    }
+                    "Show {more} more"
+                }
+            }
+        }
+    }
+}
+
+/// Offers Undo for a few seconds after a snooze or settle, above the shelf bar.
 #[component]
 fn UndoToast() -> Element {
     let state = use_context::<AppState>();
     let toast = state.toast.read();
     rsx! {
         div {
-            class: "toast fixed right-4 bottom-4 z-10 flex w-[min(360px,calc(100%-32px))] items-center gap-2 rounded-[10px] border border-control-hover bg-control px-2.5 py-2 shadow-[0_14px_32px_-18px_rgba(0,0,0,0.75)]",
+            class: "toast fixed right-4 bottom-14 z-10 max-[550px]:bottom-20 flex w-[min(360px,calc(100%-32px))] items-center gap-2 rounded-[10px] border border-control-hover bg-control px-2.5 py-2 shadow-[0_14px_32px_-18px_rgba(0,0,0,0.75)]",
             role: "status",
             "data-visible": toast.visible.then_some(""),
             span { class: "min-w-0 flex-1 truncate", "{toast.text}" }

@@ -535,9 +535,16 @@ impl Groups {
         match section {
             Section::Inbox => &self.inbox,
             Section::Todo => &self.todo,
-            Section::Waiting => &self.waiting,
-            Section::Snoozed => &self.snoozed,
-            Section::Settled => &self.settled,
+        }
+    }
+
+    /// The threads of shelf `which`.
+    #[must_use]
+    pub fn shelf(&self, which: Shelf) -> &[Arc<Thread>] {
+        match which {
+            Shelf::Waiting => &self.waiting,
+            Shelf::Snoozed => &self.snoozed,
+            Shelf::Settled => &self.settled,
         }
     }
 }
@@ -609,9 +616,6 @@ pub enum Section {
     #[default]
     Inbox,
     Todo,
-    Waiting,
-    Snoozed,
-    Settled,
 }
 
 impl Section {
@@ -620,9 +624,41 @@ impl Section {
         match self {
             Self::Inbox => "My work",
             Self::Todo => "Todo",
+        }
+    }
+}
+
+/// A collapsible section pinned under the outline. It opens above its header
+/// without replacing the [`Section`] on show; the webview remembers which
+/// are open by their serialized names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shelf {
+    Waiting,
+    Snoozed,
+    Settled,
+}
+
+impl Shelf {
+    /// In the order the bar lists them.
+    pub const ALL: [Self; 3] = [Self::Waiting, Self::Snoozed, Self::Settled];
+
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
             Self::Waiting => "Waiting",
             Self::Snoozed => "Snoozed",
             Self::Settled => "Settled",
+        }
+    }
+
+    /// For DOM ids.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Snoozed => "snoozed",
+            Self::Settled => "settled",
         }
     }
 }
