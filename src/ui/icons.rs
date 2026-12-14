@@ -14,10 +14,8 @@ pub enum Glyph {
     Pencil,
     Clock,
     Check,
-    ChevronLeft,
     ChevronRight,
-    ExternalLink,
-    PanelLeft,
+    Search,
     Refresh,
     Undo,
     Plus,
@@ -29,8 +27,8 @@ impl From<ContextIcon> for Glyph {
     fn from(icon: ContextIcon) -> Self {
         match icon {
             ContextIcon::Ticket => Self::Ticket,
-            ContextIcon::PullRequest => Self::PullRequest,
-            ContextIcon::Review => Self::Review,
+            ContextIcon::PullRequest(_) => Self::PullRequest,
+            ContextIcon::Review(_) => Self::Review,
             ContextIcon::Merged => Self::Merged,
             ContextIcon::Slack => Self::Hash,
             ContextIcon::Note => Self::Pencil,
@@ -102,26 +100,12 @@ fn shape(glyph: Glyph) -> Element {
         Glyph::Check => rsx! {
             path { d: "M20 6 9 17l-5-5" }
         },
-        Glyph::ChevronLeft => rsx! {
-            path { d: "m15 6-6 6 6 6" }
-        },
         Glyph::ChevronRight => rsx! {
             path { d: "m9 6 6 6-6 6" }
         },
-        Glyph::ExternalLink => rsx! {
-            path { d: "M15 3h6v6" }
-            path { d: "M10 14 21 3" }
-            path { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" }
-        },
-        Glyph::PanelLeft => rsx! {
-            rect {
-                x: "3",
-                y: "3",
-                width: "18",
-                height: "18",
-                rx: "2",
-            }
-            path { d: "M9 3v18" }
+        Glyph::Search => rsx! {
+            circle { cx: "11", cy: "11", r: "7" }
+            path { d: "m20 20-4-4" }
         },
         Glyph::Refresh => rsx! {
             path { d: "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" }

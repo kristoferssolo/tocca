@@ -1,4 +1,4 @@
-//! Short time labels for the sidebar and messages, and the snooze deadline.
+//! Short time labels for work items and messages, and the snooze deadline.
 
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 

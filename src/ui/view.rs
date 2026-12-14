@@ -1,5 +1,5 @@
-//! What the sidebar and the thread panel show for a thread, kept apart from
-//! the components so it can be tested without rendering.
+//! What the outline shows for a thread, kept apart from the components so it
+//! can be tested without rendering.
 
 use crate::{
     api::SourceStatus,
@@ -18,12 +18,14 @@ use std::{
     sync::Arc,
 };
 
-/// The kinds of context a sidebar row shows one icon for.
+/// The kinds of context a work item row shows one icon for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextIcon {
     Ticket,
-    PullRequest,
-    Review,
+    /// The user's own pull request, in a state other than merged
+    PullRequest(PrState),
+    /// Someone else's pull request, in a state other than merged
+    Review(PrState),
     Merged,
     Slack,
     Note,
@@ -36,8 +38,8 @@ impl ContextIcon {
             Context::Ticket(_) => Self::Ticket,
             Context::PullRequest(pr) => match (pr.state, pr.role) {
                 (PrState::Merged, _) => Self::Merged,
-                (_, PrRole::Reviewer { .. }) => Self::Review,
-                (_, PrRole::Author) => Self::PullRequest,
+                (state, PrRole::Reviewer { .. }) => Self::Review(state),
+                (state, PrRole::Author) => Self::PullRequest(state),
             },
             Context::Slack(_) => Self::Slack,
             Context::Note(_) => Self::Note,
@@ -45,19 +47,26 @@ impl ContextIcon {
     }
 
     /// The text color of the app the context comes from, so rows show their
-    /// sources at a glance.
+    /// sources at a glance. Pull requests take GitHub's color for their
+    /// state instead: draft, open, merged, or closed.
     #[must_use]
     pub const fn app_class(self) -> &'static str {
         match self {
             Self::Ticket => "text-jira",
-            Self::PullRequest | Self::Review | Self::Merged => "text-github",
+            Self::PullRequest(state) | Self::Review(state) => match state {
+                PrState::Draft => "text-pr-draft",
+                PrState::Open => "text-pr-open",
+                PrState::Merged => "text-pr-merged",
+                PrState::Closed => "text-pr-closed",
+            },
+            Self::Merged => "text-pr-merged",
             Self::Slack => "text-slack",
             Self::Note => "text-note",
         }
     }
 }
 
-/// One icon on the third line of a sidebar row.
+/// One source icon on a collapsed work item row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowIcon {
     pub icon: ContextIcon,
@@ -89,64 +98,6 @@ fn row_icon(context: &Context, mine: bool) -> RowIcon {
         mine,
         label: status(context),
     }
-}
-
-/// What sits next to the key on the third sidebar line: a ticket key, else a
-/// pull request number and its author, else the person a Slack thread waits on.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Subject {
-    pub key: Option<String>,
-    pub person: Option<String>,
-}
-
-#[must_use]
-pub fn subject(thread: &Thread) -> Subject {
-    let contexts = || thread.contexts.iter().map(|context| &context.context);
-    let ticket_key = contexts().find_map(|context| match context {
-        Context::Ticket(ticket) => Some(ticket.key.to_string()),
-        Context::PullRequest(PullRequest { ticket, .. })
-        | Context::Slack(SlackThread { ticket, .. }) => ticket.as_ref().map(ToString::to_string),
-        Context::Note(_) => None,
-    });
-    if ticket_key.is_some() {
-        return Subject {
-            key: ticket_key,
-            person: None,
-        };
-    }
-    contexts()
-        .find_map(|context| match context {
-            Context::PullRequest(pr) => Some(Subject {
-                key: Some(format!("#{}", pr.number)),
-                person: matches!(pr.role, PrRole::Reviewer { .. }).then(|| pr.author.name.clone()),
-            }),
-            Context::Slack(slack) => Some(Subject {
-                key: None,
-                person: slack
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|message| !message.from_me)
-                    .map(|message| message.author.name.clone()),
-            }),
-            Context::Ticket(_) | Context::Note(_) => None,
-        })
-        .unwrap_or_default()
-}
-
-/// The muted second line of a sidebar row: the project, then the subject's
-/// key and person, joined by ` · `. A thread with none of them is a `Note`.
-#[must_use]
-pub fn row_subtitle(thread: &Thread) -> String {
-    let Subject { key, person } = subject(thread);
-    let parts: Vec<String> = [thread.project.clone(), key, person]
-        .into_iter()
-        .flatten()
-        .collect();
-    if parts.is_empty() {
-        return "Note".to_owned();
-    }
-    parts.join(" · ")
 }
 
 /// The muted status beside a context's name.
@@ -256,76 +207,6 @@ impl TodoSeen {
     }
 }
 
-/// Threads selected before and after the current one, for Back and Forward.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct History {
-    back: Vec<ThreadId>,
-    forward: Vec<ThreadId>,
-}
-
-impl History {
-    /// Records a selection made other than by Back or Forward, which drops
-    /// the threads ahead.
-    pub fn visit(&mut self, from: Option<ThreadId>, to: Option<&ThreadId>) {
-        if from.as_ref() == to {
-            return;
-        }
-        self.back.extend(from);
-        self.forward.clear();
-    }
-
-    #[must_use]
-    pub const fn can_go_back(&self) -> bool {
-        !self.back.is_empty()
-    }
-
-    #[must_use]
-    pub const fn can_go_forward(&self) -> bool {
-        !self.forward.is_empty()
-    }
-
-    /// The thread before `current`, skipping ones that no longer `exist`.
-    pub fn back(
-        &mut self,
-        current: Option<ThreadId>,
-        exists: impl Fn(&ThreadId) -> bool,
-    ) -> Option<ThreadId> {
-        step(&mut self.back, &mut self.forward, current, exists)
-    }
-
-    /// The thread after `current`, skipping ones that no longer `exist`.
-    pub fn forward(
-        &mut self,
-        current: Option<ThreadId>,
-        exists: impl Fn(&ThreadId) -> bool,
-    ) -> Option<ThreadId> {
-        step(&mut self.forward, &mut self.back, current, exists)
-    }
-}
-
-fn step(
-    from: &mut Vec<ThreadId>,
-    to: &mut Vec<ThreadId>,
-    current: Option<ThreadId>,
-    exists: impl Fn(&ThreadId) -> bool,
-) -> Option<ThreadId> {
-    let target = std::iter::from_fn(|| from.pop()).find(|id| exists(id))?;
-    to.extend(current);
-    Some(target)
-}
-
-/// The app and address that open a thread where it lives, from its first
-/// context. Notes live only in tocca.
-#[must_use]
-pub fn open_link(thread: &Thread) -> Option<(&'static str, &str)> {
-    match &thread.contexts.first()?.context {
-        Context::Ticket(ticket) => Some(("Jira", &ticket.url)),
-        Context::PullRequest(pr) => Some(("GitHub", &pr.url)),
-        Context::Slack(slack) => Some(("Slack", &slack.permalink)),
-        Context::Note(_) => None,
-    }
-}
-
 /// How long a pause starts a new group of messages under the same author.
 const MESSAGE_GROUP_GAP: SignedDuration = SignedDuration::from_mins(10);
 
@@ -341,7 +222,7 @@ pub fn starts_group(messages: &[Message], index: usize) -> bool {
         || message.at.duration_since(previous.at) > MESSAGE_GROUP_GAP
 }
 
-/// A Slack conversation as the thread panel shows it: the `earlier`
+/// A Slack conversation as an expanded item shows it: the `earlier`
 /// messages, then the unanswered `new` ones.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SlackHistory<'a> {
@@ -369,7 +250,7 @@ pub fn slack_history(slack: &SlackThread) -> SlackHistory<'_> {
     }
 }
 
-/// Threads sorted into the sidebar's sections.
+/// Threads sorted into the outline's sections.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Groups {
     /// Most recently updated first.
@@ -413,6 +294,20 @@ impl Groups {
     }
 }
 
+impl Groups {
+    /// The threads of `section`.
+    #[must_use]
+    pub fn section(&self, section: Section) -> &[Arc<Thread>] {
+        match section {
+            Section::Inbox => &self.inbox,
+            Section::Todo => &self.todo,
+            Section::Waiting => &self.waiting,
+            Section::Snoozed => &self.snoozed,
+            Section::Settled => &self.settled,
+        }
+    }
+}
+
 const fn mark_time(state: ThreadState) -> Option<Timestamp> {
     match state {
         ThreadState::Snoozed { until: at } | ThreadState::Settled { at } => Some(at),
@@ -420,7 +315,7 @@ const fn mark_time(state: ThreadState) -> Option<Timestamp> {
     }
 }
 
-/// Stable key for a context block inside the thread panel.
+/// Stable key for a context inside an expanded item.
 #[must_use]
 pub fn context_key(context: &Context) -> String {
     match context {
@@ -452,7 +347,299 @@ pub fn action_label(action: &Action) -> String {
     }
 }
 
-/// The sidebar's sync status: `Syncing…` while a refresh runs or a source
+/// The short key beside a work item's title: its ticket key, else the number
+/// of its first pull request.
+#[must_use]
+pub fn key(thread: &Thread) -> Option<String> {
+    let contexts = || thread.contexts.iter().map(|context| &context.context);
+    contexts()
+        .find_map(|context| match context {
+            Context::Ticket(ticket) => Some(ticket.key.to_string()),
+            Context::PullRequest(PullRequest { ticket, .. })
+            | Context::Slack(SlackThread { ticket, .. }) => {
+                ticket.as_ref().map(ToString::to_string)
+            }
+            Context::Note(_) => None,
+        })
+        .or_else(|| {
+            contexts().find_map(|context| match context {
+                Context::PullRequest(pr) => Some(format!("#{}", pr.number)),
+                _ => None,
+            })
+        })
+}
+
+/// The part of the outline on show. Search results replace it while a query
+/// is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Section {
+    #[default]
+    Inbox,
+    Todo,
+    Waiting,
+    Snoozed,
+    Settled,
+}
+
+impl Section {
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Inbox => "My work",
+            Self::Todo => "Todo",
+            Self::Waiting => "Waiting",
+            Self::Snoozed => "Snoozed",
+            Self::Settled => "Settled",
+        }
+    }
+}
+
+/// One tab of an expanded work item: a ticket, a pull request, a Slack
+/// conversation, or all of the item's notes together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    /// Stable across syncs, so a chosen tab survives them: the context key,
+    /// or `notes`.
+    pub key: String,
+    pub label: String,
+    pub icon: ContextIcon,
+    /// Nothing is left to do in it.
+    pub done: bool,
+    /// Indexes into the thread's contexts.
+    pub contexts: Vec<usize>,
+}
+
+const NOTES_TAB: &str = "notes";
+
+/// The tabs of an expanded work item, in thread order. Tabs that would share
+/// a label name their repository, channel, or ticket instead.
+#[must_use]
+pub fn tabs(thread: &Thread) -> Vec<Tab> {
+    let mut tabs: Vec<Tab> = Vec::new();
+    for (index, ThreadContext { context, turn }) in thread.contexts.iter().enumerate() {
+        if matches!(context, Context::Note(_))
+            && let Some(notes) = tabs.iter_mut().find(|tab| tab.key == NOTES_TAB)
+        {
+            notes.contexts.push(index);
+            "Notes".clone_into(&mut notes.label);
+            continue;
+        }
+        let (key, label) = match context {
+            Context::Ticket(_) => (context_key(context), "Jira".to_owned()),
+            Context::PullRequest(pr) => (context_key(context), format!("#{}", pr.number)),
+            Context::Slack(_) => (context_key(context), "Slack".to_owned()),
+            Context::Note(_) => (NOTES_TAB.to_owned(), "Note".to_owned()),
+        };
+        tabs.push(Tab {
+            key,
+            label,
+            icon: ContextIcon::for_context(context),
+            done: *turn == Turn::Done && !matches!(context, Context::Note(_)),
+            contexts: vec![index],
+        });
+    }
+    let labels: Vec<String> = tabs.iter().map(|tab| tab.label.clone()).collect();
+    for tab in &mut tabs {
+        let shared = labels.iter().filter(|label| **label == tab.label).count() > 1;
+        let first = tab
+            .contexts
+            .first()
+            .and_then(|&index| thread.contexts.get(index));
+        if let (true, Some(first)) = (shared, first) {
+            tab.label = long_label(&first.context);
+        }
+    }
+    tabs
+}
+
+fn long_label(context: &Context) -> String {
+    match context {
+        Context::Ticket(ticket) => ticket.key.to_string(),
+        Context::PullRequest(pr) => format!("{}#{}", repo_name(&pr.repo), pr.number),
+        Context::Slack(slack) => channel_label(slack),
+        Context::Note(_) => "Notes".to_owned(),
+    }
+}
+
+/// `acme/ledger-api` becomes `ledger-api`.
+#[must_use]
+pub fn repo_name(repo: &str) -> &str {
+    repo.rsplit('/').next().unwrap_or(repo)
+}
+
+fn channel_label(slack: &SlackThread) -> String {
+    match slack.kind {
+        ChannelKind::Channel => format!("#{}", slack.channel_name),
+        ChannelKind::DirectMessage | ChannelKind::Group => slack.channel_name.clone(),
+    }
+}
+
+/// The tab an expanded item shows: the one the user chose, while it still
+/// exists, else the most actionable one.
+#[must_use]
+pub fn active_tab(thread: &Thread, tabs: &[Tab], chosen: Option<&str>) -> usize {
+    if let Some(index) = chosen.and_then(|key| tabs.iter().position(|tab| tab.key == key)) {
+        return index;
+    }
+    let rank = |index: &usize| {
+        let context = thread.contexts.get(*index)?;
+        if context_action(&context.context, &thread.actions).is_some() {
+            return Some(0_u8);
+        }
+        Some(match context.turn {
+            Turn::Mine => 1,
+            Turn::New => 2,
+            Turn::Theirs => 3,
+            Turn::Done => 4,
+        })
+    };
+    tabs.iter()
+        .enumerate()
+        .min_by_key(|(_, tab)| {
+            tab.contexts
+                .iter()
+                .filter_map(rank)
+                .min()
+                .unwrap_or(u8::MAX)
+        })
+        .map_or(0, |(index, _)| index)
+}
+
+/// Where a context lives, for the line above its conversation.
+#[must_use]
+pub fn place(context: &Context) -> String {
+    match context {
+        Context::Ticket(ticket) => format!("{} · {}", ticket.key, ticket.summary),
+        Context::PullRequest(pr) => {
+            let place = format!("{}#{} · {}", repo_name(&pr.repo), pr.number, pr.title);
+            match pr.role {
+                PrRole::Reviewer { .. } => format!("{place} · {}", pr.author.name),
+                PrRole::Author => place,
+            }
+        }
+        Context::Slack(slack) => channel_label(slack),
+        Context::Note(_) => "Note".to_owned(),
+    }
+}
+
+/// The address that opens a context where it lives. Notes live only here.
+#[must_use]
+pub fn context_url(context: &Context) -> Option<&str> {
+    match context {
+        Context::Ticket(ticket) => Some(&ticket.url),
+        Context::PullRequest(pr) => Some(&pr.url),
+        Context::Slack(slack) => Some(&slack.permalink),
+        Context::Note(_) => None,
+    }
+}
+
+/// What a work item's row says is next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextStep {
+    pub text: String,
+    /// The step is the user's, so it stands out.
+    pub mine: bool,
+}
+
+/// The user's next step on `thread`: its one-click fix, else what its most
+/// pressing context asks of them. Other threads say what they wait for or
+/// until when they are snoozed.
+#[must_use]
+pub fn next_step(thread: &Thread, now: Timestamp, zone: &TimeZone) -> Option<NextStep> {
+    let muted = |text: String| Some(NextStep { text, mine: false });
+    match thread.state {
+        ThreadState::Snoozed { until } => {
+            return muted(format!("Until {}", time::day(until, now, zone, true)));
+        }
+        ThreadState::Settled { at } => {
+            return muted(format!("Settled {}", time::day(at, now, zone, false)));
+        }
+        ThreadState::Inbox | ThreadState::Todo | ThreadState::Waiting => {}
+    }
+    if let Some(action) = thread.actions.first() {
+        return Some(NextStep {
+            text: action_label(action),
+            mine: true,
+        });
+    }
+    let with_turn = |turn: Turn| thread.contexts.iter().find(|context| context.turn == turn);
+    if let Some(context) = with_turn(Turn::Mine).or_else(|| with_turn(Turn::New)) {
+        return Some(NextStep {
+            text: step(&context.context, context.turn),
+            mine: true,
+        });
+    }
+    with_turn(Turn::Theirs).and_then(|context| muted(status(&context.context)))
+}
+
+fn step(context: &Context, turn: Turn) -> String {
+    match context {
+        Context::Ticket(ticket) if turn == Turn::New => format!("Start {}", ticket.key),
+        Context::Ticket(ticket) => format!("Continue {}", ticket.key),
+        Context::PullRequest(pr) => pull_request_step(pr),
+        Context::Slack(slack) => unanswered(slack).last().map_or_else(
+            || format!("Reply in {}", channel_label(slack)),
+            |message| format!("Reply to {}", message.author.name),
+        ),
+        Context::Note(_) => "Note".to_owned(),
+    }
+}
+
+fn pull_request_step(pr: &PullRequest) -> String {
+    let number = pr.number;
+    if matches!(pr.role, PrRole::Reviewer { .. }) {
+        return format!("Review #{number}");
+    }
+    let replying_to = pr.unanswered.iter().rev().find(|message| !message.from_me);
+    match (pr.review, pr.checks, replying_to, pr.state) {
+        (ReviewDecision::ChangesRequested, ..) => format!("Address review on #{number}"),
+        (_, Checks::Failing, ..) => format!("Fix checks on #{number}"),
+        (_, _, Some(message), _) => format!("Reply to {}", message.author.name),
+        (_, _, _, PrState::Draft) => format!("Finish draft #{number}"),
+        (ReviewDecision::Approved, ..) => format!("Merge #{number}"),
+        _ => format!("Follow up on #{number}"),
+    }
+}
+
+/// Whether `thread` mentions `query`, ignoring case, in its title, project,
+/// keys, people, or text.
+#[must_use]
+pub fn matches(thread: &Thread, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let found = |text: &str| text.to_lowercase().contains(&query);
+    let in_messages = |messages: &[Message]| {
+        messages
+            .iter()
+            .any(|message| found(&message.author.name) || found(&message.text))
+    };
+    found(&thread.title)
+        || thread.project.as_deref().is_some_and(found)
+        || thread
+            .contexts
+            .iter()
+            .any(|context| match &context.context {
+                Context::Ticket(ticket) => {
+                    found(ticket.key.as_str())
+                        || found(&ticket.summary)
+                        || found(&ticket.discussion.description)
+                        || in_messages(&ticket.discussion.comments)
+                }
+                Context::PullRequest(pr) => {
+                    found(&format!("#{}", pr.number))
+                        || found(&pr.repo)
+                        || found(&pr.title)
+                        || found(&pr.author.name)
+                        || in_messages(&pr.unanswered)
+                }
+                Context::Slack(slack) => found(&slack.channel_name) || in_messages(&slack.messages),
+                Context::Note(note) => found(&note.text),
+            })
+}
+
+/// The outline's sync status: `Syncing…` while a refresh runs or a source
 /// has not synced yet, the sources whose last sync failed, or the age of the
 /// oldest sync. `None` when no source is configured.
 #[must_use]
@@ -500,18 +687,6 @@ pub fn sync_errors(sources: &[SourceStatus]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// What the right edge of a collapsed-group row shows.
-#[must_use]
-pub fn group_label(thread: &Thread, now: Timestamp, zone: &TimeZone) -> String {
-    match thread.state {
-        ThreadState::Inbox | ThreadState::Todo | ThreadState::Waiting => {
-            time::age(thread.updated_at, now)
-        }
-        ThreadState::Snoozed { until } => time::day(until, now, zone, true),
-        ThreadState::Settled { at } => time::day(at, now, zone, false),
-    }
 }
 
 /// Which of two identical CSS animations an element runs. Switching from one
@@ -570,7 +745,7 @@ impl<T: PartialEq> Replay<T> {
     }
 }
 
-/// The Undo toast at the bottom of the sidebar. A hidden toast keeps its text
+/// The Undo toast at the bottom of the window. A hidden toast keeps its text
 /// so it can fade out with it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Toast {
@@ -716,47 +891,6 @@ mod tests {
         assert_eq!(assert_ok!(serde_json::from_str::<TodoSeen>(&json)), seen);
     }
 
-    fn ticket_id(key: &str) -> ThreadId {
-        ThreadId::for_ticket(&assert_some!(crate::domain::TicketKey::parse(key)))
-    }
-
-    #[test]
-    fn history_steps_back_and_forward_over_visited_threads() {
-        let (first, second, third) = (ticket_id("OPS-1"), ticket_id("OPS-2"), ticket_id("OPS-3"));
-        let mut history = History::default();
-        history.visit(Some(first.clone()), Some(&second));
-        history.visit(Some(second.clone()), Some(&third));
-        history.visit(Some(third.clone()), Some(&third));
-
-        assert_eq!(
-            history.back(Some(third.clone()), |_| true),
-            Some(second.clone())
-        );
-        assert_eq!(
-            history.forward(Some(second.clone()), |_| true),
-            Some(third.clone())
-        );
-        assert!(!history.can_go_forward());
-
-        // A gone thread is skipped, and a new selection drops the way forward.
-        assert_eq!(
-            history.back(Some(third.clone()), |id| id != &second),
-            Some(first.clone())
-        );
-        history.visit(Some(first), Some(&second));
-        assert!(!history.can_go_forward());
-        assert!(history.can_go_back());
-    }
-
-    #[test]
-    fn history_without_an_earlier_thread_stays_put() {
-        let only = ticket_id("OPS-1");
-        let mut history = History::default();
-        history.visit(None, Some(&only));
-        assert_eq!(history.back(Some(only), |_| true), None);
-        assert!(!history.can_go_forward());
-    }
-
     #[rstest]
     #[case::first_message(&[("pat", "12:00")], 0, true)]
     #[case::same_author_soon_after(&[("pat", "12:00"), ("pat", "12:09")], 1, false)]
@@ -784,33 +918,95 @@ mod tests {
     }
 
     #[test]
-    fn ticket_threads_show_the_key_and_review_threads_the_author() {
+    fn tabs_give_each_context_one_and_share_one_for_notes() {
+        let mut thread = fixture("Payment holds API");
+        let tab_labels = |thread: &Thread| -> Vec<String> {
+            tabs(thread).into_iter().map(|tab| tab.label).collect()
+        };
+        assert_eq!(tab_labels(&thread), ["Jira", "#214", "Slack", "Note"]);
+
+        let mut note = assert_some!(thread.contexts.last()).clone();
+        if let Context::Note(text) = &mut note.context {
+            text.id = NoteId("n-second".to_owned());
+        }
+        let mut other_pr = assert_some!(thread.contexts.get(1)).clone();
+        if let Context::PullRequest(pr) = &mut other_pr.context {
+            pr.repo = "acme/portal-web".to_owned();
+        }
+        thread.contexts.extend([note, other_pr]);
+        let all = tabs(&thread);
         assert_eq!(
-            subject(&fixture("Payment holds API")),
-            Subject {
-                key: Some("ORB-2108".to_owned()),
-                person: None
-            }
+            tab_labels(&thread),
+            ["Jira", "ledger-api#214", "Slack", "Notes", "portal-web#214"]
         );
-        assert_eq!(
-            subject(&fixture("Retry failed webhook deliveries")),
-            Subject {
-                key: Some("#88".to_owned()),
-                person: Some("Edgars".to_owned())
-            }
-        );
-        assert_eq!(
-            subject(&fixture("Should the welcome email wait until KYC passes?")).person,
-            Some("Dace".to_owned())
-        );
+        assert_eq!(assert_some!(all.get(3)).contexts, [3, 4]);
+    }
+
+    #[test]
+    fn the_open_tab_is_the_chosen_one_while_it_exists_else_the_most_actionable() {
+        let mut thread = fixture("Payment holds API");
+        let all = tabs(&thread);
+        let pr_tab = assert_some!(all.get(1)).key.clone();
+        assert_eq!(active_tab(&thread, &all, Some(&pr_tab)), 1);
+        assert_eq!(active_tab(&thread, &all, Some("pr:gone#1")), 0);
+
+        // Without its one-click fixes, the ticket waits on others and the
+        // pull request is the user's move.
+        thread.actions.clear();
+        if let Some(ticket) = thread.contexts.first_mut() {
+            ticket.turn = Turn::Theirs;
+        }
+        assert_eq!(active_tab(&thread, &tabs(&thread), None), 1);
     }
 
     #[rstest]
-    #[case::ticket("Payment holds API", "ledger-api · ORB-2108")]
-    #[case::review("Retry failed webhook deliveries", "notify-service · #88 · Edgars")]
-    #[case::note("Dace, QA environment data", "Note")]
-    fn row_subtitles_join_project_key_and_person(#[case] title: &str, #[case] expected: &str) {
-        assert_eq!(row_subtitle(&fixture(title)), expected);
+    #[case::one_click_fix("Payment holds API", Some(("Move to In review", true)))]
+    #[case::review("Retry failed webhook deliveries", Some(("Review #88", true)))]
+    #[case::unanswered_slack("Can you check the EE VAT rounding case?", Some(("Reply to Anete", true)))]
+    #[case::waiting("Bulk export endpoint", Some(("In review", false)))]
+    fn next_steps_name_the_users_move_or_what_is_awaited(
+        #[case] title: &str,
+        #[case] expected: Option<(&str, bool)>,
+    ) {
+        let step = next_step(&fixture(title), ts("2026-12-10T12:00:00Z"), &TimeZone::UTC);
+        assert_eq!(
+            step.as_ref().map(|step| (step.text.as_str(), step.mine)),
+            expected
+        );
+    }
+
+    #[test]
+    fn snoozed_items_say_until_when() {
+        let step = assert_some!(next_step(
+            &fixture("Dace, QA environment data"),
+            ts("2026-12-10T12:00:00Z"),
+            &TimeZone::UTC
+        ));
+        assert!(step.text.starts_with("Until ") && !step.mine, "{step:?}");
+    }
+
+    #[rstest]
+    #[case::ticket_key("orb-2108", true)]
+    #[case::review_comment_author("Rihards", true)]
+    #[case::message_text("sek accounts", true)]
+    #[case::channel("proj-payments", true)]
+    #[case::blank("  ", true)]
+    #[case::elsewhere("KYC", false)]
+    fn search_matches_titles_keys_people_and_text(#[case] query: &str, #[case] expected: bool) {
+        assert_eq!(matches(&fixture("Payment holds API"), query), expected);
+    }
+
+    #[test]
+    fn keys_prefer_the_ticket_then_the_pull_request() {
+        assert_eq!(
+            key(&fixture("Payment holds API")).as_deref(),
+            Some("ORB-2108")
+        );
+        assert_eq!(
+            key(&fixture("Retry failed webhook deliveries")).as_deref(),
+            Some("#88")
+        );
+        assert_eq!(key(&fixture("Dace, QA environment data")), None);
     }
 
     #[test]
@@ -874,6 +1070,27 @@ mod tests {
             lit,
             [(ContextIcon::Ticket, true), (ContextIcon::Merged, false)]
         );
+    }
+
+    #[rstest]
+    #[case::draft(PrState::Draft, PrRole::Author, "text-pr-draft")]
+    #[case::open(PrState::Open, PrRole::Author, "text-pr-open")]
+    #[case::open_review(PrState::Open, PrRole::Reviewer { requested: true }, "text-pr-open")]
+    #[case::merged(PrState::Merged, PrRole::Author, "text-pr-merged")]
+    #[case::closed(PrState::Closed, PrRole::Reviewer { requested: false }, "text-pr-closed")]
+    fn pull_request_icons_take_the_color_of_their_state(
+        #[case] state: PrState,
+        #[case] role: PrRole,
+        #[case] expected: &str,
+    ) {
+        let thread = fixture("Payment holds API");
+        let mut context = assert_some!(thread.contexts.get(1)).context.clone();
+        let Context::PullRequest(pr) = &mut context else {
+            panic!("expected a pull request");
+        };
+        pr.state = state;
+        pr.role = role;
+        assert_eq!(ContextIcon::for_context(&context).app_class(), expected);
     }
 
     #[test]
@@ -1095,6 +1312,7 @@ mod tests {
 
         const ITERATIONS: usize = 500;
         let threads = bench_threads_200();
+        let now = ts("2026-12-11T10:00:00Z");
 
         for _ in 0..20 {
             std::hint::black_box(Groups::of(&threads));
@@ -1113,9 +1331,10 @@ mod tests {
         for _ in 0..ITERATIONS {
             let start = Instant::now();
             for thread in threads.iter().take(50) {
-                std::hint::black_box(subject(thread));
+                std::hint::black_box(key(thread));
                 std::hint::black_box(row_icons(thread));
-                std::hint::black_box(crate::ui::badge::Badge::for_thread(thread));
+                std::hint::black_box(next_step(thread, now, &TimeZone::UTC));
+                std::hint::black_box(tabs(thread));
             }
             row_prep_50.push(start.elapsed());
         }

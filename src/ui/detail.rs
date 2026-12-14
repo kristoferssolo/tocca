@@ -1,8 +1,9 @@
-//! The selected thread: its contexts and a note composer.
+//! An expanded work item: its contexts' conversations, a note composer,
+//! and the standup draft.
 
 use crate::{
     api::StandupDraft,
-    domain::{Action, Context, Discussion, Message, Note, SlackThread, ThreadId},
+    domain::{Action, Context, Discussion, Message, Note, SlackThread, ThreadId, Turn},
     mrkdwn::{self, Block, Span},
     ui::{
         AppState, Standup,
@@ -14,103 +15,59 @@ use crate::{
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
 
+/// One context of an expanded item: where it lives and its status, then its
+/// conversation. `show_icon` marks the source when no tab names it.
 #[component]
-pub fn ThreadPanel() -> Element {
-    let state = use_context::<AppState>();
-    // Memoize the selected Arc<Thread> so updates to unrelated threads in
-    // state.inbox short-circuit via Arc::ptr_eq and skip re-rendering the panel.
-    let selected_thread = use_memo(move || state.selected_thread());
-    let thread = selected_thread();
-    let target = thread.as_ref().map(|thread| thread.id.clone());
-    let standup = state.standup.read().clone();
-    let scroll_key = target.as_ref().map(ThreadId::to_string);
-    if standup != Standup::Closed {
+pub fn ContextPanel(
+    context: Context,
+    turn: Turn,
+    action: Option<Action>,
+    show_icon: bool,
+) -> Element {
+    let icon = ContextIcon::for_context(&context);
+    if let Context::Note(note) = context {
         return rsx! {
-            main { class: "fade-in flex min-w-0 flex-1 flex-col bg-canvas",
-                StandupPanel { standup }
-            }
+            NoteRow { icon, note, show_icon }
         };
     }
-    rsx! {
-        main { class: "flex min-w-0 flex-1 flex-col bg-canvas",
-            // `thread-scroll.js` keeps each thread's scroll position by this key.
-            div {
-                class: "min-h-0 flex-1 overflow-y-auto",
-                "data-scroll-key": scroll_key,
-                if let Some(thread) = thread {
-                    div { class: "mx-auto max-w-[720px] space-y-7 px-10 pt-7 pb-6",
-                        for context in &thread.contexts {
-                            ContextBlock {
-                                key: "{view::context_key(&context.context)}",
-                                context: context.context.clone(),
-                                action: view::context_action(&context.context, &thread.actions).cloned(),
-                            }
-                        }
-                    }
-                }
-            }
-            Composer { key: "{target:?}", target }
+    let header = rsx! {
+        ContextHeader {
+            icon,
+            place: view::place(&context),
+            url: view::context_url(&context).map(ToOwned::to_owned),
+            status: view::status(&context),
+            done: turn == Turn::Done,
+            action,
+            show_icon,
         }
-    }
-}
-
-#[component]
-fn ContextBlock(context: Context, action: Option<Action>) -> Element {
-    let icon = ContextIcon::for_context(&context);
-    let status = view::status(&context);
+    };
     match context {
         Context::Ticket(ticket) => rsx! {
             div {
-                ContextHeader {
-                    icon,
-                    name: ticket.key.to_string(),
-                    url: ticket.url.clone(),
-                    mono: true,
-                    status,
-                    action,
-                }
+                {header}
                 TicketDiscussion { discussion: ticket.discussion, url: ticket.url }
             }
         },
-        Context::PullRequest(pr) => {
-            let repo = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
-            rsx! {
-                div {
-                    ContextHeader {
-                        icon,
-                        name: format!("{repo}#{}", pr.number),
-                        url: pr.url,
-                        mono: true,
-                        status,
-                        action,
-                    }
-                    Messages { messages: pr.unanswered, ruled: false }
-                }
+        Context::PullRequest(pr) => rsx! {
+            div {
+                {header}
+                Messages { messages: pr.unanswered, ruled: false }
             }
-        }
+        },
         Context::Slack(slack) => rsx! {
             div {
-                ContextHeader {
-                    icon,
-                    name: slack.channel_name.clone(),
-                    url: slack.permalink.clone(),
-                    mono: false,
-                    status,
-                    action,
-                }
+                {header}
                 SlackConversation { slack }
             }
         },
-        Context::Note(note) => rsx! {
-            NoteRow { icon, note }
-        },
+        Context::Note(_) => rsx! {},
     }
 }
 
 /// A note with Edit and Delete on hover; Edit swaps the text for an input
 /// that saves on Enter and cancels on Escape.
 #[component]
-fn NoteRow(icon: ContextIcon, note: Note) -> Element {
+fn NoteRow(icon: ContextIcon, note: Note, show_icon: bool) -> Element {
     let state = use_context::<AppState>();
     let mut draft = use_signal(|| None::<String>);
     let day = time::day(
@@ -123,9 +80,11 @@ fn NoteRow(icon: ContextIcon, note: Note) -> Element {
     let delete_id = note.id.clone();
     let original = note.text.clone();
     rsx! {
-        div { class: "group flex min-h-[26px] items-center gap-2.5 text-muted",
-            span { class: icon.app_class(),
-                Icon { glyph: icon.into() }
+        div { class: "group flex min-h-[28px] items-center gap-2.5 pt-2 text-muted",
+            if show_icon {
+                span { class: icon.app_class(),
+                    Icon { glyph: icon.into() }
+                }
             }
             if let Some(text) = draft() {
                 input {
@@ -146,7 +105,7 @@ fn NoteRow(icon: ContextIcon, note: Note) -> Element {
                     },
                 }
             } else {
-                span { class: "min-w-0 flex-1", "{note.text}" }
+                span { class: "min-w-0 flex-1 text-text [overflow-wrap:anywhere]", "{note.text}" }
                 span { class: "invisible flex items-center group-focus-within:visible group-hover:visible",
                     button {
                         r#type: "button",
@@ -167,34 +126,44 @@ fn NoteRow(icon: ContextIcon, note: Note) -> Element {
     }
 }
 
-/// Icon, linked name, muted status, and the context's one-click fix.
+/// Where a context lives, linked to it, then its status and one-click fix.
 #[component]
 fn ContextHeader(
     icon: ContextIcon,
-    name: String,
-    url: String,
-    mono: bool,
+    place: String,
+    url: Option<String>,
     status: String,
+    done: bool,
     action: Option<Action>,
+    show_icon: bool,
 ) -> Element {
     let state = use_context::<AppState>();
     let pending = action.is_some() && *state.pending_action.read() == action;
     rsx! {
-        div { class: "flex min-h-[28px] items-center gap-2.5",
-            span { class: icon.app_class(),
-                Icon { glyph: icon.into() }
+        div { class: "flex min-h-[28px] flex-wrap items-center gap-x-2 gap-y-1 pt-3 text-xs text-muted",
+            if show_icon {
+                span { class: icon.app_class(),
+                    Icon { glyph: icon.into() }
+                }
             }
-            a {
-                class: "font-semibold text-text hover:underline",
-                class: if mono { "font-mono text-xs" },
-                href: "{url}",
-                "{name}"
+            if let Some(url) = url {
+                a {
+                    class: "min-w-0 truncate hover:text-text hover:underline",
+                    href: "{url}",
+                    "{place}"
+                }
+            } else {
+                span { class: "min-w-0 truncate", "{place}" }
             }
-            span { class: "truncate text-muted", "{status}" }
+            span {
+                class: "ml-auto whitespace-nowrap",
+                class: if done { "text-ok" },
+                "{status}"
+            }
             if let Some(action) = action {
                 button {
                     r#type: "button",
-                    class: "btn btn-primary ml-auto",
+                    class: "btn btn-primary btn-small",
                     disabled: pending,
                     onclick: move |_| state.perform(action.clone()),
                     if pending {
@@ -208,25 +177,34 @@ fn ContextHeader(
     }
 }
 
+/// A ticket's description in mrkdwn. Renders nothing when it is empty.
+#[component]
+fn Description(text: String) -> Element {
+    let blocks = mrkdwn::parse(&text);
+    if blocks.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "flex max-w-[75ch] flex-col gap-1.5 pt-3 text-[14px] leading-[1.6] [overflow-wrap:anywhere]",
+            for (index, block) in blocks.into_iter().enumerate() {
+                MessageBlock { key: "{index}", block }
+            }
+        }
+    }
+}
+
 /// A ticket's description, then its latest comments below a rule, with a
 /// link to the ticket standing in for older ones.
 #[component]
 fn TicketDiscussion(discussion: Discussion, url: String) -> Element {
-    let blocks = mrkdwn::parse(&discussion.description);
-    let described = !blocks.is_empty();
+    let described = !discussion.description.trim().is_empty();
     let earlier = match discussion.earlier {
         0 => None,
         1 => Some("1 earlier comment in Jira".to_owned()),
         count => Some(format!("{count} earlier comments in Jira")),
     };
     rsx! {
-        if described {
-            div { class: "flex flex-col gap-1.5 pt-3 text-[14px] leading-[1.6] [overflow-wrap:anywhere]",
-                for (index, block) in blocks.into_iter().enumerate() {
-                    MessageBlock { key: "{index}", block }
-                }
-            }
-        }
+        Description { text: discussion.description }
         if let Some(earlier) = earlier {
             a {
                 class: "block pt-4 text-xs text-muted hover:text-text",
@@ -242,7 +220,8 @@ fn TicketDiscussion(discussion: Discussion, url: String) -> Element {
 }
 
 /// Messages under their context: a pull request's unanswered review
-/// comments or a ticket's comments. `ruled` draws a rule above the first.
+/// comments or a ticket's comments. `ruled` draws a rule above the first,
+/// to set them apart from a description.
 #[component]
 fn Messages(messages: Vec<Message>, ruled: bool) -> Element {
     let now = Timestamp::now();
@@ -452,12 +431,13 @@ fn Spans(spans: Vec<Span>) -> Element {
     }
 }
 
-/// Adds a note to the selected thread, or starts a note thread when nothing
-/// is selected.
+/// Adds a note to `target`, or starts a note thread without one. Escape
+/// closes the new-note composer.
 #[component]
-fn Composer(target: Option<ThreadId>) -> Element {
+pub fn Composer(target: Option<ThreadId>) -> Element {
     let state = use_context::<AppState>();
     let mut text = use_signal(String::new);
+    let new_note = target.is_none();
     let placeholder = if target.is_some() {
         "Add a note"
     } else {
@@ -480,29 +460,30 @@ fn Composer(target: Option<ThreadId>) -> Element {
         }
     });
     rsx! {
-        div { class: "mx-auto w-full max-w-[720px] px-10 pb-[18px]",
-            div { class: "flex items-center gap-2 rounded-lg border border-border-strong bg-control py-1.5 pr-1.5 pl-3",
-                input {
-                    class: "min-w-0 flex-1 bg-transparent py-1 text-text outline-none placeholder:text-muted",
-                    aria_label: placeholder,
-                    placeholder,
-                    autofocus: target.is_none(),
-                    value: "{text}",
-                    oninput: move |event| text.set(event.value()),
-                    onkeydown: move |event| {
-                        if event.key() == Key::Enter {
-                            submit.call(());
-                        }
-                    },
-                }
-                button {
-                    r#type: "button",
-                    class: "btn-icon",
-                    "data-tip": "Save note",
-                    aria_label: "Save note",
-                    onclick: move |_| submit.call(()),
-                    Icon { glyph: Glyph::ArrowUp }
-                }
+        div { class: "flex min-w-[200px] flex-1 items-center gap-2 rounded-md border border-border-strong bg-control py-0.5 pr-0.5 pl-2.5",
+            input {
+                class: "min-w-0 flex-1 bg-transparent py-1 text-text outline-none placeholder:text-muted",
+                aria_label: placeholder,
+                placeholder,
+                autofocus: target.is_none(),
+                value: "{text}",
+                oninput: move |event| text.set(event.value()),
+                onkeydown: move |event| match event.key() {
+                    Key::Enter => submit.call(()),
+                    Key::Escape if new_note => {
+                        let mut composing = state.composing;
+                        composing.set(false);
+                    }
+                    _ => {}
+                },
+            }
+            button {
+                r#type: "button",
+                class: "btn-icon",
+                "data-tip": "Save note",
+                aria_label: "Save note",
+                onclick: move |_| submit.call(()),
+                Icon { glyph: Glyph::ArrowUp }
             }
         }
     }
@@ -510,7 +491,7 @@ fn Composer(target: Option<ThreadId>) -> Element {
 
 /// The standup draft, ready to copy. It is never posted anywhere.
 #[component]
-fn StandupPanel(standup: Standup) -> Element {
+pub fn StandupPanel(standup: Standup) -> Element {
     let state = use_context::<AppState>();
     let mut copied = use_signal(|| false);
     let draft = match standup {
@@ -519,42 +500,44 @@ fn StandupPanel(standup: Standup) -> Element {
     };
     let text = draft.as_ref().map(StandupDraft::text);
     rsx! {
-        div { class: "mx-auto flex w-full max-w-[720px] items-center gap-2.5 px-10 pt-7 pb-2",
-            h1 { class: "text-xl font-semibold tracking-[-0.01em] text-text", "Standup draft" }
-            span { class: "ml-auto flex items-center gap-1.5",
-                if let Some(text) = text {
+        section {
+            class: "fade-in work-detail mb-4 ml-1.5",
+            aria_label: "Standup draft",
+            div { class: "flex items-center gap-2.5 pb-1",
+                h2 { class: "font-semibold text-text", "Standup draft" }
+                span { class: "ml-auto flex items-center gap-1.5",
+                    if let Some(text) = text {
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            onclick: move |_| {
+                                let text = text.clone();
+                                async move {
+                                    let eval = document::eval(COPY_SCRIPT);
+                                    let done = eval.send(text).is_ok()
+                                        && eval.join::<bool>().await.unwrap_or(false);
+                                    copied.set(done);
+                                }
+                            },
+                            if copied() {
+                                "Copied"
+                            } else {
+                                "Copy"
+                            }
+                        }
+                    }
                     button {
                         r#type: "button",
                         class: "btn",
                         onclick: move |_| {
-                            let text = text.clone();
-                            async move {
-                                let eval = document::eval(COPY_SCRIPT);
-                                let done = eval.send(text).is_ok()
-                                    && eval.join::<bool>().await.unwrap_or(false);
-                                copied.set(done);
-                            }
+                            let mut standup = state.standup;
+                            standup.set(Standup::Closed);
                         },
-                        if copied() {
-                            "Copied"
-                        } else {
-                            "Copy"
-                        }
+                        "Close"
                     }
                 }
-                button {
-                    r#type: "button",
-                    class: "btn",
-                    onclick: move |_| {
-                        let mut standup = state.standup;
-                        standup.set(Standup::Closed);
-                    },
-                    "Close"
-                }
             }
-        }
-        div { class: "min-h-0 flex-1 overflow-y-auto",
-            div { class: "mx-auto max-w-[720px] space-y-5 px-10 pt-5 pb-6",
+            div { class: "max-w-[75ch] space-y-3 pt-2",
                 match draft {
                     None => rsx! {
                         p { class: "text-muted", "Drafting…" }

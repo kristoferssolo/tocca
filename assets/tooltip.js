@@ -3,7 +3,7 @@
  * hover or at once on keyboard focus. `data-tip-side` picks the side (top,
  * right, bottom or left; top by default) and the tooltip flips to the
  * opposite side when it would leave the window. One fixed element serves
- * every trigger, so the sidebar's scroll area cannot clip it.
+ * every trigger, so the outline's scroll area cannot clip it.
  *
  * Once a tooltip has shown, moving to another trigger shows the next one at
  * once, as t3code's shared tooltip does.

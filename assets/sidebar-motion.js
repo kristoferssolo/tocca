@@ -304,9 +304,14 @@
         node instanceof Element && (node.matches("[data-motion-list]") || node.querySelector("[data-motion-list]")),
     );
 
+  // Only rows entering, leaving, or reordering animate. A change inside a row,
+  // such as an item expanding, records the new layout without moving rows.
+  const changesRows = (record) => record.target instanceof Element && record.target.matches("[data-motion-list]");
+
   const start = () => {
     new MutationObserver((records) => {
-      if (records.some((record) => !onlyGhosts(record) && touchesList(record))) update(true);
+      const relevant = records.filter((record) => !onlyGhosts(record) && touchesList(record));
+      if (relevant.length > 0) update(relevant.some(changesRows));
     }).observe(document.body, { childList: true, subtree: true });
     // A resize can rewrap rows; record the new layout without animating it.
     window.addEventListener("resize", () => update(false), { passive: true });

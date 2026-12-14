@@ -1,13 +1,12 @@
-//! The main screen: a sidebar of threads and the selected thread's contexts.
+//! The main screen: the user's work as an outline whose items expand in place.
 
 // `#[component]` derives `Props`, which emits an empty enum for every
 // component and trips this lint.
 #![allow(clippy::empty_enums)]
 
-mod badge;
+mod detail;
 mod icons;
-mod sidebar;
-mod thread_panel;
+mod outline;
 mod time;
 mod title_bar;
 mod view;
@@ -16,21 +15,24 @@ use crate::{
     api::{self, Inbox, StandupDraft},
     domain::{Action, NoteId, Thread, ThreadId, ThreadState},
     ui::{
-        sidebar::Sidebar,
-        thread_panel::ThreadPanel,
+        outline::Outline,
         title_bar::TitleBar,
-        view::{History, Phase, Replay, Toast, TodoSeen},
+        view::{Phase, Replay, Section, Toast, TodoSeen},
     },
 };
 use dioxus::{core::spawn_forever, prelude::*};
 use jiff::{Timestamp, tz::TimeZone};
-use std::{cell::RefCell, future::Future, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    future::Future,
+    rc::Rc,
+};
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const SIDEBAR_MOTION_JS: Asset = asset!("/assets/sidebar-motion.js");
 const TOOLTIP_JS: Asset = asset!("/assets/tooltip.js");
-const THREAD_SCROLL_JS: Asset = asset!("/assets/thread-scroll.js");
 
 /// Where the webview keeps [`TodoSeen`], so it lasts across restarts.
 const LOAD_TODO_SEEN_SCRIPT: &str =
@@ -51,7 +53,6 @@ pub fn App() -> Element {
         document::Stylesheet { href: TAILWIND_CSS }
         document::Script { src: SIDEBAR_MOTION_JS }
         document::Script { src: TOOLTIP_JS }
-        document::Script { src: THREAD_SCROLL_JS }
         match inbox() {
             None => rsx! {},
             Some(Ok(inbox)) => rsx! {
@@ -64,7 +65,7 @@ pub fn App() -> Element {
     }
 }
 
-/// What the thread panel shows instead of a thread while a standup is open
+/// The standup draft above the outline
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Standup {
     Closed,
@@ -72,17 +73,24 @@ enum Standup {
     Ready(StandupDraft),
 }
 
-/// State shared by the sidebar and the thread panel. The server owns the
-/// threads; every change goes through a server function and comes back as a
-/// newer [`Inbox`].
+/// State shared by the outline's parts. The server owns the threads; every
+/// change goes through a server function and comes back as a newer [`Inbox`].
 ///
 /// Requests run on the root scope so that a row disappearing mid-request does
 /// not cancel the change it asked for.
 #[derive(Clone, Copy)]
 struct AppState {
     inbox: Signal<Inbox>,
-    /// `None` shows an empty panel whose composer starts a new note thread.
-    selected: Signal<Option<ThreadId>>,
+    /// Expanded items. Ids outlive syncs, so an item that leaves and comes
+    /// back opens as it was.
+    expanded: Signal<HashSet<ThreadId>>,
+    /// The tab the user chose in each item, by [`view::Tab::key`]
+    tabs: Signal<HashMap<ThreadId, String>>,
+    section: Signal<Section>,
+    /// `Some` while the search bar is open
+    query: Signal<Option<String>>,
+    /// The new-note composer is open
+    composing: Signal<bool>,
     /// The last failed request, cleared by the next one that succeeds
     notice: Signal<Option<String>>,
     /// A refresh the user asked for is running
@@ -91,19 +99,84 @@ struct AppState {
     pending_action: Signal<Option<Action>>,
     standup: Signal<Standup>,
     toast: Signal<Toast>,
-    sidebar_open: Signal<bool>,
-    /// Threads selected before and after this one, for Back and Forward
-    history: Signal<History>,
     /// `None` until it loads from the webview's storage
     todo_seen: Signal<Option<TodoSeen>>,
 }
 
+/// Creates the shared state with the most recent inbox item expanded.
+fn use_app_state(inbox: Inbox) -> AppState {
+    let expanded = use_signal(|| {
+        inbox
+            .threads
+            .iter()
+            .filter(|thread| thread.state == ThreadState::Inbox)
+            .max_by_key(|thread| thread.updated_at)
+            .map(|thread| thread.id.clone())
+            .into_iter()
+            .collect::<HashSet<ThreadId>>()
+    });
+    let inbox = use_signal(|| inbox);
+    let tabs = use_signal(HashMap::new);
+    let section = use_signal(Section::default);
+    let query = use_signal(|| None);
+    let composing = use_signal(|| false);
+    let notice = use_signal(|| None);
+    let syncing = use_signal(|| false);
+    let pending_action = use_signal(|| None);
+    let standup = use_signal(|| Standup::Closed);
+    let toast = use_signal(Toast::default);
+    let todo_seen = use_signal(|| None);
+    use_context_provider(|| AppState {
+        inbox,
+        expanded,
+        tabs,
+        section,
+        query,
+        composing,
+        notice,
+        syncing,
+        pending_action,
+        standup,
+        toast,
+        todo_seen,
+    })
+}
+
 impl AppState {
-    fn select(mut self, id: Option<ThreadId>) {
-        let from = self.selected.peek().clone();
-        self.history.write().visit(from, id.as_ref());
-        self.selected.set(id);
-        self.standup.set(Standup::Closed);
+    /// Expands or collapses an item. Expanding a Todo item clears its dot.
+    fn toggle(mut self, id: &ThreadId) {
+        let opened = {
+            let mut expanded = self.expanded.write();
+            !expanded.remove(id) && expanded.insert(id.clone())
+        };
+        if !opened {
+            return;
+        }
+        let thread = self
+            .inbox
+            .peek()
+            .threads
+            .iter()
+            .find(|thread| &thread.id == id && thread.state == ThreadState::Todo)
+            .cloned();
+        if let Some(thread) = thread {
+            self.open_todo_thread(&thread);
+        }
+    }
+
+    fn choose_tab(mut self, id: ThreadId, tab: String) {
+        self.tabs.write().insert(id, tab);
+    }
+
+    /// Shows `section` and closes the search.
+    fn show(mut self, section: Section) {
+        self.section.set(section);
+        self.query.set(None);
+    }
+
+    fn toggle_search(mut self) {
+        let open = self.query.peek().is_some();
+        self.query.set((!open).then(String::new));
     }
 
     /// Clears the Todo count, and forgets opened threads that left `todo`.
@@ -117,6 +190,14 @@ impl AppState {
 
     /// Clears one Todo thread's dot.
     fn open_todo_thread(mut self, thread: &Thread) {
+        let unopened = self
+            .todo_seen
+            .peek()
+            .as_ref()
+            .is_some_and(|seen| seen.is_unopened(thread));
+        if !unopened {
+            return;
+        }
         if let Some(seen) = self.todo_seen.write().as_mut() {
             seen.open_thread(thread);
         }
@@ -132,43 +213,6 @@ impl AppState {
             let _ = eval.send(seen);
             let _ = eval.join::<bool>().await;
         });
-    }
-
-    fn go_back(self) {
-        self.step(true);
-    }
-
-    fn go_forward(self) {
-        self.step(false);
-    }
-
-    /// Selects the previous or next thread in the history that still exists.
-    fn step(mut self, back: bool) {
-        let current = self.selected.peek().clone();
-        let inbox = self.inbox.peek();
-        let exists = |id: &ThreadId| inbox.threads.iter().any(|thread| &thread.id == id);
-        let mut history = self.history.write();
-        let target = if back {
-            history.back(current, exists)
-        } else {
-            history.forward(current, exists)
-        };
-        drop((history, inbox));
-        if let Some(id) = target {
-            self.selected.set(Some(id));
-            self.standup.set(Standup::Closed);
-        }
-    }
-
-    fn selected_thread(self) -> Option<Arc<Thread>> {
-        let selected = self.selected.read();
-        let id = selected.as_ref()?;
-        self.inbox
-            .read()
-            .threads
-            .iter()
-            .find(|thread| &thread.id == id)
-            .map(Arc::clone)
     }
 
     /// Shows `inbox` only when its revision is strictly newer than the current one
@@ -284,8 +328,8 @@ impl AppState {
         self.request(api::delete_note(id));
     }
 
-    /// Attaches a note to `thread`, or starts a new thread with it and
-    /// selects that thread. `restore` gets the text back if saving fails.
+    /// Attaches a note to `thread`, or starts a new thread with it and shows
+    /// that thread expanded. `restore` gets the text back if saving fails.
     fn add_note(
         self,
         thread: Option<ThreadId>,
@@ -297,7 +341,13 @@ impl AppState {
                 Ok(added) => {
                     self.finish(Ok(added.inbox));
                     if thread.is_none() {
-                        self.select(Some(ThreadId::for_note(&added.note.id)));
+                        let mut state = self;
+                        state.composing.set(false);
+                        state.show(Section::Inbox);
+                        state
+                            .expanded
+                            .write()
+                            .insert(ThreadId::for_note(&added.note.id));
                     }
                 }
                 Err(error) => {
@@ -315,7 +365,7 @@ impl AppState {
         self.standup.set(Standup::Drafting);
         spawn_forever(async move {
             let result = api::draft_standup().await;
-            // Selecting a thread closes the panel; a late draft stays closed.
+            // A draft closed while drafting stays closed.
             if *self.standup.peek() != Standup::Drafting {
                 return;
             }
@@ -351,35 +401,7 @@ fn error_message(error: &ServerFnError) -> String {
 
 #[component]
 fn Shell(inbox: Inbox) -> Element {
-    let selected = use_signal(|| {
-        inbox
-            .threads
-            .iter()
-            .filter(|thread| thread.state == ThreadState::Inbox)
-            .max_by_key(|thread| thread.updated_at)
-            .map(|thread| thread.id.clone())
-    });
-    let inbox = use_signal(|| inbox);
-    let notice = use_signal(|| None);
-    let syncing = use_signal(|| false);
-    let pending_action = use_signal(|| None);
-    let standup = use_signal(|| Standup::Closed);
-    let toast = use_signal(Toast::default);
-    let sidebar_open = use_signal(|| true);
-    let history = use_signal(History::default);
-    let todo_seen = use_signal(|| None);
-    let state = use_context_provider(|| AppState {
-        inbox,
-        selected,
-        notice,
-        syncing,
-        pending_action,
-        standup,
-        toast,
-        sidebar_open,
-        history,
-        todo_seen,
-    });
+    let state = use_app_state(inbox);
     // The first launch counts what is already in Todo as seen.
     use_future(move || async move {
         let stored = document::eval(LOAD_TODO_SEEN_SCRIPT)
@@ -430,11 +452,10 @@ fn Shell(inbox: Inbox) -> Element {
     rsx! {
         div { class: "flex h-screen flex-col overflow-hidden bg-canvas text-[13px] leading-[1.45] text-text",
             TitleBar {}
-            div { class: "flex min-h-0 flex-1",
-                if (state.sidebar_open)() {
-                    Sidebar {}
-                }
-                ThreadPanel {}
+            main {
+                class: "min-h-0 flex-1 overflow-y-auto",
+                "data-motion-scroll": "",
+                Outline {}
             }
         }
     }
@@ -455,6 +476,7 @@ mod tests {
     use std::{
         cell::RefCell,
         rc::Rc,
+        sync::Arc,
         time::{Duration, Instant},
     };
 
@@ -593,40 +615,10 @@ mod tests {
     #[allow(non_snake_case)]
     fn TestHarness(props: HarnessProps) -> Element {
         let HarnessProps { initial, handle } = props;
-        let selected = use_signal(|| {
-            initial
-                .threads
-                .iter()
-                .find(|t| t.state == ThreadState::Inbox)
-                .map(|t| t.id.clone())
-        });
-        let inbox = use_signal(|| initial);
-        let notice = use_signal(|| None);
-        let syncing = use_signal(|| false);
-        let pending_action = use_signal(|| None);
-        let standup = use_signal(|| Standup::Closed);
-        let toast = use_signal(Toast::default);
-        let sidebar_open = use_signal(|| true);
-        let history = use_signal(History::default);
-        let todo_seen = use_signal(|| None);
-        let state = use_context_provider(|| AppState {
-            inbox,
-            selected,
-            notice,
-            syncing,
-            pending_action,
-            standup,
-            toast,
-            sidebar_open,
-            history,
-            todo_seen,
-        });
+        let state = use_app_state(initial);
         *handle.borrow_mut() = Some(state);
         rsx! {
-            div {
-                Sidebar {}
-                ThreadPanel {}
-            }
+            Outline {}
         }
     }
 
@@ -670,13 +662,6 @@ mod tests {
         let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
         let base_threads: Arc<[Arc<Thread>]> = bench_threads("v1").into();
         let initial = bench_inbox(1, Arc::clone(&base_threads));
-        let id_a = initial
-            .threads
-            .iter()
-            .find(|t| t.state == ThreadState::Inbox)
-            .expect("inbox thread a")
-            .id
-            .clone();
         let id_b = initial
             .threads
             .iter()
@@ -701,21 +686,17 @@ mod tests {
 
         let state = handle.borrow().expect("state initialized");
 
-        // 1. Selection switch between two inbox threads
-        let mut select_times = Vec::with_capacity(ITERATIONS);
-        let mut select_edits = 0_usize;
-        for step in 0..ITERATIONS {
-            let target = if step.is_multiple_of(2) {
-                id_b.clone()
-            } else {
-                id_a.clone()
-            };
+        // 1. Expanding and collapsing one item while another stays expanded.
+        // An even number of toggles leaves it as it was.
+        let mut toggle_times = Vec::with_capacity(ITERATIONS);
+        let mut toggle_edits = 0_usize;
+        for _ in 0..ITERATIONS {
             let t = Instant::now();
-            vdom.in_runtime(|| state.select(Some(target)));
+            vdom.in_runtime(|| state.toggle(&id_b));
             let mut m = Mutations::default();
             vdom.render_immediate(&mut m);
-            select_times.push(t.elapsed());
-            select_edits = m.edits.len();
+            toggle_times.push(t.elapsed());
+            toggle_edits = m.edits.len();
         }
 
         // 2. Receiving an unchanged revision (e.g. duplicate/stale payload)
@@ -731,9 +712,7 @@ mod tests {
             same_rev_edits = m.edits.len();
         }
 
-        // 3. Updating a non-selected thread (id OPS-4 while OPS-8 is selected)
-        vdom.in_runtime(|| state.select(Some(id_b.clone())));
-        vdom.render_immediate(&mut Mutations::default());
+        // 3. Updating a collapsed thread (OPS-4) while another is expanded
         let variant_a = update_single_thread(&base_threads, "v1");
         let variant_b = update_single_thread(&base_threads, "v2");
         let mut unrelated_update_times = Vec::with_capacity(ITERATIONS);
@@ -765,7 +744,7 @@ mod tests {
             println!("{label}: p50={p50_ms:.4} mean={mean_ms:.4} edits={edits}");
         };
         println!("BENCHMARK_UI_VDOM_200_THREADS mount_ms={mount_ms:.3} mount_edits={mount_edits}");
-        print("select_switch_ms", select_times, select_edits);
+        print("toggle_expand_ms", toggle_times, toggle_edits);
         print("same_revision_receive_ms", same_rev_times, same_rev_edits);
         print(
             "unrelated_thread_update_ms",
