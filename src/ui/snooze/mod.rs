@@ -142,6 +142,14 @@ fn SnoozeMenuPopup(id: ThreadId, menu_id: String) -> Element {
     let app = use_context::<AppState>();
     let shown: Rc<[SnoozeOption]> =
         use_hook(|| presets::resolve_all(&app.snooze_presets.peek(), &local_now()).into());
+    // A row that leaves while its menu is open, as after a live update moves
+    // the item, must not leave the menu open for when the row comes back.
+    let open_menu = menu_id.clone();
+    use_drop(move || {
+        if app.snooze_menu.peek().as_deref() == Some(open_menu.as_str()) {
+            app.close_snooze_menu();
+        }
+    });
     let custom_index = shown.len();
     let rows = custom_index.saturating_add(1);
     let custom_id = id.clone();
@@ -255,7 +263,7 @@ fn CustomSnoozeDialog(thread: ThreadId) -> Element {
     let mut amount = use_signal(|| "2".to_owned());
     let mut unit = use_signal(|| DurationUnit::Hours);
     let mut error = use_signal(|| None::<&'static str>);
-    // Follows the clock, so a dialog left open past midnight stops offering yesterday.
+    // Read on each render, so a dialog redrawn after midnight stops offering yesterday.
     let today = local_now().date().to_string();
     let mut close = move || app.custom_snooze.set(None);
     let mut submit = move || {
@@ -668,7 +676,9 @@ fn DurationFields(minutes: u32, onchange: EventHandler<u32>) -> Element {
     let max_amount = MAX_PRESET_MINUTES
         .checked_div(unit.minutes())
         .unwrap_or_default();
-    let field = format!("{minutes}-{}-{}", unit.key(), resets());
+    // Keyed by unit and resets only: a commit leaves the typed amount in
+    // place, so the field keeps focus while stepping.
+    let field = format!("{}-{}", unit.key(), resets());
     rsx! {
         for key in iter::once(field) {
             input {
@@ -682,11 +692,15 @@ fn DurationFields(minutes: u32, onchange: EventHandler<u32>) -> Element {
                 initial_value: "{amount}",
                 onchange: move |event| {
                     let typed = event.value().trim().parse::<u32>().ok();
-                    match typed.map(|typed| typed.clamp(1, max_amount)) {
-                        Some(next) if next != amount => {
-                            onchange.call(next.saturating_mul(unit.minutes()));
-                        }
-                        _ => resets.set(resets().wrapping_add(1)),
+                    let next = typed.map(|typed| typed.clamp(1, max_amount));
+                    if let Some(next) = next
+                        && next != amount
+                    {
+                        onchange.call(next.saturating_mul(unit.minutes()));
+                    }
+                    // An unreadable or out-of-range entry shows what was saved.
+                    if next.is_none() || next != typed {
+                        resets.set(resets().wrapping_add(1));
                     }
                 },
             }
@@ -817,6 +831,27 @@ mod tests {
         screen.after(|mut state| state.snooze_menu.set(Some("menu".to_owned())));
         let html = screen.after(|mut state| state.snooze_menu.set(Some("other".to_owned())));
         assert!(!html.contains(r#"role="menu""#), "{html}");
+    }
+
+    /// The row menu, shown while the editor flag is off, to stand in for a
+    /// row that leaves and comes back
+    fn leaving_row() -> Element {
+        let state = use_context::<AppState>();
+        if (state.snooze_options)() {
+            return rsx! {};
+        }
+        row_menu()
+    }
+
+    #[test]
+    fn a_menu_whose_row_leaves_stays_closed_when_the_row_returns() {
+        let mut screen = Screen::new(leaving_row);
+        let open = screen.after(|mut state| state.snooze_menu.set(Some("menu".to_owned())));
+        assert!(open.contains(r#"role="menu""#), "{open}");
+        screen.after(|mut state| state.snooze_options.set(true));
+        let back = screen.after(|mut state| state.snooze_options.set(false));
+        assert!(back.contains("aria-expanded=false"), "{back}");
+        assert!(!back.contains(r#"role="menu""#), "{back}");
     }
 
     fn editor() -> Element {

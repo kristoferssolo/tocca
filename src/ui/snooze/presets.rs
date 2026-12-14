@@ -564,7 +564,9 @@ impl RowPreview {
     }
 }
 
-/// Each editor row's preview, in the order of `presets`.
+/// Each editor row's preview, in the order of `presets`. A row matches only
+/// rows above it that the menu lists, and wakes tie by minute, as in
+/// [`resolve_all`].
 #[must_use]
 pub fn previews(presets: &[SnoozePreset], now: &ZonedDateTime) -> Vec<RowPreview> {
     let mut seen_ids = HashSet::new();
@@ -575,12 +577,14 @@ pub fn previews(presets: &[SnoozePreset], now: &ZonedDateTime) -> Vec<RowPreview
             let Some(option) = resolve(preset, now) else {
                 return RowPreview::Passed;
             };
-            if !seen_ids.insert(option.id) {
+            if seen_ids.contains(&option.id) {
                 return RowPreview::Duplicate;
             }
-            if !seen_wakes.insert(option.until) {
+            if seen_wakes.contains(&wake_minute(option.until)) {
                 return RowPreview::SameTime;
             }
+            seen_ids.insert(option.id);
+            seen_wakes.insert(wake_minute(option.until));
             RowPreview::Menu {
                 label: option.label,
                 when: option.when,
@@ -997,6 +1001,28 @@ mod tests {
                 RowPreview::SameTime,
             ]
         );
+    }
+
+    #[test]
+    fn previews_tie_wakes_by_minute_as_the_menu_does() {
+        // In 1 hour wakes at 11:00:30, which the menu folds into Today 11:00.
+        let presets = [after(60), on(PresetDay::Today, "11:00")];
+        let now = at("2026-12-09T10:00:30", RIGA);
+        assert_eq!(previews(&presets, &now)[1], RowPreview::SameTime);
+        assert_eq!(menu_summary(&presets, &now), "In 1 hour · Indefinitely");
+    }
+
+    #[test]
+    fn previews_match_only_rows_the_menu_lists() {
+        // Thursday is tomorrow, so its first row ties with Tomorrow and the
+        // second is the same time again, not a duplicate of a listed row.
+        let presets = [
+            on(PresetDay::Tomorrow, "09:00"),
+            on(PresetDay::Thursday, "09:00"),
+            on(PresetDay::Thursday, "09:00"),
+        ];
+        let previews = previews(&presets, &at("2026-12-09T10:00", RIGA));
+        assert_eq!(previews[1..], [RowPreview::SameTime, RowPreview::SameTime]);
     }
 
     #[test]
