@@ -611,6 +611,9 @@ pub enum Action {
     TransitionTicket { key: TicketKey, to_status: String },
     /// Post a pull request to the review channel.
     ShareForReview { repo: String, number: u64 },
+    /// Post a stack of pull requests to the review channel in one message,
+    /// listed bottom first in the order to review them.
+    ShareStack { repo: String, numbers: Vec<u64> },
 }
 
 /// A state the user set by hand. It outranks the derived state until it

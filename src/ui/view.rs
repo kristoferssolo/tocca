@@ -426,6 +426,9 @@ pub fn context_action<'a>(context: &Context, actions: &'a [Action]) -> Option<&'
         (Action::ShareForReview { repo, number }, Context::PullRequest(pr)) => {
             *repo == pr.repo && *number == pr.number
         }
+        (Action::ShareStack { repo, numbers }, Context::PullRequest(pr)) => {
+            *repo == pr.repo && numbers.contains(&pr.number)
+        }
         _ => false,
     })
 }
@@ -436,6 +439,7 @@ pub fn action_label(action: &Action) -> String {
     match action {
         Action::TransitionTicket { to_status, .. } => format!("Move to {to_status}"),
         Action::ShareForReview { .. } => "Share for review".to_owned(),
+        Action::ShareStack { numbers, .. } => format!("Share stack ({})", numbers.len()),
     }
 }
 
@@ -2281,6 +2285,18 @@ mod tests {
         let other = fixture("Invoice PDF footer");
         let foreign = assert_some!(other.contexts.first());
         assert_eq!(context_action(&foreign.context, &thread.actions), None);
+    }
+
+    #[test]
+    fn a_stack_share_replaces_each_members_own_share() {
+        let thread = fixture("Hold expiry");
+        let labels: Vec<Option<String>> = thread
+            .contexts
+            .iter()
+            .map(|context| context_action(&context.context, &thread.actions).map(action_label))
+            .collect();
+        let stack = Some("Share stack (2)".to_owned());
+        assert_eq!(labels, [None, stack.clone(), stack]);
     }
 
     #[test]

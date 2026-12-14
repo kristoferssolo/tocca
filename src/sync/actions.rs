@@ -40,6 +40,8 @@ impl SyncService {
     ///   and refreshes [`Source::Jira`].
     /// - [`Action::ShareForReview`] posts via the configured review sharer,
     ///   persists the pull request in `shared_prs`, and refreshes [`Source::Slack`].
+    /// - [`Action::ShareStack`] does the same with every member of the stack in
+    ///   one post.
     ///
     /// # Errors
     ///
@@ -78,6 +80,7 @@ impl SyncService {
             Action::ShareForReview { repo, number } => {
                 self.share_for_review(repo, slice::from_ref(number)).await
             }
+            Action::ShareStack { repo, numbers } => self.share_for_review(repo, numbers).await,
         }
     }
 
@@ -429,6 +432,68 @@ mod tests {
             }]]
         );
         assert_some_eq!(assert_ok!(store.shared_pr_at("acme/api", 99).await), now);
+    }
+
+    #[tokio::test]
+    async fn sharing_a_stack_posts_once_and_marks_every_member_shared() {
+        let (_dir, store) = temp_store().await;
+        let now = ts("2026-12-11T10:00:00Z");
+        let stacked =
+            |number, head: &str, base: &str| match authored_pr("acme/api", number, None, now) {
+                Context::PullRequest(pr) => Context::PullRequest(PullRequest {
+                    head_branch: head.to_owned(),
+                    base_branch: base.to_owned(),
+                    ..pr
+                }),
+                other => other,
+            };
+        let prs = [stacked(10, "bottom", "main"), stacked(11, "top", "bottom")];
+        assert_ok!(store.save_sync_snapshot(Source::GitHub, &prs, now).await);
+        let shared_calls = Arc::new(Mutex::new(Vec::new()));
+        let slack_fetches = Arc::new(AtomicUsize::new(0));
+        let service = assert_ok!(
+            SyncService::builder(store.clone())
+                .with_clock(move || now)
+                .with_slack_action_source(FakeSlack {
+                    shared: Arc::clone(&shared_calls),
+                    fetch_calls: Arc::clone(&slack_fetches),
+                })
+                .build()
+                .await
+        );
+        let stack = Action::ShareStack {
+            repo: "acme/api".to_owned(),
+            numbers: vec![10, 11],
+        };
+        let offered: Vec<Action> = service
+            .snapshot()
+            .threads
+            .iter()
+            .flat_map(|thread| thread.actions.clone())
+            .collect();
+        assert_eq!(offered, [stack.clone(), stack.clone()]);
+
+        let outcome = assert_ok!(service.perform_action(&stack).await);
+
+        let recorded = shared_calls.lock().expect("lock").clone();
+        let posted: Vec<Vec<u64>> = recorded
+            .iter()
+            .map(|post| post.iter().map(|pr| pr.number).collect())
+            .collect();
+        assert_eq!(posted, [[10, 11]]);
+        for number in [10, 11] {
+            assert_some_eq!(
+                assert_ok!(store.shared_pr_at("acme/api", number).await),
+                now
+            );
+        }
+        assert!(
+            outcome
+                .snapshot
+                .threads
+                .iter()
+                .all(|thread| thread.actions.is_empty())
+        );
     }
 
     #[tokio::test]

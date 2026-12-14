@@ -2,7 +2,7 @@
 //!
 //! The people, the `brightmoor` GitHub organization, and the `ORB` ticket keys
 //! are made up. Together the threads cover every [`Context`] variant, every
-//! [`ThreadState`], both [`Action`] variants, and both [`PrRole`]s, so each UI
+//! [`ThreadState`], every [`Action`] variant, and both [`PrRole`]s, so each UI
 //! path has something to render.
 
 mod builders;
@@ -36,8 +36,10 @@ pub fn threads(now: Timestamp) -> Option<Vec<Thread>> {
     let export = TicketKey::parse("ORB-2071")?;
     let phones = TicketKey::parse("ORB-2050")?;
     let statements = TicketKey::parse("ORB-1987")?;
+    let expiry = TicketKey::parse("ORB-2112")?;
     let mut threads = vec![
         payment_holds(at, &holds)?,
+        hold_expiry(at, &expiry),
         webhook_review(at),
         invoice_footer(at, &footer),
         bulk_export(at, &export),
@@ -321,6 +323,55 @@ fn payment_holds(at: Clock, key: &TicketKey) -> Option<Thread> {
     })
 }
 
+/// Two pull requests stacked on each other's branches, offered as one share.
+fn hold_expiry(at: Clock, key: &TicketKey) -> Thread {
+    let job = PullRequest {
+        ticket: Some(key.clone()),
+        head_branch: "feature/orb-2112-expiry-job".to_owned(),
+        base_branch: "main".to_owned(),
+        ..pull_request(
+            ("ledger-api", 216),
+            "ORB-2112: Expire holds after 30 days",
+            me(),
+            at.hours_ago(9),
+        )
+    };
+    let notice = PullRequest {
+        checks: Checks::Failing,
+        ticket: Some(key.clone()),
+        head_branch: "feature/orb-2112-expiry-notice".to_owned(),
+        base_branch: job.head_branch.clone(),
+        ..pull_request(
+            ("ledger-api", 217),
+            "ORB-2112: Notify customers before a hold expires",
+            me(),
+            at.hours_ago(8),
+        )
+    };
+    Thread {
+        actions: vec![Action::ShareStack {
+            repo: job.repo.clone(),
+            numbers: vec![job.number, notice.number],
+        }],
+        ..thread(
+            ThreadId::for_ticket(key),
+            "Hold expiry",
+            Some("ledger-api"),
+            vec![
+                theirs(ticket(
+                    key,
+                    "Hold expiry",
+                    ("In review", StatusCategory::InProgress),
+                    at.hours_ago(10),
+                )),
+                theirs(Context::PullRequest(job)),
+                mine(Context::PullRequest(notice)),
+            ],
+            ThreadState::Inbox,
+        )
+    }
+}
+
 fn webhook_review(at: Clock) -> Thread {
     thread(
         ThreadId::for_pull_request(&format!("{ORG}/notify-service"), 88),
@@ -481,6 +532,7 @@ mod tests {
                 seen.insert(match action {
                     Action::TransitionTicket { .. } => "transition",
                     Action::ShareForReview { .. } => "share",
+                    Action::ShareStack { .. } => "share stack",
                 });
             }
             for context in &thread.contexts {
@@ -503,6 +555,7 @@ mod tests {
             "settled",
             "transition",
             "share",
+            "share stack",
             "ticket",
             "author",
             "reviewer",
@@ -543,6 +596,9 @@ mod tests {
                             }
                             (Action::ShareForReview { repo, number }, Context::PullRequest(pr)) => {
                                 &pr.repo == repo && pr.number == *number
+                            }
+                            (Action::ShareStack { repo, numbers }, Context::PullRequest(pr)) => {
+                                &pr.repo == repo && numbers.contains(&pr.number)
                             }
                             _ => false,
                         });

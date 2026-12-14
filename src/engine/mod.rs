@@ -28,8 +28,10 @@
 //!
 //! An open, non-draft authored PR can prompt a share to the review channel and,
 //! unless the ticket is in the after-merge status, a ticket transition to the
-//! review status. A ticket that is not done and not in the after-merge status
-//! moves there once all its authored PRs have merged.
+//! review status. Open authored PRs stacked on one another's branches share as
+//! one stack from every thread that holds a member, until any member is shared;
+//! after that, the rest share one by one. A ticket that is not done and not in
+//! the after-merge status moves there once all its authored PRs have merged.
 //! While any of those PRs waits for staging, nothing is offered. Once at least
 //! one has reached staging and no attempt was recorded for the latest merge,
 //! the transition is automatic; otherwise it is a manual action. A recorded
@@ -60,6 +62,7 @@
 
 mod grouping;
 mod presentation;
+mod stacks;
 
 use crate::{
     domain::{
@@ -70,6 +73,7 @@ use crate::{
     engine::{
         grouping::group_contexts,
         presentation::{project, title, updated_at},
+        stacks::share_stack_actions,
     },
 };
 use jiff::Timestamp;
@@ -118,9 +122,10 @@ pub struct Input<'a> {
 #[must_use]
 pub fn build_threads(input: &Input<'_>, now: Timestamp) -> Vec<Thread> {
     let mut key_buf = String::new();
+    let share_stacks = share_stack_actions(input.contexts, input.shared_for_review);
     let mut threads: Vec<_> = group_contexts(input.contexts, input.jira_projects)
         .into_iter()
-        .map(|(id, contexts)| build_thread(id, &contexts, input, now, &mut key_buf))
+        .map(|(id, contexts)| build_thread(id, &contexts, input, &share_stacks, now, &mut key_buf))
         .collect();
     threads.sort_unstable_by(|a, b| {
         b.updated_at
@@ -225,6 +230,7 @@ fn build_thread(
     id: ThreadId,
     contexts: &[&Context],
     input: &Input<'_>,
+    share_stacks: &HashMap<(&str, u64), Action>,
     now: Timestamp,
     key_buf: &mut String,
 ) -> Thread {
@@ -260,10 +266,17 @@ fn build_thread(
     }
     if authored.has_open_non_draft() {
         for context in contexts {
-            if let Context::PullRequest(pr) = context
-                && pr.role == PrRole::Author
-                && let Some(action) = share_for_review(pr, input.shared_for_review, key_buf)
-            {
+            let Context::PullRequest(pr) = context else {
+                continue;
+            };
+            if pr.role != PrRole::Author {
+                continue;
+            }
+            if let Some(stack) = share_stacks.get(&(pr.repo.as_str(), pr.number)) {
+                if !actions.contains(stack) {
+                    actions.push(stack.clone());
+                }
+            } else if let Some(action) = share_for_review(pr, input.shared_for_review, key_buf) {
                 actions.push(action);
             }
         }
@@ -706,6 +719,89 @@ mod tests {
             Vec::new()
         };
         assert_eq!(thread.actions, actions);
+    }
+
+    /// Open authored PR `number` from `head` into `base`, about ticket `key`
+    fn stacked(number: u64, head: &str, base: &str, key: &str) -> Context {
+        Context::PullRequest(PullRequest {
+            head_branch: head.to_owned(),
+            base_branch: base.to_owned(),
+            ticket: TicketKey::parse(key),
+            ..pr(number, Author, Open)
+        })
+    }
+
+    fn share(number: u64) -> Action {
+        Action::ShareForReview {
+            repo: "example/blocks".to_owned(),
+            number,
+        }
+    }
+
+    #[rstest]
+    #[case::unshared(&[], vec![("ticket:TWR-17", vec![1, 2]), ("ticket:TWR-18", vec![1, 2])], Vec::new())]
+    #[case::bottom_shared(&[1], Vec::new(), vec![("ticket:TWR-18", share(2))])]
+    #[case::top_shared(&[2], Vec::new(), vec![("ticket:TWR-17", share(1))])]
+    fn a_stack_shares_as_one_from_each_thread_until_a_member_is_shared(
+        #[case] shared: &[u64],
+        #[case] expected_stacks: Vec<(&str, Vec<u64>)>,
+        #[case] expected_singles: Vec<(&str, Action)>,
+    ) {
+        let contexts = [
+            stacked(2, "top", "bottom", "TWR-18"),
+            stacked(1, "bottom", "main", "TWR-17"),
+        ];
+        let shared = shared
+            .iter()
+            .map(|&number| ThreadId::for_pull_request("example/blocks", number))
+            .collect();
+        let threads = build_threads(
+            &Input {
+                contexts: &contexts,
+                marks: &HashMap::new(),
+                context_marks: &HashMap::new(),
+                shared_for_review: &shared,
+                jira_projects: &["TWR"],
+                workflow: &WorkflowConfig::default(),
+                auto_transitions: &HashMap::new(),
+                auto_settle_on_merge: true,
+            },
+            time(20),
+        );
+        let mut stacks = Vec::new();
+        let mut singles = Vec::new();
+        for thread in &threads {
+            for action in &thread.actions {
+                match action {
+                    Action::ShareStack { repo, numbers } => {
+                        assert_eq!(repo, "example/blocks");
+                        stacks.push((thread.id.as_str(), numbers.clone()));
+                    }
+                    other => singles.push((thread.id.as_str(), other.clone())),
+                }
+            }
+        }
+        stacks.sort_unstable();
+        singles.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        assert_eq!(stacks, expected_stacks);
+        assert_eq!(singles, expected_singles);
+    }
+
+    #[test]
+    fn a_stack_within_one_thread_is_offered_once() {
+        let contexts = [
+            stacked(1, "bottom", "main", "TWR-17"),
+            stacked(2, "middle", "bottom", "TWR-17"),
+            stacked(3, "top", "middle", "TWR-17"),
+        ];
+        let thread = marked_thread(&contexts, &[]);
+        assert_eq!(
+            thread.actions,
+            [Action::ShareStack {
+                repo: "example/blocks".to_owned(),
+                numbers: vec![1, 2, 3],
+            }]
+        );
     }
 
     #[rstest]
