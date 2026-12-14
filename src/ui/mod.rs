@@ -86,6 +86,8 @@ struct AppState {
     expanded: Signal<HashSet<ThreadId>>,
     /// The tab the user chose in each item, by [`view::Tab::key`]
     tabs: Signal<HashMap<ThreadId, String>>,
+    /// Long descriptions the user unfolded, by [`view::context_key`]
+    unfolded: Signal<HashSet<String>>,
     section: Signal<Section>,
     /// `Some` while the search bar is open
     query: Signal<Option<String>>,
@@ -117,6 +119,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
     });
     let inbox = use_signal(|| inbox);
     let tabs = use_signal(HashMap::new);
+    let unfolded = use_signal(HashSet::new);
     let section = use_signal(Section::default);
     let query = use_signal(|| None);
     let composing = use_signal(|| false);
@@ -130,6 +133,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
         inbox,
         expanded,
         tabs,
+        unfolded,
         section,
         query,
         composing,

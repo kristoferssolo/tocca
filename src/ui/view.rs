@@ -7,6 +7,7 @@ use crate::{
         Action, ChannelKind, Checks, Context, Message, PrRole, PrState, PullRequest,
         ReviewDecision, SlackThread, Thread, ThreadContext, ThreadId, ThreadState, Turn,
     },
+    mrkdwn::Block,
     ui::time,
 };
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
@@ -505,6 +506,39 @@ pub fn active_tab(thread: &Thread, tabs: &[Tab], chosen: Option<&str>) -> usize 
         .map_or(0, |(index, _)| index)
 }
 
+/// Lines a description may run to before it folds.
+const FOLD_AFTER_LINES: usize = 12;
+/// Lines a folded description still shows.
+const FOLDED_LINES: usize = 6;
+
+/// How many of a description's `blocks` show while it is folded, or `None`
+/// when it is short enough to show whole. A code block counts each of its
+/// lines; at least one block shows.
+#[must_use]
+pub fn folded_len(blocks: &[Block]) -> Option<usize> {
+    let lines = |block: &Block| match block {
+        Block::Code(code) => code.lines().count().max(1),
+        Block::Gap => 0,
+        Block::Line(_) | Block::Quote(_) | Block::Item { .. } => 1,
+    };
+    if blocks.iter().map(lines).sum::<usize>() <= FOLD_AFTER_LINES {
+        return None;
+    }
+    let mut shown = 0_usize;
+    let mut count = 0_usize;
+    for block in blocks {
+        shown = shown.saturating_add(lines(block));
+        if shown > FOLDED_LINES && count > 0 {
+            break;
+        }
+        count = count.saturating_add(1);
+    }
+    while count > 1 && matches!(blocks.get(count.saturating_sub(1)), Some(Block::Gap)) {
+        count = count.saturating_sub(1);
+    }
+    Some(count)
+}
+
 /// Where a context lives, for the line above its conversation.
 #[must_use]
 pub fn place(context: &Context) -> String {
@@ -995,6 +1029,18 @@ mod tests {
     #[case::elsewhere("KYC", false)]
     fn search_matches_titles_keys_people_and_text(#[case] query: &str, #[case] expected: bool) {
         assert_eq!(matches(&fixture("Payment holds API"), query), expected);
+    }
+
+    #[rstest]
+    #[case::short("one\ntwo\n\nthree", None)]
+    #[case::long_text(&"line\n".repeat(20), Some(6))]
+    #[case::drops_a_trailing_gap("a\nb\nc\nd\ne\nf\n\ng\nh\ni\nj\nk\nl\nm", Some(6))]
+    #[case::long_code_block(&format!("Intro\n```\n{}```", "x\n".repeat(30)), Some(1))]
+    fn long_descriptions_fold_to_their_first_lines(
+        #[case] text: &str,
+        #[case] expected: Option<usize>,
+    ) {
+        assert_eq!(folded_len(&crate::mrkdwn::parse(text)), expected);
     }
 
     #[test]

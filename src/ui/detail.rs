@@ -41,11 +41,16 @@ pub fn ContextPanel(
             show_icon,
         }
     };
+    let fold_key = view::context_key(&context);
     match context {
         Context::Ticket(ticket) => rsx! {
             div {
                 {header}
-                TicketDiscussion { discussion: ticket.discussion, url: ticket.url }
+                TicketDiscussion {
+                    discussion: ticket.discussion,
+                    url: ticket.url,
+                    fold_key,
+                }
             }
         },
         Context::PullRequest(pr) => {
@@ -53,7 +58,7 @@ pub fn ContextPanel(
             rsx! {
                 div {
                     {header}
-                    Description { text: pr.description }
+                    Description { text: pr.description, fold_key }
                     Messages { messages: pr.unanswered, ruled: described }
                 }
             }
@@ -181,18 +186,49 @@ fn ContextHeader(
     }
 }
 
-/// A ticket's or pull request's description in mrkdwn. Renders nothing
-/// when it is empty.
+/// A ticket's or pull request's description in mrkdwn. A long one folds to
+/// its first lines until the user unfolds it, which lasts while the app
+/// runs. Renders nothing when it is empty.
 #[component]
-fn Description(text: String) -> Element {
-    let blocks = mrkdwn::parse(&text);
+fn Description(text: String, fold_key: String) -> Element {
+    let state = use_context::<AppState>();
+    let unfolded_key = fold_key.clone();
+    let unfolded = use_memo(move || state.unfolded.read().contains(&unfolded_key))();
+    let mut blocks = mrkdwn::parse(&text);
     if blocks.is_empty() {
         return rsx! {};
     }
+    let folds = view::folded_len(&blocks);
+    if let (Some(len), false) = (folds, unfolded) {
+        blocks.truncate(len);
+    }
+    let label = if unfolded {
+        "Show less"
+    } else {
+        "Show full description"
+    };
     rsx! {
         div { class: "flex max-w-[75ch] flex-col gap-1.5 pt-3 text-[14px] leading-[1.6] [overflow-wrap:anywhere]",
             for (index, block) in blocks.into_iter().enumerate() {
                 MessageBlock { key: "{index}", block }
+            }
+        }
+        if folds.is_some() {
+            button {
+                r#type: "button",
+                class: "flex cursor-pointer items-center gap-1.5 pt-2 text-xs text-muted hover:text-text",
+                aria_expanded: unfolded,
+                onclick: move |_| {
+                    let mut set = state.unfolded;
+                    let mut set = set.write();
+                    if !set.remove(&fold_key) {
+                        set.insert(fold_key.clone());
+                    }
+                },
+                span { class: "chevron inline-flex",
+                    Icon { glyph: Glyph::ChevronRight }
+                }
+                "{label}"
             }
         }
     }
@@ -201,7 +237,7 @@ fn Description(text: String) -> Element {
 /// A ticket's description, then its latest comments below a rule, with a
 /// link to the ticket standing in for older ones.
 #[component]
-fn TicketDiscussion(discussion: Discussion, url: String) -> Element {
+fn TicketDiscussion(discussion: Discussion, url: String, fold_key: String) -> Element {
     let described = !discussion.description.trim().is_empty();
     let earlier = match discussion.earlier {
         0 => None,
@@ -209,7 +245,7 @@ fn TicketDiscussion(discussion: Discussion, url: String) -> Element {
         count => Some(format!("{count} earlier comments in Jira")),
     };
     rsx! {
-        Description { text: discussion.description }
+        Description { text: discussion.description, fold_key }
         if let Some(earlier) = earlier {
             a {
                 class: "block pt-4 text-xs text-muted hover:text-text",
