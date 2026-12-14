@@ -54,6 +54,19 @@ pub enum JiraError {
         requested: String,
         available: Vec<String>,
     },
+    /// Stepping through to-do statuses toward `requested` moved the issue to
+    /// `reached`, from where no available transition leads on. `available`
+    /// lists the target statuses that do.
+    #[error(
+        "moved {key} to {reached:?} on the way, but no transition moves it on to {requested:?}; it can move to: {}",
+        available.join(", ")
+    )]
+    StuckOnTheWay {
+        key: TicketKey,
+        requested: String,
+        reached: String,
+        available: Vec<String>,
+    },
     /// The site has no issue link type named `requested`. `available` lists
     /// the ones it has.
     #[error(

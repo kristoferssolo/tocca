@@ -4,8 +4,45 @@
 use crate::{domain::TicketKey, sources::jira::JiraError};
 use serde::{Deserialize, Serialize};
 
+/// The status category key of statuses where work has not started.
+const TO_DO_CATEGORY: &str = "new";
+
 pub fn transitions_path(key: &TicketKey) -> String {
     format!("/rest/api/3/issue/{key}/transitions")
+}
+
+/// `GET /rest/api/3/issue/{key}`, limited to the current status.
+pub fn issue_status_path(key: &TicketKey) -> String {
+    format!("/rest/api/3/issue/{key}?fields=status")
+}
+
+/// Response of [`issue_status_path`].
+#[derive(Debug, Deserialize)]
+pub struct IssueStatus {
+    fields: IssueStatusFields,
+}
+
+#[derive(Debug, Deserialize)]
+struct IssueStatusFields {
+    status: CurrentStatus,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CurrentStatus {
+    name: String,
+    status_category: StatusCategory,
+}
+
+impl IssueStatus {
+    pub fn name(&self) -> &str {
+        &self.fields.status.name
+    }
+
+    /// Whether work on the issue has not started.
+    pub fn is_to_do(&self) -> bool {
+        self.fields.status.status_category.key == TO_DO_CATEGORY
+    }
 }
 
 /// Response of `GET /rest/api/3/issue/{key}/transitions`.
@@ -25,8 +62,23 @@ pub struct Transition {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct TargetStatus {
     name: String,
+    /// Jira sends it; when absent, the status cannot be a to-do step.
+    status_category: Option<StatusCategory>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StatusCategory {
+    key: String,
+}
+
+impl Transition {
+    /// The name of the status the transition leads to.
+    pub fn target(&self) -> &str {
+        &self.to.name
+    }
 }
 
 /// Body of `POST /rest/api/3/issue/{key}/transitions`.
@@ -77,6 +129,27 @@ pub fn choose<'a>(
         requested: to_status.to_owned(),
         available: targets,
     })
+}
+
+/// The one available transition to a to-do status not among the lowercased
+/// `visited` names, or `None` when there is none or more than one such
+/// status. Several transitions to the same status count as one.
+pub fn to_do_step<'a>(transitions: &'a [Transition], visited: &[String]) -> Option<&'a Transition> {
+    let mut steps = transitions.iter().filter(|transition| {
+        transition.is_available != Some(false)
+            && transition
+                .to
+                .status_category
+                .as_ref()
+                .is_some_and(|category| category.key == TO_DO_CATEGORY)
+            && !visited.contains(&transition.to.name.to_lowercase())
+    });
+    let step = steps.next()?;
+    let target = step.to.name.to_lowercase();
+    if steps.any(|other| other.to.name.to_lowercase() != target) {
+        return None;
+    }
+    Some(step)
 }
 
 #[cfg(test)]

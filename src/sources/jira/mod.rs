@@ -6,6 +6,7 @@
 //! account's project permissions:
 //!
 //! - `POST /rest/api/3/search/jql` needs *Browse projects*.
+//! - `GET /rest/api/3/issue/{key}` needs *Browse projects*.
 //! - `GET` and `POST /rest/api/3/issue/{key}/transitions` need *Browse
 //!   projects* and *Transition issues*. Without the latter, Jira lists no
 //!   transitions, which surfaces as [`JiraError::NoMatchingTransition`] with
@@ -27,7 +28,7 @@ use crate::{
     sources::jira::{
         links::{IssueLinkTypes, LinkRequest, ParentRequest},
         search::{SEARCH_PATH, SearchPage, SearchRequest},
-        transitions::{TransitionRequest, Transitions},
+        transitions::{IssueStatus, Transition, TransitionRequest, Transitions},
     },
 };
 use jiff::Timestamp;
@@ -40,6 +41,10 @@ use std::{fmt, time::Duration};
 
 /// A whole search can take several requests, but no single one should hang.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How many to-do statuses [`JiraClient::transition`] steps through at most
+/// on the way to the requested status.
+const MAX_TO_DO_STEPS: usize = 3;
 
 /// Client for one Jira Cloud site, signed in as one account.
 pub struct JiraClient {
@@ -113,16 +118,70 @@ impl JiraClient {
     /// Moves `key` to the status named `to_status`, ignoring case, through
     /// the first available transition that leads there.
     ///
+    /// When none does and the issue has not started, it first steps through
+    /// other to-do statuses while each step has exactly one to go to, as in
+    /// `To Do`, then `Ready for development`, then `In Progress`. Jira lists
+    /// transitions only from the current status, so the path cannot be
+    /// planned ahead; staying within to do keeps a dead end harmless, since
+    /// the issue still has not started.
+    ///
     /// # Errors
     ///
     /// [`JiraError::NoMatchingTransition`] with the reachable statuses if no
-    /// transition leads to `to_status`, or any [`JiraError`] from a request.
+    /// transition leads to `to_status` and no step was taken,
+    /// [`JiraError::StuckOnTheWay`] if steps were taken but none led there,
+    /// or any [`JiraError`] from a request.
     pub async fn transition(&self, key: &TicketKey, to_status: &str) -> Result<(), JiraError> {
         let url = self.url(&transitions::transitions_path(key));
-        let listed: Transitions = self.send_for_json(self.http.get(&url)).await?;
-        let chosen = transitions::choose(key, &listed.transitions, to_status)?;
-        self.send(self.http.post(&url).json(&TransitionRequest::from(chosen)))
+        let mut listed: Transitions = self.send_for_json(self.http.get(&url)).await?;
+        let mut error = match transitions::choose(key, &listed.transitions, to_status) {
+            Ok(chosen) => return self.take_transition(&url, chosen).await,
+            Err(error) => error,
+        };
+        let current: IssueStatus = self
+            .send_for_json(
+                self.http
+                    .get(self.url(&transitions::issue_status_path(key))),
+            )
             .await?;
+        if !current.is_to_do() {
+            return Err(error);
+        }
+        let mut visited = vec![current.name().to_lowercase()];
+        let mut reached = None;
+        for _ in 0..MAX_TO_DO_STEPS {
+            let Some(step) = transitions::to_do_step(&listed.transitions, &visited) else {
+                break;
+            };
+            self.take_transition(&url, step).await?;
+            visited.push(step.target().to_lowercase());
+            reached = Some(step.target().to_owned());
+            listed = self.send_for_json(self.http.get(&url)).await?;
+            error = match transitions::choose(key, &listed.transitions, to_status) {
+                Ok(chosen) => return self.take_transition(&url, chosen).await,
+                Err(error) => error,
+            };
+        }
+        match (reached, error) {
+            (Some(reached), JiraError::NoMatchingTransition { available, .. }) => {
+                Err(JiraError::StuckOnTheWay {
+                    key: key.clone(),
+                    requested: to_status.to_owned(),
+                    reached,
+                    available,
+                })
+            }
+            (_, error) => Err(error),
+        }
+    }
+
+    async fn take_transition(&self, url: &str, transition: &Transition) -> Result<(), JiraError> {
+        self.send(
+            self.http
+                .post(url)
+                .json(&TransitionRequest::from(transition)),
+        )
+        .await?;
         Ok(())
     }
 
@@ -242,7 +301,7 @@ mod tests {
     use std::{assert_matches, fs};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
-        matchers::{body_json, header, method, path},
+        matchers::{body_json, header, method, path, query_param},
     };
 
     /// `dev@example.com:test-token`, base64-encoded.
@@ -387,6 +446,7 @@ mod tests {
             )
             .mount(&server)
             .await;
+        mount_status(&server, "In Progress", "indeterminate").await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(204))
             .expect(0)
@@ -397,6 +457,124 @@ mod tests {
             client(&server).transition(&key(), "Closed").await,
             Err(JiraError::NoMatchingTransition { available, .. })
                 if available == ["In Progress", "In Review", "Done"]
+        );
+    }
+
+    async fn mount_status(server: &MockServer, name: &str, category: &str) {
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/issue/DEMO-42"))
+            .and(query_param("fields", "status"))
+            .and(header("authorization", BASIC_AUTH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "fields": {
+                    "status": { "name": name, "statusCategory": { "key": category } },
+                },
+            })))
+            .mount(server)
+            .await;
+    }
+
+    fn transition_to(id: &str, status: &str, category: &str) -> Value {
+        json!({ "id": id, "to": { "name": status, "statusCategory": { "key": category } } })
+    }
+
+    /// Answers the `n`th listing of transitions, counting from 0, with
+    /// `transitions`, and every later one with the last listing mounted.
+    async fn mount_listing(server: &MockServer, n: u8, transitions: Vec<Value>, last: bool) {
+        let mock = Mock::given(method("GET"))
+            .and(path("/rest/api/3/issue/DEMO-42/transitions"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "transitions": transitions })),
+            )
+            .with_priority(n.saturating_add(1));
+        let mock = if last { mock } else { mock.up_to_n_times(1) };
+        mock.mount(server).await;
+    }
+
+    async fn expect_post(server: &MockServer, id: &str, times: u64) {
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/issue/DEMO-42/transitions"))
+            .and(body_json(json!({ "transition": { "id": id } })))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(times)
+            .mount(server)
+            .await;
+    }
+
+    /// The SEF workflow: To Do reaches In Progress only through Ready for
+    /// development.
+    fn from_to_do() -> Vec<Value> {
+        vec![
+            transition_to("121", "Won't do", "done"),
+            transition_to("131", "To Do", "new"),
+            transition_to("2", "Done", "done"),
+            transition_to("8", "Ready for development", "new"),
+        ]
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn transition_steps_through_to_do_statuses(#[future(awt)] server: MockServer) {
+        mount_status(&server, "To Do", "new").await;
+        mount_listing(&server, 0, from_to_do(), false).await;
+        mount_listing(
+            &server,
+            1,
+            vec![
+                transition_to("121", "Won't do", "done"),
+                transition_to("131", "To Do", "new"),
+                transition_to("4", "In Progress", "indeterminate"),
+            ],
+            true,
+        )
+        .await;
+        expect_post(&server, "8", 1).await;
+        expect_post(&server, "4", 1).await;
+
+        assert_ok!(client(&server).transition(&key(), "In Progress").await);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn transition_does_not_guess_between_to_do_statuses(#[future(awt)] server: MockServer) {
+        let mut transitions = from_to_do();
+        transitions.push(transition_to("9", "Backlog", "new"));
+        mount_status(&server, "To Do", "new").await;
+        mount_listing(&server, 0, transitions, true).await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        assert_matches!(
+            client(&server).transition(&key(), "In Progress").await,
+            Err(JiraError::NoMatchingTransition { available, .. })
+                if available == ["Won't do", "To Do", "Done", "Ready for development", "Backlog"]
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn transition_names_where_a_dead_end_left_the_ticket(#[future(awt)] server: MockServer) {
+        mount_status(&server, "To Do", "new").await;
+        mount_listing(&server, 0, from_to_do(), false).await;
+        mount_listing(
+            &server,
+            1,
+            vec![
+                transition_to("131", "To Do", "new"),
+                transition_to("2", "Done", "done"),
+            ],
+            true,
+        )
+        .await;
+        expect_post(&server, "8", 1).await;
+
+        assert_matches!(
+            client(&server).transition(&key(), "In Progress").await,
+            Err(JiraError::StuckOnTheWay { reached, available, .. })
+                if reached == "Ready for development" && available == ["To Do", "Done"]
         );
     }
 
