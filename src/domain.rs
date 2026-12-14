@@ -604,6 +604,18 @@ pub struct ContextMark {
     pub at: Timestamp,
 }
 
+/// Where the user put a context by hand, overriding automatic grouping. It
+/// is keyed by [`Context::key`]; a ticket's placement carries the ticket's
+/// whole work item along.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placement {
+    /// The work item the context joins; `None` gives it an item of its own.
+    pub target: Option<ThreadId>,
+    /// When the user added the ticket by hand, which makes Jira sync fetch
+    /// it; `None` for a context that was only moved.
+    pub added_at: Option<Timestamp>,
+}
+
 /// A one-click fix the app offers for a thread.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Action {

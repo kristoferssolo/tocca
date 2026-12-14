@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            DELETE FROM\n                placements\n            WHERE\n                context_key = ?1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "818f6592e01fd90e08e256f8454f9b74c0d9f8adfc84d3675746455467d31ce0"
+}

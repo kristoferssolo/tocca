@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO\n                placements (context_key, thread_id, added_at)\n            VALUES\n                (?1, ?2, ?3) ON CONFLICT (context_key) DO\n            UPDATE\n            SET\n                thread_id = excluded.thread_id,\n                added_at = excluded.added_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "d5c4d5f94de5ff1caa129aee2f8a84f931796748b41e618bc2e84faa98defcb5"
+}

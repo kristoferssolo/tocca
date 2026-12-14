@@ -7,6 +7,7 @@ mod contexts;
 mod error;
 mod marks;
 mod notes;
+mod placements;
 mod shared_prs;
 mod snapshot;
 mod source;
@@ -270,6 +271,7 @@ mod tests {
                 Some("cached_contexts".to_owned()),
                 Some("context_marks".to_owned()),
                 Some("notes".to_owned()),
+                Some("placements".to_owned()),
                 Some("shared_prs".to_owned()),
                 Some("sync_state".to_owned()),
                 Some("thread_marks".to_owned()),
