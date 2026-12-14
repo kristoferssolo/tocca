@@ -159,6 +159,28 @@ pub enum SecretError {
     },
 }
 
+impl SecretError {
+    /// What went wrong, safe to log where the message is not
+    #[must_use]
+    pub const fn category(&self) -> &'static str {
+        match self {
+            Self::UnknownKind => "unknown_kind",
+            Self::Missing { .. } => "missing",
+            Self::InvalidToken { .. } => "invalid_token",
+            Self::Input { .. } => "input",
+            Self::NoKeychain => "no_keychain",
+            #[cfg(target_os = "macos")]
+            Self::NoHomeDirectory => "no_home_directory",
+            #[cfg(target_os = "macos")]
+            Self::InvalidService => "invalid_keychain_service",
+            #[cfg(target_os = "macos")]
+            Self::KeychainTool { .. } => "keychain_tool",
+            #[cfg(target_os = "macos")]
+            Self::Keychain { .. } => "keychain",
+        }
+    }
+}
+
 /// Prompts for the given credential on stdin without echo and stores it
 ///
 /// The binary can call this for `tocca auth <jira|github|slack>`.
