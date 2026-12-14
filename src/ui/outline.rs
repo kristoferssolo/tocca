@@ -761,13 +761,14 @@ const SETTLED_PAGE: usize = 25;
 /// Waiting, Snoozed, and Settled under the outline, pinned to the bottom of
 /// the window. Each header opens its shelf above the bar, several at a time,
 /// and the open shelves scroll in a capped area so the outline stays in view.
-/// The sync status at the bar's end refreshes on a click and lists sync
-/// errors in its tooltip.
+/// Search results already list every section, so the shelves hide while a
+/// query is open, and a header closes the search. The sync status at the
+/// bar's end refreshes on a click and lists sync errors in its tooltip.
 #[component]
 pub fn Shelves() -> Element {
     let state = use_context::<AppState>();
     let groups = state.groups.read();
-    let open = state.shelves.read();
+    let searching = use_memo(move || state.query.read().is_some())();
     let mut settled_shown = use_signal(|| SETTLED_FIRST);
     let sources = use_memo(move || state.inbox.read().sources.clone());
     let sources = sources.read();
@@ -779,10 +780,14 @@ pub fn Shelves() -> Element {
     } else {
         sync_errors
     };
-    let shown: Vec<Shelf> = Shelf::ALL
-        .into_iter()
-        .filter(|shelf| open.contains(shelf))
-        .collect();
+    let shown: Vec<Shelf> = match &*state.shelves.read() {
+        Some(open) if !searching => Shelf::ALL
+            .into_iter()
+            .filter(|shelf| open.contains(shelf))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let toggles = Shelf::ALL.map(|shelf| (shelf, shown.contains(&shelf)));
     rsx! {
         div { class: "shrink-0 border-t border-border",
             if !shown.is_empty() {
@@ -790,7 +795,7 @@ pub fn Shelves() -> Element {
                     class: "max-h-[38vh] overflow-y-auto",
                     "data-motion-scroll": "",
                     div { class: "work-outline mx-auto w-full max-w-[1100px] px-5",
-                        for shelf in shown {
+                        for shelf in shown.iter().copied() {
                             ShelfList {
                                 key: "{shelf.key()}",
                                 shelf,
@@ -802,14 +807,19 @@ pub fn Shelves() -> Element {
                 }
             }
             div { class: "work-outline mx-auto flex w-full max-w-[1100px] flex-wrap items-center gap-x-3 gap-y-1 px-5 py-1.5 text-xs text-muted",
-                for shelf in Shelf::ALL {
+                for (shelf, expanded) in toggles {
                     button {
                         r#type: "button",
                         class: "shelf-toggle",
-                        aria_expanded: open.contains(&shelf),
-                        aria_controls: if open.contains(&shelf) { "shelf-{shelf.key()}" },
+                        aria_expanded: expanded,
+                        aria_controls: if expanded { "shelf-{shelf.key()}" },
                         onclick: move |_| {
-                            if shelf == Shelf::Settled && state.shelves.peek().contains(&shelf) {
+                            if searching {
+                                state.toggle_search();
+                                state.set_shelf(shelf, true);
+                                return;
+                            }
+                            if shelf == Shelf::Settled && expanded {
                                 settled_shown.set(SETTLED_FIRST);
                             }
                             state.toggle_shelf(shelf);
@@ -879,14 +889,14 @@ fn ShelfList(shelf: Shelf, threads: Vec<Arc<Thread>>, settled_shown: Signal<usiz
     }
 }
 
-/// Offers Undo for a few seconds after a snooze or settle.
+/// Offers Undo for a few seconds after a snooze or settle, above the shelf bar.
 #[component]
 fn UndoToast() -> Element {
     let state = use_context::<AppState>();
     let toast = state.toast.read();
     rsx! {
         div {
-            class: "toast fixed right-4 bottom-4 z-10 flex w-[min(360px,calc(100%-32px))] items-center gap-2 rounded-[10px] border border-control-hover bg-control px-2.5 py-2 shadow-[0_14px_32px_-18px_rgba(0,0,0,0.75)]",
+            class: "toast fixed right-4 bottom-14 z-10 max-[550px]:bottom-20 flex w-[min(360px,calc(100%-32px))] items-center gap-2 rounded-[10px] border border-control-hover bg-control px-2.5 py-2 shadow-[0_14px_32px_-18px_rgba(0,0,0,0.75)]",
             role: "status",
             "data-visible": toast.visible.then_some(""),
             span { class: "min-w-0 flex-1 truncate", "{toast.text}" }

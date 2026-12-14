@@ -55,6 +55,13 @@ const LOAD_SHELVES_SCRIPT: &str =
 const SAVE_SHELVES_SCRIPT: &str =
     "localStorage.setItem('tocca.open-shelves', JSON.stringify(await dioxus.recv())); return true;";
 
+/// Scrolls the element whose id it receives into view once it renders.
+const REVEAL_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); \
+    const reveal = (tries) => { const element = document.getElementById(id); \
+    if (element) element.scrollIntoView({ block: 'nearest' }); \
+    else if (tries > 0) requestAnimationFrame(() => reveal(tries - 1)); }; \
+    requestAnimationFrame(() => reveal(10)); return true;";
+
 /// Waits as long as the Undo toast stays up. A webview timer works on every
 /// renderer, where a Rust timer would need a runtime per platform.
 const TOAST_TIMER_SCRIPT: &str =
@@ -123,8 +130,9 @@ struct AppState {
     /// Long descriptions the user unfolded, by [`view::context_key`]
     unfolded: Signal<HashSet<String>>,
     section: Signal<Section>,
-    /// The shelves the user opened. They last across restarts.
-    shelves: Signal<HashSet<Shelf>>,
+    /// The shelves the user opened, `None` until they load from the
+    /// webview's storage. They last across restarts.
+    shelves: Signal<Option<HashSet<Shelf>>>,
     /// `Some` while the search bar is open
     query: Signal<Option<String>>,
     /// The new-note composer is open
@@ -165,7 +173,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let pending_status = use_signal(|| None);
     let unfolded = use_signal(HashSet::new);
     let section = use_signal(Section::default);
-    let shelves = use_signal(HashSet::new);
+    let shelves = use_signal(|| None);
     let query = use_signal(|| None);
     let composing = use_signal(|| false);
     let notice = use_signal(|| None);
@@ -278,12 +286,27 @@ impl AppState {
         }
     }
 
-    /// Opens or closes shelf `which`, and remembers which are open.
-    fn toggle_shelf(mut self, which: Shelf) {
-        let open: Vec<Shelf> = {
+    fn shelf_open(self, which: Shelf) -> bool {
+        self.shelves
+            .peek()
+            .as_ref()
+            .is_some_and(|shelves| shelves.contains(&which))
+    }
+
+    fn toggle_shelf(self, which: Shelf) {
+        self.set_shelf(which, !self.shelf_open(which));
+    }
+
+    /// Opens or closes shelf `which` and remembers which are open. An opened
+    /// shelf scrolls into view.
+    fn set_shelf(mut self, which: Shelf, open: bool) {
+        let stored: Vec<Shelf> = {
             let mut shelves = self.shelves.write();
-            if !shelves.remove(&which) {
+            let shelves = shelves.get_or_insert_default();
+            if open {
                 shelves.insert(which);
+            } else {
+                shelves.remove(&which);
             }
             Shelf::ALL
                 .into_iter()
@@ -292,7 +315,13 @@ impl AppState {
         };
         spawn_forever(async move {
             let eval = document::eval(SAVE_SHELVES_SCRIPT);
-            let _ = eval.send(open);
+            let _ = eval.send(stored);
+            let _ = eval.join::<bool>().await;
+            if !open {
+                return;
+            }
+            let eval = document::eval(REVEAL_AFTER_RENDER_SCRIPT);
+            let _ = eval.send(format!("shelf-{}", which.key()));
             let _ = eval.join::<bool>().await;
         });
     }
@@ -577,8 +606,11 @@ fn Shell(inbox: Inbox) -> Element {
             .join::<Vec<Shelf>>()
             .await
             .unwrap_or_default();
+        // A shelf the user opened or closed before this loaded wins.
         let mut shelves = state.shelves;
-        shelves.set(stored.into_iter().collect());
+        if shelves.peek().is_none() {
+            shelves.set(Some(stored.into_iter().collect()));
+        }
     });
     // Live updates: in-process desktop waits directly on the sync service
     // watch channel with no 25-second timeout; remote clients long-poll.
@@ -863,7 +895,7 @@ mod tests {
         vdom.render_immediate(&mut Mutations::default());
         assert_eq!(
             *state.shelves.peek(),
-            HashSet::from([Shelf::Settled]),
+            Some(HashSet::from([Shelf::Settled])),
             "a second click closes only its own shelf"
         );
     }
