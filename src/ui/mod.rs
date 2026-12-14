@@ -19,7 +19,7 @@ use crate::{
     ui::{
         outline::{Outline, Shelves},
         title_bar::TitleBar,
-        view::{Groups, Phase, Replay, Section, Shelf, Toast},
+        view::{Groups, HandUnread, Phase, Replay, Section, Shelf, Toast},
     },
 };
 use dioxus::{core::spawn_forever, prelude::*};
@@ -144,6 +144,8 @@ struct AppState {
     unread_only: Signal<bool>,
     /// The open right-click menu
     menu: Signal<Option<Menu>>,
+    /// Contexts marked unread by hand, which pending dwell waits skip
+    hand_unread: Signal<HandUnread>,
 }
 
 /// A right-click menu on a work item or a tab
@@ -192,6 +194,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let toast = use_signal(Toast::default);
     let unread_only = use_signal(|| false);
     let menu = use_signal(|| None);
+    let hand_unread = use_signal(HandUnread::default);
     use_context_provider(|| AppState {
         inbox,
         mention_names,
@@ -213,6 +216,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
         toast,
         unread_only,
         menu,
+        hand_unread,
     })
 }
 
@@ -343,10 +347,11 @@ impl AppState {
 
     /// Marks the contexts with `contexts` unread until the user reads them
     /// again
-    fn mark_unread(self, contexts: Vec<String>) {
+    fn mark_unread(mut self, contexts: Vec<String>) {
         if contexts.is_empty() {
             return;
         }
+        self.hand_unread.write().mark(&contexts);
         self.request(api::mark_unread(contexts));
     }
 

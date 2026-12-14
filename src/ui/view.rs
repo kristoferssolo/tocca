@@ -17,6 +17,7 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
+    collections::HashMap,
     fmt::Write,
     mem::{Discriminant, discriminant},
     sync::Arc,
@@ -440,21 +441,53 @@ pub const READ_DWELL_MS: u32 = 1000;
 pub struct Dwell {
     serial: u64,
     shown: Vec<String>,
+    /// [`HandUnread::serial`] when the wait started
+    hand_serial: u64,
 }
 
 impl Dwell {
     /// Starts a wait for the contexts with `keys`, returning its serial.
-    pub fn show(&mut self, keys: Vec<String>) -> u64 {
+    pub fn show(&mut self, keys: Vec<String>, hand: &HandUnread) -> u64 {
         self.serial = self.serial.wrapping_add(1);
         self.shown = keys;
+        self.hand_serial = hand.serial;
         self.serial
     }
 
     /// The contexts to mark read when the wait `serial` ends, or `None` when
-    /// another wait started since.
+    /// another wait started since. Contexts the user marked unread during
+    /// the wait stay unread.
     #[must_use]
-    pub fn due(&self, serial: u64) -> Option<&[String]> {
-        (serial == self.serial).then_some(self.shown.as_slice())
+    pub fn due(&self, serial: u64, hand: &HandUnread) -> Option<Vec<String>> {
+        (serial == self.serial).then(|| {
+            self.shown
+                .iter()
+                .filter(|key| !hand.marked_since(key, self.hand_serial))
+                .cloned()
+                .collect()
+        })
+    }
+}
+
+/// When the user last marked each context unread by hand, so a [`Dwell`]
+/// that started before does not read it right away
+#[derive(Debug, Default)]
+pub struct HandUnread {
+    serial: u64,
+    marked: HashMap<String, u64>,
+}
+
+impl HandUnread {
+    /// Records that the user marked the contexts with `keys` unread
+    pub fn mark(&mut self, keys: &[String]) {
+        self.serial = self.serial.wrapping_add(1);
+        for key in keys {
+            self.marked.insert(key.clone(), self.serial);
+        }
+    }
+
+    fn marked_since(&self, key: &str, serial: u64) -> bool {
+        self.marked.get(key).is_some_and(|&marked| marked > serial)
     }
 }
 
@@ -2995,23 +3028,44 @@ mod tests {
 
     #[test]
     fn a_tab_shown_briefly_is_not_read() {
+        let hand = HandUnread::default();
         let mut dwell = Dwell::default();
-        let first = dwell.show(vec!["slack:C1/1.0".to_owned()]);
-        let second = dwell.show(vec!["ticket:OPS-7".to_owned()]);
+        let first = dwell.show(vec!["slack:C1/1.0".to_owned()], &hand);
+        let second = dwell.show(vec!["ticket:OPS-7".to_owned()], &hand);
         assert_eq!(
-            dwell.due(first),
+            dwell.due(first, &hand),
             None,
             "the user moved on before the wait ended"
         );
         assert_eq!(
-            dwell.due(second),
-            Some(["ticket:OPS-7".to_owned()].as_slice())
+            dwell.due(second, &hand),
+            Some(vec!["ticket:OPS-7".to_owned()])
         );
 
         // New activity in the same tab starts the wait over
-        let again = dwell.show(vec!["ticket:OPS-7".to_owned()]);
-        assert_eq!(dwell.due(second), None);
-        assert_some!(dwell.due(again));
+        let again = dwell.show(vec!["ticket:OPS-7".to_owned()], &hand);
+        assert_eq!(dwell.due(second, &hand), None);
+        assert_some!(dwell.due(again, &hand));
+    }
+
+    #[test]
+    fn marking_a_shown_tab_unread_outlasts_the_wait() {
+        let mut hand = HandUnread::default();
+        hand.mark(&["slack:C1/1.0".to_owned()]);
+        let mut dwell = Dwell::default();
+        let keys = vec!["slack:C1/1.0".to_owned(), "ticket:OPS-7".to_owned()];
+        let wait = dwell.show(keys, &hand);
+        assert_eq!(
+            dwell.due(wait, &hand),
+            Some(vec!["slack:C1/1.0".to_owned(), "ticket:OPS-7".to_owned()]),
+            "a mark from before the wait does not keep it unread"
+        );
+
+        hand.mark(&["ticket:OPS-7".to_owned()]);
+        assert_eq!(
+            dwell.due(wait, &hand),
+            Some(vec!["slack:C1/1.0".to_owned()])
+        );
     }
 
     #[rstest]

@@ -848,14 +848,14 @@ fn is_unread_key(event: &KeyboardEvent) -> bool {
 
 /// Waits for the shown contexts `keys` of item `id` to stay in view for a
 /// moment, then marks the unread ones read, so clicking through tabs does
-/// not read them all. New activity from others starts the wait again, while
-/// marking a shown tab unread by hand does not.
+/// not read them all. New activity from others starts the wait again, and a
+/// tab marked unread by hand during the wait stays unread.
 fn use_read_after_dwell(id: ThreadId, keys: Vec<String>, activity: Option<Timestamp>) {
     let state = use_context::<AppState>();
     let dwell = use_hook(|| Rc::new(RefCell::new(Dwell::default())));
     use_effect(use_reactive!(|(keys, activity)| {
         let _ = activity;
-        let serial = dwell.borrow_mut().show(keys);
+        let serial = dwell.borrow_mut().show(keys, &state.hand_unread.peek());
         let dwell = Rc::clone(&dwell);
         let id = id.clone();
         spawn(async move {
@@ -864,7 +864,7 @@ fn use_read_after_dwell(id: ThreadId, keys: Vec<String>, activity: Option<Timest
             ))
             .join::<bool>()
             .await;
-            let Some(due) = dwell.borrow().due(serial).map(<[String]>::to_vec) else {
+            let Some(due) = dwell.borrow().due(serial, &state.hand_unread.peek()) else {
                 return;
             };
             let seen = view::unread_activity(
