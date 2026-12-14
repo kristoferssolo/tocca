@@ -51,30 +51,7 @@ impl SyncService {
     pub async fn perform_action(&self, action: &Action) -> Result<ActionOutcome> {
         match action {
             Action::TransitionTicket { key, to_status } => {
-                let transitioner = self
-                    .inner
-                    .ticket_transitioner
-                    .as_ref()
-                    .map(Arc::clone)
-                    .ok_or(SyncError::SourceNotConfigured(Source::Jira))?;
-
-                let timeout = self.inner.source_timeout;
-                match time::timeout(timeout, transitioner.transition_ticket(key, to_status)).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        return Err(SyncError::ActionFailed {
-                            source: Source::Jira,
-                            error,
-                        });
-                    }
-                    Err(_) => {
-                        return Err(SyncError::ActionFailed {
-                            source: Source::Jira,
-                            error: SourceError::timeout(Source::Jira, timeout),
-                        });
-                    }
-                }
-
+                self.transition(key, to_status).await?;
                 self.finish_action_refresh(Source::Jira).await
             }
             Action::ShareForReview { repo, number } => {

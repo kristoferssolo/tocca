@@ -8,6 +8,7 @@ use crate::{
         state::AppliedSourceUpdate,
     },
 };
+use jiff::Timestamp;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, PoisonError},
@@ -114,6 +115,7 @@ impl SyncServiceInner {
             outcomes,
             updates,
             carried_marks,
+            moves,
         } = self.plan_refresh_updates(fetched);
 
         let shared_pairs_per_update: Vec<Vec<(&str, u64)>> = updates
@@ -165,14 +167,20 @@ impl SyncServiceInner {
             }
             inputs.apply_refresh_updates(updates);
         });
+        if let Some((left, ended, at)) = moves {
+            self.ticket_moves
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .observe(left, &ended, at);
+        }
 
         Ok(RefreshReport { outcomes, snapshot })
     }
 
     /// Compare incoming batches against the in-memory cache so unchanged
     /// sources skip JSON serialization and `DELETE`+`INSERT` in `SQLite`,
-    /// and find the statuses that merged DM rows about to be replaced carry
-    /// over.
+    /// find the statuses that merged DM rows about to be replaced carry
+    /// over, and find the user's tickets that left to do.
     fn plan_refresh_updates(
         &self,
         fetched: Vec<(Source, std::result::Result<SourceFetch, SourceError>)>,
@@ -180,6 +188,7 @@ impl SyncServiceInner {
         let mut outcomes = BTreeMap::new();
         let mut updates = Vec::with_capacity(fetched.len());
         let mut carried_marks = Vec::new();
+        let mut moves = None;
         let mut key_buf = String::new();
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         for (source, result) in fetched {
@@ -188,8 +197,21 @@ impl SyncServiceInner {
                     let synced_at = (self.clock)();
                     let context_count = fetch.contexts.len();
                     let shared_pr_count = fetch.shared_prs.len();
-                    let changed_contexts =
-                        (!state.contexts_match(source, &fetch.contexts)).then_some(fetch.contexts);
+                    let changed = !state.contexts_match(source, &fetch.contexts);
+                    if source == Source::Jira {
+                        let left = if changed {
+                            state.tickets_left_to_do(&fetch.contexts)
+                        } else {
+                            Vec::new()
+                        };
+                        let ended = self
+                            .ticket_moves
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .ended_by_tocca(&fetch.contexts);
+                        moves = Some((left, ended, synced_at));
+                    }
+                    let changed_contexts = changed.then_some(fetch.contexts);
                     if source == Source::Slack
                         && let Some(contexts) = &changed_contexts
                     {
@@ -236,6 +258,7 @@ impl SyncServiceInner {
             outcomes,
             updates,
             carried_marks,
+            moves,
         }
     }
 }
@@ -246,6 +269,9 @@ struct RefreshPlan {
     updates: Vec<AppliedSourceUpdate>,
     /// Statuses carried over from merged DM rows the refresh replaces
     carried_marks: Vec<(String, ContextMark)>,
+    /// The user's tickets that left to do since the cached Jira fetch, the
+    /// moves Tocca made that the fetch shows done, and when it was fetched
+    moves: Option<(Vec<TicketKey>, Vec<TicketKey>, Timestamp)>,
 }
 
 /// The tickets the user added by hand and what reads them

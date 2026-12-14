@@ -1,8 +1,12 @@
 //! Statuses the user sets on single contexts, and Start, which takes up a
-//! work item's asks.
+//! work item's asks. A ticket the user moves past to do in Jira itself takes
+//! up its work item's asks the same way.
 
 use crate::{
-    domain::{Context, ContextMark, ContextStatus, Thread, ThreadId, TicketKey, Turn},
+    domain::{
+        Context, ContextMark, ContextStatus, StatusCategory, Thread, ThreadContext, ThreadId,
+        TicketKey, Turn,
+    },
     engine::incoming_at,
     store::Source,
     sync::{
@@ -12,7 +16,11 @@ use crate::{
     },
 };
 use jiff::Timestamp;
-use std::sync::{Arc, PoisonError};
+use std::{
+    collections::HashMap,
+    mem,
+    sync::{Arc, MutexGuard, PoisonError},
+};
 use tokio::time;
 
 impl SyncService {
@@ -89,30 +97,98 @@ impl SyncService {
         {
             let _mutation = self.inner.mutation_lock.lock().await;
             let thread = self.current_thread(thread_id)?;
-            let marks: Vec<(String, ContextMark)> = thread
-                .contexts
-                .iter()
-                .filter(|context| context.ask.is_some())
-                .map(|context| {
-                    let mark =
-                        self.mark_now(&context.context, ContextStatus::NeedsReply, context.turn);
-                    (context.context.key(), mark)
-                })
-                .collect();
-            self.inner.store.set_context_marks(&marks).await?;
-            if !marks.is_empty() {
-                self.inner.mutate_and_rebuild(|inputs| {
-                    for (key, mark) in marks {
-                        inputs.set_context_mark(key, mark);
-                    }
-                });
-            }
+            let marks = self.take_up_marks(&thread.contexts);
+            self.save_take_up(marks).await?;
         }
         if !to_start.is_empty() && self.inner.sources.contains_key(&Source::Jira) {
             // The move already succeeded; a failed fetch shows in the sync status
             self.inner.refresh_selected(&[Source::Jira]).await?;
         }
         Ok(self.snapshot())
+    }
+
+    /// Takes up the asks of each work item with a ticket of the user's that a
+    /// refresh saw leave to do, as [`Self::start`] does after its move.
+    /// Returns the snapshot when any were taken up.
+    ///
+    /// Only asks that had arrived when the refresh saw the move are taken
+    /// up, so one that came later still asks. A failed save keeps the moves
+    /// for the next refresh.
+    pub(super) async fn take_up_moved_tickets(&self) -> Result<Option<Arc<InboxSnapshot>>> {
+        if !self
+            .inner
+            .ticket_moves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .has_seen()
+        {
+            return Ok(None);
+        }
+        let _transitions = self.inner.automatic_lock.lock().await;
+        let _mutation = self.inner.mutation_lock.lock().await;
+        let seen = self
+            .inner
+            .ticket_moves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_seen();
+        let current = self.snapshot();
+        let asks = current.threads.iter().flat_map(|thread| {
+            let seen_at = thread
+                .contexts
+                .iter()
+                .filter_map(|context| match &context.context {
+                    Context::Ticket(ticket) => seen.get(&ticket.key).copied(),
+                    _ => None,
+                })
+                .max();
+            thread.contexts.iter().filter(move |context| {
+                seen_at.is_some_and(|seen_at| context.ask.is_some_and(|ask| ask <= seen_at))
+            })
+        });
+        let marks = self.take_up_marks(asks);
+        let taken_up = self.save_take_up(marks).await;
+        if taken_up.is_err() {
+            self.inner
+                .ticket_moves
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .restore(seen);
+        }
+        taken_up
+    }
+
+    /// Marks that take up each of `contexts` that still asks something, as
+    /// needing the user's reply
+    fn take_up_marks<'a>(
+        &self,
+        contexts: impl IntoIterator<Item = &'a ThreadContext>,
+    ) -> Vec<(String, ContextMark)> {
+        contexts
+            .into_iter()
+            .filter(|context| context.ask.is_some())
+            .map(|context| {
+                let mark = self.mark_now(&context.context, ContextStatus::NeedsReply, context.turn);
+                (context.context.key(), mark)
+            })
+            .collect()
+    }
+
+    /// Saves and applies take-up `marks`, returning the snapshot when there
+    /// were any. Callers hold `mutation_lock`.
+    async fn save_take_up(
+        &self,
+        marks: Vec<(String, ContextMark)>,
+    ) -> Result<Option<Arc<InboxSnapshot>>> {
+        if marks.is_empty() {
+            return Ok(None);
+        }
+        self.inner.store.set_context_marks(&marks).await?;
+        Ok(Some(self.inner.mutate_and_rebuild(|inputs| {
+            for (key, mark) in marks {
+                inputs.set_context_mark(key, mark);
+            }
+        })))
     }
 
     /// Forgets context statuses that no longer hold, so a later return to the
@@ -176,7 +252,9 @@ impl SyncService {
         }
     }
 
-    async fn transition(&self, key: &TicketKey, to_status: &str) -> Result<()> {
+    /// Moves `key` to `to_status` in Jira. The move counts as Tocca's own,
+    /// so the refresh that sees it takes up nothing.
+    pub(super) async fn transition(&self, key: &TicketKey, to_status: &str) -> Result<()> {
         let transitioner = self
             .inner
             .ticket_transitioner
@@ -184,16 +262,104 @@ impl SyncService {
             .map(Arc::clone)
             .ok_or(SyncError::SourceNotConfigured(Source::Jira))?;
         let timeout = self.inner.source_timeout;
-        match time::timeout(timeout, transitioner.transition_ticket(key, to_status)).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(SyncError::ActionFailed {
-                source: Source::Jira,
-                error,
-            }),
-            Err(_) => Err(SyncError::ActionFailed {
-                source: Source::Jira,
-                error: SourceError::timeout(Source::Jira, timeout),
-            }),
+        // Recorded first, as a poll may fetch the moved ticket before it returns
+        self.ticket_moves().begin(key.clone());
+        let error =
+            match time::timeout(timeout, transitioner.transition_ticket(key, to_status)).await {
+                Ok(Ok(())) => {
+                    let finished_at = (self.inner.clock)();
+                    self.ticket_moves().finish(key, finished_at);
+                    return Ok(());
+                }
+                Ok(Err(error)) => error,
+                Err(_) => SourceError::timeout(Source::Jira, timeout),
+            };
+        self.ticket_moves().abandon(key);
+        Err(SyncError::ActionFailed {
+            source: Source::Jira,
+            error,
+        })
+    }
+
+    fn ticket_moves(&self) -> MutexGuard<'_, TicketMoves> {
+        self.inner
+            .ticket_moves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Moves of the user's tickets out of to do that Jira refreshes see
+#[derive(Debug, Default)]
+pub(super) struct TicketMoves {
+    /// Tickets Tocca itself moves, with when the move finished, until a
+    /// fetch settles them
+    by_tocca: HashMap<TicketKey, Option<Timestamp>>,
+    /// Tickets seen leaving to do, with when, whose asks are not taken up yet
+    seen: HashMap<TicketKey, Timestamp>,
+}
+
+impl TicketMoves {
+    fn begin(&mut self, key: TicketKey) {
+        self.by_tocca.insert(key, None);
+    }
+
+    fn finish(&mut self, key: &TicketKey, at: Timestamp) {
+        if let Some(finished_at) = self.by_tocca.get_mut(key) {
+            *finished_at = Some(at);
+        }
+    }
+
+    fn abandon(&mut self, key: &TicketKey) {
+        self.by_tocca.remove(key);
+    }
+
+    /// The tickets Tocca moves that `incoming` Jira contexts settle: past to
+    /// do, or back in to do by a change after the move finished. A to-do
+    /// ticket last changed before then is a stale search result.
+    pub(super) fn ended_by_tocca(&self, incoming: &[Context]) -> Vec<TicketKey> {
+        if self.by_tocca.is_empty() {
+            return Vec::new();
+        }
+        incoming
+            .iter()
+            .filter_map(|context| {
+                let Context::Ticket(ticket) = context else {
+                    return None;
+                };
+                let finished_at = self.by_tocca.get(&ticket.key)?;
+                let settled = ticket.category != StatusCategory::ToDo
+                    || finished_at.is_some_and(|finished_at| ticket.updated_at > finished_at);
+                settled.then(|| ticket.key.clone())
+            })
+            .collect()
+    }
+
+    /// Records the tickets in `left` as seen leaving to do at `at`, except
+    /// those in `ended`, Tocca's own moves, which end
+    pub(super) fn observe(&mut self, left: Vec<TicketKey>, ended: &[TicketKey], at: Timestamp) {
+        for key in ended {
+            self.by_tocca.remove(key);
+        }
+        for key in left {
+            if !ended.contains(&key) {
+                self.seen.insert(key, at);
+            }
+        }
+    }
+
+    fn has_seen(&self) -> bool {
+        !self.seen.is_empty()
+    }
+
+    fn take_seen(&mut self) -> HashMap<TicketKey, Timestamp> {
+        mem::take(&mut self.seen)
+    }
+
+    /// Puts back moves whose take-up failed, unless a later one replaced them
+    fn restore(&mut self, seen: HashMap<TicketKey, Timestamp>) {
+        for (key, at) in seen {
+            self.seen.entry(key).or_insert(at);
         }
     }
 }
@@ -215,13 +381,14 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Discussion, Message, Person, Relations, SlackThread, StatusCategory,
-            ThreadContext, ThreadState, Ticket,
+            Action, ChannelKind, Discussion, Message, Person, Placement, Relations, SlackThread,
+            StatusCategory, ThreadContext, ThreadState, Ticket,
         },
         store::Store,
         sync::{ContextSource, SourceFetch, TicketTransitioner},
     };
     use claims::{assert_err, assert_matches, assert_ok, assert_some};
+    use rstest::rstest;
     use std::{
         future::{Future, ready},
         slice,
@@ -289,7 +456,8 @@ mod tests {
 
     /// Jira with one ticket whose transitions it counts, and can refuse
     struct FakeJira {
-        status: Mutex<String>,
+        status: Arc<Mutex<String>>,
+        not_mine: bool,
         transitions: Arc<AtomicUsize>,
         refuse: Arc<AtomicBool>,
         at: Timestamp,
@@ -302,7 +470,11 @@ mod tests {
 
         fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
             let status = self.status.lock().expect("lock").clone();
-            ready(Ok(SourceFetch::contexts(vec![ticket(&status, self.at)])))
+            let mut context = ticket(&status, self.at);
+            if let Context::Ticket(ticket) = &mut context {
+                ticket.not_mine = self.not_mine;
+            }
+            ready(Ok(SourceFetch::contexts(vec![context])))
         }
     }
 
@@ -345,18 +517,48 @@ mod tests {
         transitions: Arc<AtomicUsize>,
         refuse: Arc<AtomicBool>,
         slack: Arc<Mutex<Vec<Context>>>,
+        jira_status: Arc<Mutex<String>>,
     }
 
     async fn setup(status: &str, slack_context: Context) -> Setup {
+        setup_with(Some(status), status, false, slack_context).await
+    }
+
+    /// A service whose Jira cache holds the ticket at `cached` and whose
+    /// Jira returns it at `status`, assigned to someone else when `not_mine`
+    async fn setup_with(
+        cached: Option<&str>,
+        status: &str,
+        not_mine: bool,
+        slack_context: Context,
+    ) -> Setup {
         let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let now = ts("2026-12-14T10:00:00Z");
         let earlier = ts("2026-12-14T09:00:00Z");
+        let cached: Vec<Context> = cached
+            .map(|cached| {
+                let mut context = ticket(cached, earlier);
+                if let Context::Ticket(ticket) = &mut context {
+                    ticket.not_mine = not_mine;
+                }
+                context
+            })
+            .into_iter()
+            .collect();
         assert_ok!(
             store
-                .save_sync_snapshot(Source::Jira, &[ticket(status, earlier)], earlier)
+                .save_sync_snapshot(Source::Jira, &cached, earlier)
                 .await
         );
+        if not_mine {
+            // Only a ticket the user added by hand can be someone else's
+            let added = Placement {
+                target: None,
+                added_at: Some(earlier),
+            };
+            assert_ok!(store.set_placement(&format!("ticket:{KEY}"), &added).await);
+        }
         assert_ok!(
             store
                 .save_sync_snapshot(Source::Slack, slice::from_ref(&slack_context), earlier)
@@ -365,12 +567,14 @@ mod tests {
         let transitions = Arc::new(AtomicUsize::new(0));
         let refuse = Arc::new(AtomicBool::new(false));
         let slack = Arc::new(Mutex::new(vec![slack_context]));
+        let jira_status = Arc::new(Mutex::new(status.to_owned()));
         let service = assert_ok!(
             SyncService::builder(store.clone())
                 .jira_projects(["OPS"])
                 .with_clock(move || now)
                 .with_jira_action_source(FakeJira {
-                    status: Mutex::new(status.to_owned()),
+                    status: Arc::clone(&jira_status),
+                    not_mine,
                     transitions: Arc::clone(&transitions),
                     refuse: Arc::clone(&refuse),
                     at: earlier,
@@ -388,6 +592,7 @@ mod tests {
             transitions,
             refuse,
             slack,
+            jira_status,
         }
     }
 
@@ -402,6 +607,17 @@ mod tests {
             .iter()
             .map(|context| (context.turn, context.manual))
             .collect()
+    }
+
+    /// The turn, status, and whether it asks something of the Slack context
+    fn slack_status(thread: &Thread) -> (Turn, Option<ContextStatus>, bool) {
+        let context = assert_some!(
+            thread
+                .contexts
+                .iter()
+                .find(|context| matches!(context.context, Context::Slack(_)))
+        );
+        (context.turn, context.manual, context.ask.is_some())
     }
 
     #[test]
@@ -501,6 +717,140 @@ mod tests {
                 (Turn::Mine, Some(ContextStatus::NeedsReply))
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_move_made_in_jira_takes_up_the_asks_once() {
+        let asked = slack(&[(false, ts("2026-12-14T09:30:00Z"))]);
+        let setup = setup("To Do", asked).await;
+        assert_eq!(
+            only_thread(&setup.service.snapshot()).state,
+            ThreadState::Todo
+        );
+
+        "In Progress".clone_into(&mut setup.jira_status.lock().expect("lock"));
+        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let thread = only_thread(&report.snapshot);
+        assert_eq!(setup.transitions.load(Ordering::SeqCst), 0);
+        assert_eq!(thread.state, ThreadState::Inbox);
+        assert_eq!(
+            slack_status(&thread),
+            (Turn::Mine, Some(ContextStatus::NeedsReply), false)
+        );
+        let marks = assert_ok!(setup.store.load_context_marks().await);
+        assert_eq!(marks.len(), 1);
+
+        // The next refresh sees no move and marks nothing again
+        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        assert_eq!(statuses(&only_thread(&report.snapshot)), statuses(&thread));
+        assert_eq!(assert_ok!(setup.store.load_context_marks().await), marks);
+    }
+
+    #[tokio::test]
+    async fn an_ask_after_a_move_made_in_jira_asks_again() {
+        let asked_at = ts("2026-12-14T09:30:00Z");
+        let setup = setup("To Do", slack(&[(false, asked_at)])).await;
+        "In Progress".clone_into(&mut setup.jira_status.lock().expect("lock"));
+        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        assert_eq!(
+            slack_status(&only_thread(&report.snapshot)),
+            (Turn::Mine, Some(ContextStatus::NeedsReply), false)
+        );
+
+        *setup.slack.lock().expect("lock") = vec![slack(&[
+            (false, asked_at),
+            (false, ts("2026-12-14T10:30:00Z")),
+        ])];
+        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        let thread = only_thread(&report.snapshot);
+        assert_eq!(slack_status(&thread), (Turn::New, None, true));
+        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_ask_after_a_jira_move_was_seen_still_asks() {
+        let asked_at = ts("2026-12-14T09:30:00Z");
+        let setup = setup("To Do", slack(&[(false, asked_at)])).await;
+        "In Progress".clone_into(&mut setup.jira_status.lock().expect("lock"));
+        // A refresh after an action sees the move but leaves it to the next one
+        assert_ok!(setup.service.inner.refresh_selected(&[Source::Jira]).await);
+
+        *setup.slack.lock().expect("lock") = vec![slack(&[
+            (false, asked_at),
+            (false, ts("2026-12-14T10:30:00Z")),
+        ])];
+        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        assert_eq!(
+            slack_status(&only_thread(&report.snapshot)),
+            (Turn::New, None, true)
+        );
+        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_move_tocca_makes_takes_up_nothing_more() {
+        let asked_at = ts("2026-12-14T09:30:00Z");
+        let setup = setup("To Do", slack(&[(false, asked_at)])).await;
+        let action = Action::TransitionTicket {
+            key: key(),
+            to_status: "QA".to_owned(),
+        };
+        assert_ok!(setup.service.perform_action(&action).await);
+        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        assert_eq!(
+            slack_status(&only_thread(&report.snapshot)),
+            (Turn::New, None, true)
+        );
+        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+
+        // After Start, only its own marks hold and a new ask still asks
+        assert_ok!(setup.service.start(&ThreadId::for_ticket(&key())).await);
+        *setup.slack.lock().expect("lock") = vec![slack(&[
+            (false, asked_at),
+            (false, ts("2026-12-14T10:30:00Z")),
+        ])];
+        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        assert_eq!(
+            slack_status(&only_thread(&report.snapshot)),
+            (Turn::New, None, true)
+        );
+    }
+
+    #[test]
+    fn a_ticket_moved_back_after_a_tocca_move_counts_its_next_move() {
+        let fetched = |status: &str, at: &str| [ticket(status, ts(at))];
+        let mut moves = TicketMoves::default();
+        moves.begin(key());
+        moves.finish(&key(), ts("2026-12-14T10:00:00Z"));
+
+        // A search that has not caught up with the move keeps it Tocca's own
+        let stale = moves.ended_by_tocca(&fetched("To Do", "2026-12-14T09:00:00Z"));
+        assert_eq!(stale, Vec::<TicketKey>::new());
+        let back = moves.ended_by_tocca(&fetched("To Do", "2026-12-14T10:05:00Z"));
+        assert_eq!(back, [key()]);
+        moves.observe(Vec::new(), &back, ts("2026-12-14T10:05:00Z"));
+
+        let started = fetched("In Progress", "2026-12-14T10:10:00Z");
+        let ended = moves.ended_by_tocca(&started);
+        assert_eq!(ended, Vec::<TicketKey>::new());
+        moves.observe(vec![key()], &ended, ts("2026-12-14T10:10:00Z"));
+        assert_eq!(moves.take_seen().into_keys().collect::<Vec<_>>(), [key()]);
+    }
+
+    #[rstest]
+    #[case::first_sight(None, false)]
+    #[case::not_mine(Some("To Do"), true)]
+    #[tokio::test]
+    async fn a_started_ticket_without_a_known_move_takes_up_nothing(
+        #[case] cached: Option<&str>,
+        #[case] not_mine: bool,
+    ) {
+        let asked = slack(&[(false, ts("2026-12-14T09:30:00Z"))]);
+        let setup = setup_with(cached, "In Progress", not_mine, asked).await;
+        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let thread = only_thread(&report.snapshot);
+        assert_eq!(slack_status(&thread), (Turn::New, None, true));
+        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
     }
 
     #[tokio::test]
