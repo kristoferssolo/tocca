@@ -6,30 +6,45 @@ thread; the sidebar shows only the threads where it is your move.
 
 ## Usage
 
-Run `tocca` without arguments to open the desktop app. Settings (the gear in
-the header, or Cmd+,) edits `~/.config/tocca/config.toml` and opens by itself
-when that file is missing or invalid. Saving restarts the sources with the new
-settings. The file stays the source of truth: hand edits keep working, and a
-save rewrites only the settings that changed, keeping comments. Set
-`TOCCA_CONFIG` to use another file.
+Run `tocca` without arguments to open the desktop app on macOS or Linux.
+Settings (the gear in the header, or Cmd+, on macOS and Ctrl+, on Linux) edits
+`~/.config/tocca/config.toml` and opens by itself when that file is missing or
+invalid. On Linux, an absolute `XDG_CONFIG_HOME` moves that default to
+`$XDG_CONFIG_HOME/tocca/config.toml`. `TOCCA_CONFIG` overrides the path on both
+platforms. Saving restarts the sources with the new settings. The file stays
+the source of truth, so hand edits keep working and a save rewrites only the
+settings that changed, keeping comments.
 
-Settings also stores each source token in your login Keychain and can test
-it with one read-only request. On macOS, `tocca auth jira`, `tocca auth github`,
-or `tocca auth slack` does the same from a terminal, hiding the token as you
-type. Tokens never go into the config file or the database.
+By default, the SQLite database lives at
+`~/Library/Application Support/tocca/tocca.sqlite3` on macOS, and at
+`$XDG_DATA_HOME/tocca/tocca.sqlite3` (when `XDG_DATA_HOME` is absolute) or
+`~/.local/share/tocca/tocca.sqlite3` on Linux. An explicit `database_path` in
+the config file overrides the default. On Linux, if `XDG_DATA_HOME` is unset or
+relative and only an earlier `~/Library/Application Support/tocca/tocca.sqlite3`
+file exists, tocca keeps using that file.
+
+Settings can save each source token and test it with one read-only request.
+To save a token from a terminal, run `tocca auth jira`, `tocca auth github`,
+or `tocca auth slack`. Each command hides the token as you type. Tokens live
+in your login Keychain on macOS and in the desktop Secret Service on Linux.
+Linux requires `secret-tool` (`libsecret-tools` on Debian/Ubuntu) and an
+unlocked Secret Service such as GNOME Keyring. There is no plaintext fallback,
+and tokens never go into the config file or the database.
 
 ### Logs
 
 When a source stops syncing, syncs slowly, or never starts, look in
-`~/Library/Logs/tocca/tocca.log` (`$XDG_STATE_HOME/tocca` or
-`~/.local/state/tocca` on other systems), or open it with Console.app. The
-app shows the full error for each source in the inbox; the log adds what led
-up to it: which sources started, failures by kind (such as `timeout`,
-`auth`, `rate_limited`, or `http_503`), retry delays, recoveries, slow
-fetches, and errors saving to the database. Successful syncs stay out of it.
+`~/Library/Logs/tocca/tocca.log` on macOS (or open it with Console.app), or in
+`$XDG_STATE_HOME/tocca/tocca.log` or `~/.local/state/tocca/tocca.log` on Linux.
+The app shows the full error for each source in the inbox, and the log adds
+what led up to it, including which sources started, failures by kind (such as
+`timeout`, `auth`, `rate_limited`, or `http_503`), retry delays, recoveries,
+slow fetches, and errors saving to the database. Successful syncs stay out of
+it.
 
 For one line per sync with its timing and counts, quit tocca and start it
-with `TOCCA_LOG=debug`, for example `open --env TOCCA_LOG=debug -a tocca`.
+with `TOCCA_LOG=debug`, such as `open --env TOCCA_LOG=debug -a tocca` on macOS
+or `TOCCA_LOG=debug tocca` on Linux.
 `RUST_LOG` changes only what stdout shows, dependencies included. The log
 records no tokens, URLs, response bodies, or text from tickets, messages,
 and notes at any level. It holds tocca's own events only, readable by you
@@ -59,7 +74,7 @@ server and runs both. In a release build the server binary lands next to a
 `public` folder outside the `.app`, and nothing in the bundle starts it (per
 the dioxus-cli 0.7.11 source). The Dioxus docs expect you to host the server
 yourself and call `set_server_url` in the client. For a single-user app on one
-Mac, that means a second process, a port, and a local HTTP endpoint that any
+computer, that means a second process, a port, and a local HTTP endpoint that any
 local program could call to read Slack messages or move Jira tickets.
 
 ### What tocca does
@@ -92,8 +107,13 @@ and mobile builds.
 | `just run`     | Serve the desktop app with hot reloading                |
 | `just web`     | Serve the browser client and its server                 |
 | `just check`   | Formatting, lint, CSS, Clippy, tests, docs              |
-| `just bundle`  | Build the release `.app`                                |
-| `just install` | Build the release `.app` and copy it to `/Applications` |
+| `just bundle`  | Bundle the release app for the native platform          |
+| `just install` | Install the release app (`/Applications` or `~/.local`) |
+
+On macOS, `just install` builds the release `.app` and copies it to
+`/Applications`. On Linux, it installs `bin/tocca` and `lib/Tocca/assets`
+under `~/.local`, and `TOCCA_INSTALL_DIR` overrides that prefix. Building on
+Debian or Ubuntu requires `libwebkit2gtk-4.1-dev` and `libxdo-dev`.
 
 `dx` compiles `tailwind.css` into `assets/tailwind.css` on every build. The
 output is not tracked, but `asset!` needs it to compile, so run `just css`
@@ -101,6 +121,7 @@ before a plain `cargo build` in a fresh checkout. `just check` does this itself.
 
 To browse the invented threads in `src/fixtures` without a config file or
 tokens, set `TOCCA_FIXTURES=1` for a debug build, for example
-`TOCCA_FIXTURES=1 just run`. Fixture threads are read-only. A debug build reads and writes tokens under the
-Keychain service named by `TOCCA_KEYCHAIN_SERVICE` instead of `tocca`, so
-development can leave the real tokens alone.
+`TOCCA_FIXTURES=1 just run`. Fixture threads are read-only. On both macOS and
+Linux, `TOCCA_KEYCHAIN_SERVICE` applies only to debug builds and stores tokens
+under that service name instead of `tocca`, keeping development separate from
+live tokens.

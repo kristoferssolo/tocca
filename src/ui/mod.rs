@@ -66,10 +66,19 @@ const REVEAL_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); \
 const TOAST_TIMER_SCRIPT: &str =
     "await new Promise((done) => setTimeout(done, 4000)); return true;";
 
-/// Sends a message for every Cmd+, (macOS's shortcut for settings) and stays
-/// alive for the life of the window.
-const SETTINGS_SHORTCUT_SCRIPT: &str = "document.addEventListener('keydown', (event) => { \
-    if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === ',') { \
+/// Tooltip and ARIA key shortcuts. A web build can run on either platform.
+const SETTINGS_SHORTCUTS: (&str, &str) = if !cfg!(feature = "desktop") {
+    ("Settings Ctrl+, or ⌘,", "Control+, Meta+,")
+} else if cfg!(target_os = "macos") {
+    ("Settings ⌘,", "Meta+,")
+} else {
+    ("Settings Ctrl+,", "Control+,")
+};
+
+const SETTINGS_SHORTCUT_SCRIPT: &str = "const shortcuts = (await dioxus.recv()).split(' '); \
+    document.addEventListener('keydown', (event) => { \
+    if (event.metaKey === event.ctrlKey || event.altKey || event.shiftKey) return; \
+    if (shortcuts.includes((event.metaKey ? 'Meta+' : 'Control+') + event.key)) { \
     event.preventDefault(); dioxus.send(true); } }); \
     await new Promise(() => {});";
 
@@ -640,6 +649,7 @@ fn Shell(inbox: Inbox) -> Element {
     });
     use_future(move || async move {
         let mut eval = document::eval(SETTINGS_SHORTCUT_SCRIPT);
+        let _ = eval.send(SETTINGS_SHORTCUTS.1);
         while eval.recv::<bool>().await.is_ok() {
             state.settings.show(None);
         }
@@ -684,7 +694,9 @@ fn Shell(inbox: Inbox) -> Element {
     let covered = (state.settings.open)() || state.settings.busy();
     rsx! {
         div { class: "flex h-screen flex-col overflow-hidden bg-canvas text-[13px] leading-[1.45] text-text",
-            TitleBar {}
+            if cfg!(all(feature = "desktop", target_os = "macos")) {
+                TitleBar {}
+            }
             div { class: "relative flex min-h-0 flex-1 flex-col",
                 // The outline stays mounted under the settings, so it keeps
                 // its scroll position and drafts. It stacks its menus and

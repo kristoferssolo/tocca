@@ -574,7 +574,8 @@ review_channel_id = \"C0123456789\"
 
     #[rstest]
     fn the_form_shows_every_setting_as_written(dir: TempDir) {
-        let form = form_of(&write(&dir, &example()));
+        let text = format!("database_path = \"state/tocca.sqlite3\"\n{}", example());
+        let form = form_of(&write(&dir, &text));
 
         assert_eq!(form.get(Field::PollInterval), "300");
         assert_eq!(form.get(Field::MentionNames), "Example Developer");
@@ -582,10 +583,7 @@ review_channel_id = \"C0123456789\"
         assert_eq!(form.get(Field::AutoSettleOnMerge), "true");
         assert_eq!(form.get(Field::StandupWeekdays), "monday, thursday");
         assert_eq!(form.get(Field::StagingWorkflow), "main.yml");
-        assert_eq!(
-            form.get(Field::DatabasePath),
-            "~/Library/Application Support/tocca/tocca.sqlite3"
-        );
+        assert_eq!(form.get(Field::DatabasePath), "state/tocca.sqlite3");
     }
 
     #[rstest]
@@ -646,7 +644,7 @@ review_channel_id = \"C0123456789\"
         Field::PollInterval,
         "# Seconds between polls. Positive integer, defaults to 300.\n\
          # poll_interval_seconds = 300\n\
-         \n# Default shown."
+         \n# Leave unset for the platform default."
     )]
     #[case::before_the_next_table(
         Field::StagingWorkflow,

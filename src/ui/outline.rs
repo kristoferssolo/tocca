@@ -6,7 +6,7 @@
 use crate::{
     domain::{Thread, ThreadId, ThreadState, Waiting},
     ui::{
-        AppState, Standup, Starting,
+        AppState, SETTINGS_SHORTCUTS, Standup, Starting,
         detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
         icons::{Glyph, Icon},
         snooze::{CustomSnoozeSlot, MenuKind, SnoozeMenu},
@@ -144,6 +144,7 @@ fn Header(
     let new_count = view::unread_count(&todo);
     let unread_only = (state.unread_only)();
     let todo_count = todo.len();
+    let (settings_tip, settings_keys) = SETTINGS_SHORTCUTS;
     let standup_label = if drafting {
         "Drafting standup…"
     } else {
@@ -232,10 +233,10 @@ fn Header(
                 button {
                     r#type: "button",
                     class: "btn-icon",
-                    "data-tip": "Settings ⌘,",
+                    "data-tip": settings_tip,
                     "data-tip-side": "bottom",
                     aria_label: "Settings",
-                    "aria-keyshortcuts": "Meta+Comma",
+                    "aria-keyshortcuts": settings_keys,
                     onclick: move |_| state.settings.show(None),
                     Icon { glyph: Glyph::Settings }
                 }

@@ -3,8 +3,8 @@
 //!
 //! config.toml stays the source of truth: the server reads it into a
 //! [`SettingsForm`] and writes a saved form back in place, so hand edits and
-//! comments survive. Tokens never pass through the form. They go to the login
-//! Keychain one at a time, and only whether each is set comes back.
+//! comments survive. Tokens go directly to the system credential store one
+//! at a time. Only their status comes back.
 
 use crate::api::Inbox;
 #[cfg(feature = "server")]
@@ -266,6 +266,7 @@ impl Field {
         match self {
             Self::PollInterval => "300",
             Self::MentionNames | Self::JiraProjectPrefixes => "None",
+            Self::DatabasePath if cfg!(target_os = "linux") => "~/.local/share/tocca/tocca.sqlite3",
             Self::DatabasePath => "~/Library/Application Support/tocca/tocca.sqlite3",
             Self::JiraSiteUrl => "https://example.atlassian.net",
             Self::JiraAccountEmail => "you@example.com",
@@ -373,13 +374,13 @@ impl Service {
     }
 }
 
-/// Whether a source's token is in the Keychain. The token itself never
+/// Whether a source's token is in the credential store. The token itself never
 /// leaves the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TokenState {
     Set,
     Missing,
-    /// The Keychain could not be read, or holds a malformed token
+    /// The credential store could not be read, or holds a malformed token
     Unreadable(String),
 }
 
@@ -482,12 +483,12 @@ pub async fn save_settings(
         .map_err(ServerFnError::new)
 }
 
-/// Stores `token` for `service` in the login Keychain and restarts the
+/// Stores `token` for `service` in the system credential store and restarts the
 /// sources with it
 ///
 /// # Errors
 ///
-/// Fails for a malformed token or when the Keychain refuses it. The message
+/// Fails for a malformed token or when the store refuses it. The message
 /// never includes the token.
 #[post("/api/settings/token")]
 pub async fn store_token(service: Service, token: String) -> Result<TokenSaved, ServerFnError> {

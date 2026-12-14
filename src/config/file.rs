@@ -1,7 +1,7 @@
 use crate::{
     config::{
         AutoSettleConfig, Config, ConfigError, GitHubConfig, JiraConfig, SlackConfig,
-        StandupConfig, home_dir,
+        StandupConfig, default_database_path, home_dir,
     },
     domain::TicketKey,
     engine::WorkflowConfig,
@@ -125,13 +125,12 @@ impl FileConfig {
         if poll_seconds == 0 {
             checks.invalid("poll_interval_seconds", "must be positive");
         }
-        let database_path = checks.take(self.database_path.map_or_else(
-            || {
-                home_dir("database_path")
-                    .map(|home| home.join("Library/Application Support/tocca/tocca.sqlite3"))
-            },
-            |value| resolve_path(path, "database_path", &value),
-        ));
+        let database_path = checks.take(
+            self.database_path
+                .map_or_else(default_database_path, |value| {
+                    resolve_path(path, "database_path", &value)
+                }),
+        );
         let jira = required_table(checks, "jira", self.jira).and_then(|jira| jira.check(checks));
         let github =
             required_table(checks, "github", self.github).and_then(|github| github.check(checks));

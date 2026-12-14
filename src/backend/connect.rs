@@ -1,7 +1,5 @@
-#[cfg(target_os = "macos")]
-use crate::config::LoginKeychain;
 use crate::{
-    backend::{AttachmentImages, Backend, FIXTURES_VAR, Live},
+    backend::{AttachmentImages, Backend, FIXTURES_VAR, Live, with_credentials},
     config::{
         Config, ConfigError, GitHubConfig, JiraConfig, SecretError, SecretStore, SecretToken,
         SlackConfig, TokenKind,
@@ -26,8 +24,8 @@ use std::{
 /// Per-request timeout shared by every external source client
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Loads the config and Keychain, connects, and starts polling, as backend
-/// `generation`
+/// Loads the config and the stored tokens, connects, and starts polling, as
+/// backend `generation`
 pub async fn start(generation: u64) -> Backend {
     if fixtures() {
         info!("Showing fixture threads");
@@ -38,13 +36,13 @@ pub async fn start(generation: u64) -> Backend {
         Err(error) => return needs_config(&error, generation),
     };
     let poll = PollConfig::new(config.poll_interval);
-    connect_with(config, read_keychain(), None, generation)
+    connect_with(config, read_tokens().await, None, generation)
         .await
         .start_polling(poll)
 }
 
 /// Builds backend `generation` to replace `old` from the config file and
-/// the Keychain as they are now, keeping `old`'s store open
+/// the stored tokens as they are now, keeping `old`'s store open
 ///
 /// # Errors
 ///
@@ -54,7 +52,7 @@ pub async fn restart(old: Arc<Backend>, generation: u64) -> Result<Backend, Stri
     if fixtures() {
         return Ok(Backend::Fixtures);
     }
-    rebuild(&old, generation, Config::load(None), read_keychain()).await
+    rebuild(&old, generation, Config::load(None), read_tokens().await).await
 }
 
 /// [`restart`] from `config` as loaded and the `tokens` read
@@ -123,23 +121,18 @@ fn needs_config(error: &ConfigError, generation: u64) -> Backend {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn read_keychain() -> Tokens {
-    match LoginKeychain::open() {
-        Ok(keychain) => Tokens::read(&keychain),
+/// The tokens in this platform's credential store
+async fn read_tokens() -> Tokens {
+    match with_credentials(|store| Ok(Tokens::read(store))).await {
+        Ok(tokens) => tokens,
         Err(error) => {
             warn!(
                 problem = %error.category(),
-                "Could not open the login Keychain; no source will sync"
+                "Could not open the credential store; no source will sync"
             );
             Tokens::unavailable(&error.to_string())
         }
     }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn read_keychain() -> Tokens {
-    Tokens::unavailable("tokens are stored in the macOS login Keychain")
 }
 
 /// Why the config file could not be loaded, without its path or contents
@@ -169,8 +162,7 @@ fn config_problem(error: &ConfigError) -> String {
 
 /// Source tokens read from a [`SecretStore`], and why any are missing
 ///
-/// Tokens are read before anything awaits, so the store itself never has to
-/// cross threads.
+/// Only the tokens and setup messages cross threads.
 #[derive(Debug, Default)]
 pub struct Tokens {
     jira: Option<SecretToken>,
