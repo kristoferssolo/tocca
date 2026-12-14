@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Context, ContextMark, Mark, Note, Placement, ThreadId, TicketKey},
+    domain::{Context, ContextMark, Mark, Note, Placement, ReadState, ThreadId, TicketKey},
     store::{
         Result, Source, Store, SyncState,
         contexts::{replace_contexts_in_tx, serialize_snapshot},
@@ -22,6 +22,7 @@ pub struct StartupSnapshot {
     pub context_marks: HashMap<String, ContextMark>,
     /// Contexts the user placed by hand, by [`crate::domain::Context::key`]
     pub placements: HashMap<String, Placement>,
+    pub reads: ReadState,
     pub shared_prs: HashMap<(String, u64), Timestamp>,
     /// Latest merge time covered by each ticket's automatic transition attempt
     pub auto_transitions: HashMap<TicketKey, Timestamp>,
@@ -83,6 +84,7 @@ impl Store {
         let marks = Self::load_marks_with(&mut *tx).await?;
         let context_marks = Self::load_context_marks_with(&mut *tx).await?;
         let placements = Self::load_placements_with(&mut *tx).await?;
+        let reads = Self::load_reads_with(&mut tx).await?;
         let shared_prs = Self::load_shared_prs_with(&mut *tx).await?;
         let auto_transitions = Self::load_auto_transitions_with(&mut *tx).await?;
         let sync_states = Self::load_sync_states_with(&mut *tx).await?;
@@ -94,6 +96,7 @@ impl Store {
             marks,
             context_marks,
             placements,
+            reads,
             shared_prs,
             auto_transitions,
             sync_states,

@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                context_key,\n                read_at,\n                marked_unread AS \"marked_unread: bool\"\n            FROM\n                context_reads\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "context_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_reads",
+            "name": "context_key"
+          }
+        }
+      },
+      {
+        "name": "read_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_reads",
+            "name": "read_at"
+          }
+        }
+      },
+      {
+        "name": "marked_unread: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "context_reads",
+            "name": "marked_unread"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2831fed57c27b9f8114a044cea13c4808d56d4cd547894053c50be7df5030f17"
+}
