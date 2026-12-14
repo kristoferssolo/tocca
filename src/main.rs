@@ -8,8 +8,8 @@ use std::process::ExitCode;
 use std::{env, ffi::OsStr};
 #[cfg(feature = "config")]
 use tocca::config::TokenKind;
-#[cfg(all(feature = "config", target_os = "macos"))]
-use tocca::config::{LoginKeychain, authenticate};
+#[cfg(all(feature = "config", unix))]
+use tocca::config::{authenticate, open_store};
 use tocca::ui::App;
 
 #[cfg(feature = "config")]
@@ -35,9 +35,9 @@ fn parse_command(mut args: impl Iterator<Item = impl AsRef<OsStr>>) -> Result<Co
     kind.parse().map(Command::Auth).map_err(|_| ())
 }
 
-#[cfg(all(feature = "config", target_os = "macos"))]
+#[cfg(all(feature = "config", unix))]
 fn run_auth(kind: TokenKind) -> ExitCode {
-    match LoginKeychain::open().and_then(|store| authenticate(&store, kind)) {
+    match open_store().and_then(|store| authenticate(&*store, kind)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Could not authenticate {kind}: {error}");
@@ -46,9 +46,9 @@ fn run_auth(kind: TokenKind) -> ExitCode {
     }
 }
 
-#[cfg(all(feature = "config", not(target_os = "macos")))]
+#[cfg(all(feature = "config", not(unix)))]
 fn run_auth(kind: TokenKind) -> ExitCode {
-    eprintln!("Storing the {kind} token with `tocca auth` requires macOS");
+    eprintln!("Storing the {kind} token with `tocca auth` requires macOS or Linux");
     ExitCode::FAILURE
 }
 

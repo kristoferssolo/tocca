@@ -1,13 +1,14 @@
-# Copy to ~/.config/tocca/config.toml and replace the example account details,
-# or fill in Settings (Cmd+,) in the app, which writes this file. Tokens go to
-# the login Keychain from Settings or with tocca auth jira, tocca auth github,
-# and tocca auth slack; never put them in this file.
+# Copy to ~/.config/tocca/config.toml (Linux also honors XDG_CONFIG_HOME)
+# or use Settings in the app. Store tokens in the desktop keyring from
+# Settings or with tocca auth jira, tocca auth github, and tocca auth slack.
+# Leave tokens out of this file.
 
 # Seconds between polls. Positive integer, defaults to 300.
 poll_interval_seconds = 300
 
-# Default shown. Relative paths are resolved beside this config file.
-database_path = "~/Library/Application Support/tocca/tocca.sqlite3"
+# Leave unset for the platform default. An explicit relative path resolves
+# beside this config file.
+# database_path = "state/tocca.sqlite3"
 
 # Names highlighted where a message mentions you as @name, such as your Slack
 # and Jira display names. Your GitHub login is always included. Defaults to an

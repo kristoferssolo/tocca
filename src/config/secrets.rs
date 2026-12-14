@@ -1,16 +1,82 @@
 #[cfg(unix)]
 use rpassword::{Config, ConfigBuilder, prompt_password_with_config};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::ffi::OsString;
 use std::{fmt, io, str::FromStr};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
 #[cfg(target_os = "macos")]
 mod keychain;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod secret_service;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod tool;
 
 #[cfg(target_os = "macos")]
 pub use crate::config::secrets::keychain::LoginKeychain;
+#[cfg(target_os = "linux")]
+pub use crate::config::secrets::secret_service::SecretService;
 
-/// Credential account names under the tocca Keychain service
+/// The service the tokens are stored under
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const SERVICE: &str = "tocca";
+/// Names another service in a debug build, so development never touches the
+/// real tokens
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const SERVICE_VAR: &str = "TOCCA_KEYCHAIN_SERVICE";
+
+/// Opens where this platform keeps tokens: the login Keychain on macOS and
+/// the desktop Secret Service on Linux
+///
+/// # Errors
+/// Returns a credential error if the store cannot be located, the service
+/// override is malformed, or the platform has no supported store.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn open_store() -> Result<Box<dyn SecretStore>, SecretError> {
+    #[cfg(target_os = "macos")]
+    let store = LoginKeychain::open()?;
+    #[cfg(target_os = "linux")]
+    let store = SecretService::open()?;
+    Ok(Box::new(store))
+}
+
+/// Tokens are stored only on macOS and Linux
+///
+/// # Errors
+/// Always returns [`SecretError::NoKeychain`].
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub const fn open_store() -> Result<Box<dyn SecretStore>, SecretError> {
+    Err(SecretError::NoKeychain)
+}
+
+/// The service name: the `requested` override in a `debug` build, otherwise
+/// the real one
+///
+/// An override that is not a service name is refused rather than ignored, so
+/// a typo cannot point development at the real tokens.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn service_name(requested: Option<OsString>, debug: bool) -> Result<String, SecretError> {
+    let Some(value) = requested.filter(|_| debug) else {
+        return Ok(SERVICE.to_owned());
+    };
+    value
+        .into_string()
+        .ok()
+        .filter(|name| is_service_name(name))
+        .ok_or(SecretError::InvalidService)
+}
+
+/// A name that needs no quoting in a `security -i` command
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn is_service_name(service: &str) -> bool {
+    !service.is_empty()
+        && service
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// Credential account names under the tocca service
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenKind {
     Jira,
@@ -133,12 +199,14 @@ pub enum SecretError {
         #[source]
         source: io::Error,
     },
-    #[error("tokens are stored in the macOS login Keychain")]
+    #[error("tokens are stored only in the macOS login Keychain or the Linux Secret Service")]
     NoKeychain,
+    #[error("the credential operation was interrupted. Try again")]
+    Interrupted,
     #[cfg(target_os = "macos")]
     #[error("could not find the home directory to locate the login Keychain")]
     NoHomeDirectory,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[error(
         "TOCCA_KEYCHAIN_SERVICE must be letters, digits, dots, dashes, or underscores, so tocca does not fall back to the real tokens"
     )]
@@ -157,6 +225,40 @@ pub enum SecretError {
         kind: TokenKind,
         detail: String,
     },
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    #[error(
+        "could not run secret-tool for the {kind} token. Install libsecret-tools (Debian, Ubuntu) or libsecret (Fedora, Arch)"
+    )]
+    SecretTool {
+        kind: TokenKind,
+        #[source]
+        source: io::Error,
+    },
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    #[error("could not {operation} the {kind} token in the Secret Service: {problem}")]
+    SecretService {
+        operation: &'static str,
+        kind: TokenKind,
+        problem: ServiceProblem,
+    },
+}
+
+/// What went wrong without exposing any of the tool's output
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ServiceProblem {
+    #[error(
+        "no Secret Service is running in this session. Start GNOME Keyring, KWallet, or another provider"
+    )]
+    Unavailable,
+    #[error("the keyring is locked. Unlock it and try again")]
+    Locked,
+    #[error("it did not answer in time. Unlock the keyring if it asks, then try again")]
+    TimedOut,
+    #[error("secret-tool failed. Check your desktop keyring and try again")]
+    Failed,
+    #[error("the saved token could not be verified")]
+    Unconfirmed,
 }
 
 impl SecretError {
@@ -169,14 +271,24 @@ impl SecretError {
             Self::InvalidToken { .. } => "invalid_token",
             Self::Input { .. } => "input",
             Self::NoKeychain => "no_keychain",
+            Self::Interrupted => "credential_worker",
             #[cfg(target_os = "macos")]
             Self::NoHomeDirectory => "no_home_directory",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::InvalidService => "invalid_keychain_service",
             #[cfg(target_os = "macos")]
             Self::KeychainTool { .. } => "keychain_tool",
             #[cfg(target_os = "macos")]
             Self::Keychain { .. } => "keychain",
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            Self::SecretTool { .. } => "secret_tool",
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            Self::SecretService { problem, .. } => match problem {
+                ServiceProblem::Unavailable => "secret_service_unavailable",
+                ServiceProblem::Locked => "secret_service_locked",
+                ServiceProblem::TimedOut => "secret_service_timeout",
+                ServiceProblem::Failed | ServiceProblem::Unconfirmed => "secret_service",
+            },
         }
     }
 }
@@ -188,7 +300,7 @@ impl SecretError {
 /// # Errors
 /// Returns a credential error if input is unreadable, invalid, or the write fails.
 #[cfg(unix)]
-pub fn authenticate(store: &impl SecretStore, kind: TokenKind) -> Result<(), SecretError> {
+pub fn authenticate(store: &dyn SecretStore, kind: TokenKind) -> Result<(), SecretError> {
     let input = ConfigBuilder::new()
         .input_file_path("/dev/stdin")
         .output_writer(io::stderr())
@@ -198,7 +310,7 @@ pub fn authenticate(store: &impl SecretStore, kind: TokenKind) -> Result<(), Sec
 
 #[cfg(unix)]
 fn read_and_store(
-    store: &impl SecretStore,
+    store: &dyn SecretStore,
     kind: TokenKind,
     input: Config,
 ) -> Result<(), SecretError> {
@@ -214,6 +326,8 @@ mod tests {
     use super::*;
     use claims::{assert_err, assert_ok};
     use rstest::{fixture, rstest};
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use std::os::unix::ffi::OsStringExt;
     use std::{assert_matches, cell::RefCell, collections::HashMap};
 
     #[derive(Default)]
@@ -262,6 +376,37 @@ mod tests {
     fn rejects_invalid_tokens(#[case] kind: TokenKind, #[case] value: &str) {
         let error = assert_err!(SecretToken::new(kind, value.to_owned()));
         assert_matches!(error, SecretError::InvalidToken { kind: invalid, .. } if invalid == kind);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[rstest]
+    #[case::unset(None, true, Ok("tocca"))]
+    #[case::override_in_debug(Some("tocca-dev"), true, Ok("tocca-dev"))]
+    #[case::ignored_in_release(Some("tocca-dev"), false, Ok("tocca"))]
+    #[case::invalid_in_release(Some("dev/settings"), false, Ok("tocca"))]
+    #[case::invalid_in_debug(Some("dev/settings"), true, Err(()))]
+    #[case::empty_in_debug(Some(""), true, Err(()))]
+    fn a_service_override_applies_only_to_debug_builds(
+        #[case] requested: Option<&str>,
+        #[case] debug: bool,
+        #[case] expected: Result<&str, ()>,
+    ) {
+        let chosen = service_name(requested.map(OsString::from), debug);
+
+        match expected {
+            Ok(name) => assert_eq!(assert_ok!(chosen), name),
+            Err(()) => assert_matches!(chosen, Err(SecretError::InvalidService)),
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_non_utf8_override_cannot_select_the_real_credentials_in_debug() {
+        let invalid = OsString::from_vec(vec![0xff]);
+        assert_matches!(
+            service_name(Some(invalid), true),
+            Err(SecretError::InvalidService)
+        );
     }
 
     #[test]

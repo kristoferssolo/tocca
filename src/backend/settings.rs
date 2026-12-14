@@ -1,14 +1,11 @@
-//! The server side of the Settings screen: config.toml through
-//! [`ConfigFile`], tokens through the login Keychain, and a restart of the
-//! backend after either changes.
+//! Settings reads and writes config.toml through [`ConfigFile`] and tokens
+//! through the platform credential store. Changes restart the backend.
 
-#[cfg(target_os = "macos")]
-use crate::config::LoginKeychain;
 use crate::{
-    backend::{self, connect::shared_http_client},
+    backend::{self, connect::shared_http_client, with_credentials},
     config::{
         Config, ConfigError, ConfigFile, SaveError, SecretError, SecretStore, SecretToken,
-        TokenKind, field_error,
+        TokenKind, default_database_path, field_error,
     },
     settings::{
         Field, FieldError, Saved, Service, SettingsForm, SettingsView, TokenSaved, TokenState,
@@ -63,17 +60,6 @@ const fn token_kind(service: Service) -> TokenKind {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn open_store() -> Result<Box<dyn SecretStore>, SecretError> {
-    Ok(Box::new(LoginKeychain::open()?))
-}
-
-/// Tokens live only in the macOS login Keychain
-#[cfg(not(target_os = "macos"))]
-const fn open_store() -> Result<Box<dyn SecretStore>, SecretError> {
-    Err(SecretError::NoKeychain)
-}
-
 /// config.toml, the token states, and where the database is
 pub async fn view() -> SettingsView {
     let running = backend::shared().await;
@@ -81,9 +67,10 @@ pub async fn view() -> SettingsView {
         Ok(path) => path,
         Err(error) => return unreadable(&error),
     };
-    let store = open_store();
-    let store = store.as_deref();
-    view_of(&path, store, running.database_path())
+    let tokens = with_credentials(|store| Ok(token_states(store)))
+        .await
+        .unwrap_or_else(|error| unreadable_tokens(&error));
+    view_of(&path, tokens, running.database_path())
 }
 
 /// A view with no settings that says why
@@ -100,14 +87,12 @@ fn unreadable(error: &ConfigError) -> SettingsView {
     }
 }
 
-/// The view of the config file at `path`, with token states from `store`,
-/// while the app runs on the database at `running`
+/// The settings at `path` while the app runs on the database at `running`
 fn view_of(
     path: &Path,
-    store: Result<&dyn SecretStore, &SecretError>,
+    tokens: Vec<(Service, TokenState)>,
     running: Option<&Path>,
 ) -> SettingsView {
-    let tokens = token_states(store);
     let (form, revision, problems, configured) = match ConfigFile::read(path) {
         Err(error) => (
             SettingsForm::default(),
@@ -146,7 +131,10 @@ fn view_of(
         || {
             let raw = form.get(Field::DatabasePath);
             if raw.is_empty() {
-                Field::DatabasePath.placeholder().to_owned()
+                default_database_path().map_or_else(
+                    |_| Field::DatabasePath.placeholder().to_owned(),
+                    |path| path.display().to_string(),
+                )
             } else {
                 raw.to_owned()
             }
@@ -182,16 +170,18 @@ fn time_zones() -> Vec<String> {
 }
 
 /// Whether each source's token is in `store`, without passing any on
-fn token_states(store: Result<&dyn SecretStore, &SecretError>) -> Vec<(Service, TokenState)> {
+fn token_states(store: &dyn SecretStore) -> Vec<(Service, TokenState)> {
     Service::ALL
         .into_iter()
-        .map(|service| {
-            let state = match store {
-                Ok(store) => token_state(store, service),
-                Err(error) => TokenState::Unreadable(capitalize(&error.to_string())),
-            };
-            (service, state)
-        })
+        .map(|service| (service, token_state(store, service)))
+        .collect()
+}
+
+fn unreadable_tokens(error: &SecretError) -> Vec<(Service, TokenState)> {
+    let state = TokenState::Unreadable(capitalize(&error.to_string()));
+    Service::ALL
+        .into_iter()
+        .map(|service| (service, state.clone()))
         .collect()
 }
 
@@ -249,15 +239,16 @@ pub async fn save(revision: Option<u64>, form: &SettingsForm) -> Result<Saved, S
     })
 }
 
-/// Stores `token` for `service` in the login Keychain, then restarts the
-/// backend so the source picks it up
+/// Stores `token` for `service` in the platform credential store, then
+/// restarts the backend so the source picks it up
 ///
 /// # Errors
 ///
-/// Fails for a malformed token or when the Keychain refuses it. Messages
-/// never include the token.
+/// Fails for a malformed token or when the store refuses it. Messages never
+/// include the token.
 pub async fn store_token(service: Service, token: String) -> Result<TokenSaved, SettingsError> {
-    let state = store_in(&*open_store()?, service, &Zeroizing::new(token))?;
+    let token = Zeroizing::new(token);
+    let state = with_credentials(move |store| store_in(store, service, &token)).await?;
     // A config file broken by hand keeps the running backend, which picks
     // the token up on the next successful restart.
     let inbox = match backend::restart().await {
@@ -295,7 +286,7 @@ pub async fn test_connection(
         Err(SaveError::Invalid(_)) => return Err(SettingsError::Invalid),
         Err(other) => return Err(other.into()),
     };
-    let token = open_store()?.read(token_kind(service))?;
+    let token = with_credentials(move |store| store.read(token_kind(service))).await?;
     probe(service, &config, &token).await
 }
 
@@ -438,7 +429,7 @@ review_channel_id = \"C0123456789\"
             "jira-fixture-secret"
         );
         assert_eq!(assert_ok!(fs::read_to_string(&path)), CONFIG);
-        let view = view_of(&path, Ok(&store), None);
+        let view = view_of(&path, token_states(&store), None);
         assert!(!format!("{view:?}").contains("jira-fixture-secret"));
         assert_eq!(
             view.tokens,
@@ -466,9 +457,9 @@ review_channel_id = \"C0123456789\"
     }
 
     #[test]
-    fn a_keychain_that_cannot_open_marks_every_token_unreadable() {
+    fn a_store_that_cannot_open_marks_every_token_unreadable() {
         let error = SecretError::NoKeychain;
-        let states = token_states(Err(&error));
+        let states = unreadable_tokens(&error);
         assert!(
             states
                 .iter()
@@ -479,18 +470,21 @@ review_channel_id = \"C0123456789\"
     #[rstest]
     fn a_missing_config_file_is_a_first_run_without_problems(dir: TempDir) {
         let path = dir.path().join("tocca/config.toml");
-        let view = view_of(&path, Ok(&MemoryStore::default()), None);
+        let view = view_of(&path, Vec::new(), None);
         assert_eq!(view.revision, None);
         assert_eq!(view.form, SettingsForm::default());
         assert_eq!(view.problems, []);
-        assert_eq!(view.database_path, Field::DatabasePath.placeholder());
+        assert_eq!(
+            view.database_path,
+            assert_ok!(default_database_path()).display().to_string()
+        );
     }
 
     #[rstest]
     fn an_incomplete_config_file_lists_its_problems(dir: TempDir) {
         let path = dir.path().join("config.toml");
         assert_ok!(fs::write(&path, "poll_interval_seconds = 0\n[jira]\n"));
-        let view = view_of(&path, Ok(&MemoryStore::default()), None);
+        let view = view_of(&path, Vec::new(), None);
         let fields = view
             .problems
             .iter()
@@ -509,7 +503,7 @@ review_channel_id = \"C0123456789\"
     fn a_database_moved_by_hand_needs_a_restart(dir: TempDir) {
         let path = write_config(&dir);
         let running = dir.path().join("old.sqlite3");
-        let view = view_of(&path, Ok(&MemoryStore::default()), Some(&running));
+        let view = view_of(&path, Vec::new(), Some(&running));
         assert_eq!(view.database_path, running.display().to_string());
         assert_eq!(view.restart.len(), 1);
         assert!(

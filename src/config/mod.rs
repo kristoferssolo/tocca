@@ -8,9 +8,11 @@ mod secrets;
 pub use crate::config::secrets::LoginKeychain;
 #[cfg(unix)]
 pub use crate::config::secrets::authenticate;
+#[cfg(target_os = "linux")]
+pub use crate::config::secrets::{SecretService, ServiceProblem};
 pub use crate::config::{
     form::{ConfigFile, SaveError, field_error},
-    secrets::{SecretError, SecretStore, SecretToken, TokenKind},
+    secrets::{SecretError, SecretStore, SecretToken, TokenKind, open_store},
 };
 use crate::{config::file::FileConfig, engine::WorkflowConfig};
 use jiff::{
@@ -116,17 +118,17 @@ pub enum ConfigError {
     },
 }
 
-/// Names another config file in place of ~/.config/tocca/config.toml
+/// Overrides the platform's config file location
 pub const CONFIG_VAR: &str = "TOCCA_CONFIG";
 
 impl Config {
-    /// Returns the config path: [`CONFIG_VAR`] when set, otherwise
-    /// ~/.config/tocca/config.toml
+    /// Returns the explicitly configured path or the user's tocca/config.toml
+    /// under the Linux XDG config directory or ~/.config
     ///
     /// # Errors
     /// Returns [`ConfigError::HomeDirectory`] if the home directory is unavailable.
     pub fn default_path() -> Result<PathBuf, ConfigError> {
-        config_path(env::var_os(CONFIG_VAR))
+        config_path(env::var_os(CONFIG_VAR), env::var_os("XDG_CONFIG_HOME"))
     }
 
     /// Loads a caller-supplied path, or the standard config path for None
@@ -153,13 +155,52 @@ fn home_dir(setting: &'static str) -> Result<PathBuf, ConfigError> {
     env::home_dir().ok_or(ConfigError::HomeDirectory { setting })
 }
 
-/// The config file `requested` names, as [`CONFIG_VAR`] does, or
-/// ~/.config/tocca/config.toml
-fn config_path(requested: Option<OsString>) -> Result<PathBuf, ConfigError> {
-    match requested.filter(|path| !path.is_empty()) {
-        Some(path) => Ok(PathBuf::from(path)),
-        None => Ok(home_dir("the config file")?.join(".config/tocca/config.toml")),
+/// Linux XDG overrides must be absolute, even when the working directory is known
+fn xdg_directory(value: Option<OsString>) -> Option<PathBuf> {
+    value
+        .map(PathBuf::from)
+        .filter(|dir| cfg!(target_os = "linux") && dir.is_absolute())
+}
+
+fn config_path(
+    requested: Option<OsString>,
+    config_home: Option<OsString>,
+) -> Result<PathBuf, ConfigError> {
+    if let Some(path) = requested.filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(path));
     }
+    let dir = match xdg_directory(config_home) {
+        Some(dir) => dir,
+        None => home_dir("the config file")?.join(".config"),
+    };
+    Ok(dir.join("tocca/config.toml"))
+}
+
+pub(crate) fn default_database_path() -> Result<PathBuf, ConfigError> {
+    database_path(env::var_os("XDG_DATA_HOME"), env::home_dir())
+}
+
+fn database_path(
+    data_home: Option<OsString>,
+    home: Option<PathBuf>,
+) -> Result<PathBuf, ConfigError> {
+    const FILE: &str = "tocca/tocca.sqlite3";
+    if let Some(dir) = xdg_directory(data_home) {
+        return Ok(dir.join(FILE));
+    }
+    let home = home.ok_or(ConfigError::HomeDirectory {
+        setting: "database_path",
+    })?;
+    let previous = home.join("Library/Application Support").join(FILE);
+    if cfg!(target_os = "linux") {
+        let standard = home.join(".local/share").join(FILE);
+        // Keep existing notes and marks when upgrading a Linux install
+        // that used the earlier implicit default. Never move a database.
+        if standard.exists() || !previous.is_file() {
+            return Ok(standard);
+        }
+    }
+    Ok(previous)
 }
 
 #[cfg(test)]
@@ -241,10 +282,7 @@ mod tests {
         assert_eq!(config.staging_workflow, None);
         assert_eq!(config.auto_settle, AutoSettleConfig { on_merge: true });
         assert_eq!(config.poll_interval, Duration::from_secs(300));
-        assert_eq!(
-            config.database_path,
-            assert_some!(env::home_dir()).join("Library/Application Support/tocca/tocca.sqlite3")
-        );
+        assert_eq!(config.database_path, assert_ok!(default_database_path()));
         assert_eq!(
             config.standup.weekdays,
             [Weekday::Monday, Weekday::Thursday]
@@ -317,11 +355,18 @@ mod tests {
     }
 
     #[rstest]
-    #[case::unset(None)]
-    #[case::empty(Some(""))]
-    fn the_config_path_defaults_to_home(#[case] requested: Option<&str>) {
+    #[case::unset(None, None)]
+    #[case::empty(Some(""), Some(""))]
+    #[case::relative_xdg(None, Some("relative"))]
+    fn the_config_path_defaults_to_home(
+        #[case] requested: Option<&str>,
+        #[case] config_home: Option<&str>,
+    ) {
         assert_eq!(
-            assert_ok!(config_path(requested.map(OsString::from))),
+            assert_ok!(config_path(
+                requested.map(OsString::from),
+                config_home.map(OsString::from)
+            )),
             assert_some!(env::home_dir()).join(".config/tocca/config.toml")
         );
     }
@@ -329,8 +374,50 @@ mod tests {
     #[test]
     fn the_config_variable_names_another_file() {
         assert_eq!(
-            assert_ok!(config_path(Some(OsString::from("/srv/tocca.toml")))),
+            assert_ok!(config_path(
+                Some("/srv/tocca.toml".into()),
+                Some("/config".into())
+            )),
             Path::new("/srv/tocca.toml")
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_uses_independent_xdg_directories_even_without_a_home() {
+        assert_eq!(
+            assert_ok!(config_path(None, Some("/config".into()))),
+            Path::new("/config/tocca/config.toml")
+        );
+        assert_eq!(
+            assert_ok!(database_path(Some("/data".into()), None)),
+            Path::new("/data/tocca/tocca.sqlite3")
+        );
+    }
+
+    #[test]
+    fn database_defaults_respect_existing_local_data() {
+        let dir = assert_ok!(tempfile::tempdir());
+        let home = dir.path();
+        let legacy = home.join("Library/Application Support/tocca/tocca.sqlite3");
+        let linux = home.join(".local/share/tocca/tocca.sqlite3");
+        let standard = if cfg!(target_os = "linux") {
+            &linux
+        } else {
+            &legacy
+        };
+        let resolve = || {
+            assert_ok!(database_path(
+                Some("relative".into()),
+                Some(home.to_owned())
+            ))
+        };
+        assert_eq!(&resolve(), standard);
+        assert_ok!(fs::create_dir_all(assert_some!(legacy.parent())));
+        assert_ok!(fs::write(&legacy, "existing"));
+        assert_eq!(resolve(), legacy);
+        assert_ok!(fs::create_dir_all(assert_some!(linux.parent())));
+        assert_ok!(fs::write(&linux, "new"));
+        assert_eq!(&resolve(), standard);
     }
 }

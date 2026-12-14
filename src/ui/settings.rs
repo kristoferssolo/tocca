@@ -674,9 +674,14 @@ fn TokenRow(service: Service, state: TokenState) -> Element {
     let app = use_context::<AppState>();
     let settings = app.settings;
     let mut drafts = settings.token_drafts;
-    let typed = use_memo(move || drafts.read().get(&service).cloned())();
-    let replacing = typed.is_some();
-    let value = typed.unwrap_or_default();
+    // Let the webview own the password field. Writing each keystroke back
+    // across the desktop bridge can overwrite the next one.
+    let can_save = use_memo(move || {
+        drafts
+            .read()
+            .get(&service)
+            .map(|value| !value.trim().is_empty())
+    })();
     let note = use_memo(move || settings.tokens.read().get(&service).cloned())();
     let busy = matches!(note, Some(TokenNote::Saving | TokenNote::Testing));
     let id = format!("token-{}", service.name().to_lowercase());
@@ -689,8 +694,8 @@ fn TokenRow(service: Service, state: TokenState) -> Element {
         Row {
             label: service.token_label().to_owned(),
             hint: None,
-            control_id: replacing.then(|| id.clone()),
-            if replacing {
+            control_id: can_save.map(|_| id.clone()),
+            if let Some(valid) = can_save {
                 form {
                     class: "flex items-center gap-1.5",
                     onsubmit: move |event| {
@@ -705,7 +710,6 @@ fn TokenRow(service: Service, state: TokenState) -> Element {
                         spellcheck: "false",
                         autofocus: true,
                         placeholder: "Paste the {service.name()} token",
-                        value: "{value}",
                         oninput: move |event| {
                             drafts.write().insert(service, event.value());
                         },
@@ -719,7 +723,7 @@ fn TokenRow(service: Service, state: TokenState) -> Element {
                     button {
                         r#type: "submit",
                         class: "btn btn-small btn-primary",
-                        disabled: busy || value.trim().is_empty(),
+                        disabled: busy || !valid,
                         "Save"
                     }
                     button {
@@ -1041,6 +1045,10 @@ mod tests {
                 .insert(Service::Jira, "fixture-token".to_owned());
         });
         assert!(typing.contains(r#"type="password""#), "{typing}");
+        assert!(
+            !typing.contains("fixture-token"),
+            "the draft must stay out of the markup"
+        );
 
         let closed = screen.after(SettingsState::close);
         assert!(!closed.contains(r#"type="password""#), "{closed}");

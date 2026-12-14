@@ -1,10 +1,10 @@
 //! The process-wide server state behind [`crate::api`].
 //!
 //! [`shared`] builds one [`Backend`] on first use from the config file, the
-//! login Keychain, and the local store, then starts background polling. A
-//! missing config file, token, or database does not stop the UI: the backend
-//! keeps the problem as a setup message for the UI to show, and a source
-//! without a token simply never syncs.
+//! platform credential store, and the local store, then starts background
+//! polling. A missing config file, token, or database does not stop the UI:
+//! the backend keeps the problem as a setup message for the UI to show, and a
+//! source without a token simply never syncs.
 //!
 //! Saving settings or a token builds a new [`Backend`] and swaps it in with
 //! the next generation number, so callers always get the latest one and
@@ -22,7 +22,7 @@ pub use crate::backend::{
 };
 use crate::{
     api::{Inbox, NoteAdded, SourceStatus, StandupDraft},
-    config::StandupConfig,
+    config::{SecretError, SecretStore, StandupConfig, open_store},
     domain::{Action, Context, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
     failure::FailureKind,
     fixtures,
@@ -57,6 +57,16 @@ const LONG_POLL: Duration = Duration::from_secs(25);
 
 /// Sources in the order the UI lists them
 const SOURCES: [Source; 3] = [Source::Jira, Source::GitHub, Source::Slack];
+
+/// The desktop keyring may wait for an unlock prompt. Keep that wait off
+/// the UI thread, and open the store on the worker that uses it.
+async fn with_credentials<T: Send + 'static>(
+    work: impl FnOnce(&dyn SecretStore) -> Result<T, SecretError> + Send + 'static,
+) -> Result<T, SecretError> {
+    tokio::task::spawn_blocking(move || work(&*open_store()?))
+        .await
+        .map_err(|_| SecretError::Interrupted)?
+}
 
 /// What the server functions work against
 #[derive(Debug)]
@@ -288,8 +298,8 @@ pub async fn shared() -> Operation<'static> {
     backends().await.operate().await
 }
 
-/// Rebuilds the backend from the config file and the Keychain, keeping the
-/// open store, and swaps it in. Returns the new backend's inbox.
+/// Rebuilds the backend from the config file and the stored tokens, keeping
+/// the open store, and swaps it in. Returns the new backend's inbox.
 ///
 /// # Errors
 ///

@@ -99,7 +99,7 @@ web *ARGS:
 build:
     dx build --release
 
-# Bundle the release app into a macOS application
+# Bundle the release app for the current platform
 [group("build")]
 bundle:
     dx bundle --release
@@ -107,6 +107,7 @@ bundle:
 install_dir := env("TOCCA_INSTALL_DIR", "/Applications")
 
 # Bundle the release app and install it, replacing an earlier copy
+[macos]
 [group("build")]
 install:
     #!/usr/bin/env bash
@@ -123,6 +124,20 @@ install:
     rm -rf "$target_app"
     ditto "$app" "$target_app"
     echo "Installed $target_app"
+
+# Install the binary and the assets Dioxus loads relative to it
+[linux]
+[group("build")]
+install: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    app="${CARGO_TARGET_DIR:-target}/dx/tocca/release/linux/app"
+    prefix="${TOCCA_INSTALL_DIR:-$HOME/.local}"
+    # Match the case of Dioxus's compiled product name.
+    install -d "$prefix/lib/Tocca/assets"
+    cp -R "$app/assets/." "$prefix/lib/Tocca/assets/"
+    install -Dm755 "$app/tocca" "$prefix/bin/tocca"
+    echo "Installed $prefix/bin/tocca"
 
 # Watch the crate during development
 [group("development")]

@@ -1,6 +1,5 @@
-//! The bar across the top of the window. The window draws no title bar of its
-//! own, so this one leaves room for the traffic lights, moves the window when
-//! dragged, and zooms it on a double click.
+//! The macOS window draws its own title bar around the traffic lights. Linux
+//! keeps its native window decorations.
 
 #[cfg(feature = "desktop")]
 use dioxus::desktop;
