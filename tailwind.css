@@ -377,7 +377,8 @@
   .work-tab-blocked ~ .work-tab-unread {
     margin-left: 4px;
   }
-  /* A side tab and its quick Done button. On hover or focus the button
+  /* A side tab and its quick Done button, which only unselected tabs have:
+     the open tab's header carries one already. On hover or focus the button
      covers the tab's end, in place of its done, ask, and blocked marks, so
      nothing moves. Its background matches the tab's, hiding what is under it. */
   .work-tab-item {
@@ -396,15 +397,13 @@
     translate: 0 -50%;
     visibility: hidden;
   }
-  .work-tab[aria-selected="true"] + .work-tab-quick {
-    --quick-done-bg: color-mix(in srgb, var(--tab-tint) 12%, var(--color-canvas));
-  }
   .work-tab-item:is(:hover, :focus-within) .work-tab-quick {
     visibility: visible;
   }
   /* The narrow layout hides the button, so its tabs keep their marks */
   @media (width > 570px) {
-    .work-tab-item:is(:hover, :focus-within) :is(.work-tab-done, .work-tab-unread, .work-tab-blocked) {
+    .work-tab-item:is(:hover, :focus-within):has(.work-tab-quick)
+      :is(.work-tab-done, .work-tab-unread, .work-tab-blocked) {
       opacity: 0;
     }
   }
