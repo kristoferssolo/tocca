@@ -781,6 +781,7 @@ mod tests {
             checks: Checks::Passing,
             review: ReviewDecision::Pending,
             unanswered,
+            reviewed_at: None,
             ticket: TicketKey::parse(&format!("OPS-{idx}")),
             updated_at: at,
             merged_at: None,

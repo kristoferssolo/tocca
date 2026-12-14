@@ -68,19 +68,20 @@
 //!
 //! A context is unread while someone else wrote in it after the user last
 //! read it, or after the user marked it unread. Only sources with real times
-//! of other people's writing count: Slack messages, Jira comments, and pull
-//! request review comments that wait on the user. Jira status changes and
-//! edits, reviews without a comment, pushes, and checks have no such time and
-//! do not count. A new ask, such as a ticket assigned to the user or a review
-//! request, counts from its context's last update, since neither source says
-//! when it arrived, and only until the user first reads the context, since
-//! edits move that update too. A review requested again on a pull request the
-//! user already read therefore does not show as unread. The user's own latest
-//! Slack message or Jira comment counts as reading everything before it in
-//! that context. A pull request review thread the user replied to no longer
-//! waits on them, so it stops counting, and notes are never unread. Activity
-//! before [`ReadState::since`] counts as read. Unread state never changes a
-//! turn, an ask, or a thread's state.
+//! of other people's writing count: Slack messages, Jira comments, pull
+//! request review comments that wait on the user, and reviews of the user's
+//! own pull requests, with or without comments. Jira status changes and
+//! edits, pushes, and checks have no such time and do not count. A new ask,
+//! such as a ticket assigned to the user or a review request, counts from its
+//! context's last update, since neither source says when it arrived, and only
+//! until the user first reads the context, since edits move that update too.
+//! A review requested again on a pull request the user already read therefore
+//! does not show as unread. The user's own latest Slack message or Jira
+//! comment counts as reading everything before it in that context. A pull
+//! request review thread the user replied to no longer waits on them, so it
+//! stops counting, and notes are never unread. Activity before
+//! [`ReadState::since`] counts as read. Unread state never changes a turn, an
+//! ask, or a thread's state.
 //!
 //! Titles prefer the ticket, PR, first Slack message, and note in that order.
 //! A message title takes up to 80 Unicode characters, including an ellipsis
@@ -513,10 +514,21 @@ pub fn incoming_at(context: &Context) -> Option<Timestamp> {
 }
 
 /// The latest activity by someone else in `context` that unread state
-/// counts: a message from someone else, or the arrival of its ask
+/// counts: a message or review from someone else, or the arrival of its ask
 #[must_use]
 pub fn latest_activity(context: &ThreadContext) -> Option<Timestamp> {
-    incoming_at(&context.context).max(context.ask)
+    others_activity_at(&context.context).max(context.ask)
+}
+
+/// The latest message or review by someone else in `context`. Unlike
+/// [`incoming_at`], it counts reviews without comments, which leave the turn
+/// as it is.
+fn others_activity_at(context: &Context) -> Option<Timestamp> {
+    let reviewed_at = match context {
+        Context::PullRequest(pr) => pr.reviewed_at,
+        _ => None,
+    };
+    incoming_at(context).max(reviewed_at)
 }
 
 /// The latest message the user wrote in `context`
@@ -558,7 +570,7 @@ fn unread_since(
     // with every edit. It counts only until the user first reads the
     // context, so an edit does not make a read ask unread again.
     let ask = ask.filter(|_| read.is_none());
-    incoming_at(context)
+    others_activity_at(context)
         .max(ask)
         .filter(|&at| at > read_at)
         .map(|_| read_at)
@@ -755,6 +767,7 @@ mod tests {
             checks: Checks::Pending,
             review: ReviewDecision::Pending,
             unanswered: Vec::new(),
+            reviewed_at: None,
             ticket: None,
             updated_at: time(10),
             merged_at: None,
@@ -878,6 +891,12 @@ mod tests {
         Context::PullRequest(pr)
     }
 
+    fn approved(second: i64) -> Context {
+        let mut pr = pr(1, Author, Open);
+        pr.reviewed_at = Some(time(second));
+        Context::PullRequest(pr)
+    }
+
     #[rstest]
     #[case::slack_message_after_reading(channel(&[(false, 12)]), Some((10, false)), Some(10))]
     #[case::slack_message_before_reading(channel(&[(false, 12)]), Some((13, false)), None)]
@@ -892,6 +911,8 @@ mod tests {
     #[case::own_jira_comment(commented(vec![message(true, 12)]), None, None)]
     #[case::jira_comment_before_first_launch(commented(vec![message(false, 4)]), None, None)]
     #[case::review_comment(reviewed(vec![message(false, 12)]), Some((10, false)), Some(10))]
+    #[case::review_without_comments(approved(12), Some((10, false)), Some(10))]
+    #[case::review_before_reading(approved(8), Some((10, false)), None)]
     #[case::marked_unread_without_news(channel(&[(false, 8)]), Some((10, true)), Some(10))]
     #[case::status_change_without_comments(commented(Vec::new()), None, None)]
     fn unread_follows_what_others_wrote_after_reading(

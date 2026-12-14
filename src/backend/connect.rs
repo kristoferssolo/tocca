@@ -416,6 +416,7 @@ mod tests {
                         )),
                         mentions_me: false,
                     }],
+                    reviewed_at: None,
                     ticket: TicketKey::parse(&format!("OPS-{idx}")),
                     updated_at: at,
                     merged_at: None,

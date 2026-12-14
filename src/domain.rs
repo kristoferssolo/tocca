@@ -453,6 +453,10 @@ pub struct PullRequest {
     /// Review comments and threads that still wait on the user's reply.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unanswered: Vec<Message>,
+    /// When someone else last submitted a review of the user's own pull
+    /// request, with or without comments. `None` for others' pull requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_at: Option<Timestamp>,
     /// The ticket named in the branch or title, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<TicketKey>,

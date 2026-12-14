@@ -268,6 +268,7 @@ mod tests {
             checks: Checks::Pending,
             review: ReviewDecision::Pending,
             unanswered: Vec::new(),
+            reviewed_at: None,
             ticket,
             updated_at: time(8),
             merged_at: None,

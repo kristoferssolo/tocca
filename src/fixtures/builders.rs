@@ -208,6 +208,7 @@ pub fn pull_request(
         checks: Checks::Passing,
         review: ReviewDecision::Pending,
         unanswered: Vec::new(),
+        reviewed_at: None,
         ticket: None,
         updated_at,
         merged_at: None,

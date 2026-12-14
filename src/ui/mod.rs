@@ -664,6 +664,7 @@ mod tests {
     };
     use claims::assert_ok;
     use dioxus::core::{Mutation, Mutations};
+    use jiff::SignedDuration;
     use std::{
         sync::Arc,
         time::{Duration, Instant},
@@ -674,10 +675,7 @@ mod tests {
         (1_u32..=200)
             .map(|idx| {
                 let key = TicketKey::parse(&format!("OPS-{idx}")).expect("valid key");
-                let at = assert_ok!(Timestamp::from_second(
-                    now.as_second()
-                        .saturating_sub(i64::from(idx).saturating_mul(60))
-                ));
+                let at = assert_ok!(now.checked_sub(SignedDuration::from_mins(i64::from(idx))));
                 let state = match idx % 4 {
                     0 => ThreadState::Inbox,
                     1 => ThreadState::Waiting,
@@ -746,6 +744,7 @@ mod tests {
                                     url: None,
                                     mentions_me: false,
                                 }],
+                                reviewed_at: None,
                                 ticket: Some(key.clone()),
                                 updated_at: at,
                                 merged_at: None,

@@ -2898,6 +2898,7 @@ mod tests {
                                     url: None,
                                     mentions_me: false,
                                 }],
+                                reviewed_at: None,
                                 ticket: Some(key.clone()),
                                 updated_at: at,
                                 merged_at: None,

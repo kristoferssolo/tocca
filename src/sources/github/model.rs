@@ -15,6 +15,8 @@ pub struct PullRequestNode {
     pub state: State,
     pub merged_at: Option<Timestamp>,
     pub review_threads: Option<Page<ReviewThread>>,
+    /// Each reviewer's latest review, fetched with the review threads
+    latest_reviews: Option<ReviewConnection>,
     repository: Repository,
     number: u64,
     title: String,
@@ -67,13 +69,28 @@ impl PullRequestNode {
         };
         let ticket = TicketKey::find_in(&self.head_ref_name, ticket_projects)
             .or_else(|| TicketKey::find_in(&self.title, ticket_projects));
-        let unanswered = if role == PrRole::Author {
-            threads
+        let (unanswered, reviewed_at) = if role == PrRole::Author {
+            let unanswered = threads
                 .into_iter()
                 .filter_map(|thread| thread.unanswered(login))
-                .collect()
+                .collect();
+            let reviewed_at = self
+                .latest_reviews
+                .and_then(|reviews| reviews.nodes)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|review| {
+                    !review
+                        .author
+                        .as_ref()
+                        .is_some_and(|author| author.is(login))
+                })
+                .filter_map(|review| review.submitted_at)
+                .max();
+            (unanswered, reviewed_at)
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
 
         PullRequest {
@@ -88,6 +105,7 @@ impl PullRequestNode {
             checks,
             review,
             unanswered,
+            reviewed_at,
             ticket,
             updated_at: self.updated_at,
             merged_at: self.merged_at,
@@ -265,6 +283,19 @@ fn mentions(text: &str, login: &str) -> bool {
 }
 
 #[derive(Deserialize)]
+struct ReviewConnection {
+    nodes: Option<Vec<Option<Review>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Review {
+    author: Option<Actor>,
+    /// `None` while the review is pending
+    submitted_at: Option<Timestamp>,
+}
+
+#[derive(Deserialize)]
 struct CommentConnection {
     nodes: Option<Vec<Option<Comment>>>,
 }
@@ -307,6 +338,11 @@ mod tests {
         assert_eq!(pr.head_branch, "feature/app-214-delivery");
         assert_eq!(pr.base_branch, "main");
         assert_some_eq!(pr.ticket.as_ref().map(TicketKey::as_str), "APP-214");
+        assert_eq!(
+            pr.reviewed_at,
+            Some(assert_ok!("2026-07-26T11:00:00Z".parse())),
+            "the latest review by someone else, not the user's own or a pending one"
+        );
         assert_eq!(
             pr.unanswered,
             [Message {

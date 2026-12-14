@@ -205,6 +205,7 @@ mod tests {
             checks: Checks::Passing,
             review: ReviewDecision::Approved,
             unanswered: Vec::new(),
+            reviewed_at: None,
             ticket: Some(key()),
             updated_at: merged_at,
             merged_at: Some(merged_at),

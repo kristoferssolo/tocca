@@ -315,6 +315,7 @@ mod tests {
             checks: Checks::Passing,
             review: ReviewDecision::Pending,
             unanswered: Vec::new(),
+            reviewed_at: None,
             ticket: Some(key.clone()),
             updated_at: at,
             merged_at: None,

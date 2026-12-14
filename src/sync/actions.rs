@@ -218,6 +218,7 @@ mod tests {
             checks: Checks::Passing,
             review: ReviewDecision::Pending,
             unanswered: Vec::new(),
+            reviewed_at: None,
             ticket: key.and_then(TicketKey::parse),
             updated_at: at,
             merged_at: None,

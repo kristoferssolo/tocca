@@ -374,6 +374,7 @@ mod tests {
                 checks: Checks::Passing,
                 review: ReviewDecision::Pending,
                 unanswered: Vec::new(),
+                reviewed_at: None,
                 ticket: TicketKey::parse("APP-8"),
                 updated_at: thread.updated_at,
                 merged_at: None,
