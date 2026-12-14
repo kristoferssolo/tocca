@@ -11,6 +11,7 @@
 //! - `users.info` names authors, mentioned users, and DM partners: `users:read`.
 //! - `chat.getPermalink` links to a thread: no scope.
 //! - `chat.postMessage` shares a pull request for review: `chat:write`.
+//! - `auth.test` checks the token in Settings: no scope.
 //!
 //! A sync makes one `users.conversations` call per 200 conversations and one
 //! `conversations.history` call per conversation, which dominates the count.
@@ -141,6 +142,24 @@ impl SlackClient {
             names: Mutex::default(),
             permalinks: Mutex::default(),
         }
+    }
+
+    /// The user name and id the token signs in as, through `auth.test`
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SlackError`] when Slack refuses the token or cannot be
+    /// reached.
+    pub async fn signed_in_as(&self) -> Result<(String, String), SlackError> {
+        #[derive(Deserialize)]
+        struct AuthTest {
+            user: String,
+            user_id: String,
+        }
+        // One request, without waiting out a rate limit, as befits a check.
+        let url = self.url("auth.test");
+        let AuthTest { user, user_id } = self.send("auth.test", self.http.get(&url)).await?;
+        Ok((user, user_id))
     }
 
     /// The start of the lookback window.
@@ -502,6 +521,24 @@ mod tests {
             client(&server).name("U0ADA").await,
             Err(SlackError::RateLimited { method: "users.info", retry_after: Some(wait) })
                 if wait == expected
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_sign_in_check_does_not_wait_out_a_rate_limit(#[future(awt)] server: MockServer) {
+        Mock::given(path("/api/auth.test"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert_matches!(
+            client(&server).signed_in_as().await,
+            Err(SlackError::RateLimited {
+                method: "auth.test",
+                ..
+            })
         );
     }
 
