@@ -73,8 +73,10 @@
 //! edits, reviews without a comment, pushes, and checks have no such time
 //! and do not count. A new ask, such as a ticket assigned to the user or a
 //! review request, counts from its context's last update, since neither
-//! source says when it arrived. The user's own latest message counts as
-//! reading everything before it, and notes are never unread. Activity before
+//! source says when it arrived. The user's own latest Slack message or Jira
+//! comment counts as reading everything before it in that context. A pull
+//! request review thread the user replied to no longer waits on them, so it
+//! stops counting, and notes are never unread. Activity before
 //! [`ReadState::since`] counts as read. Unread state never changes a turn,
 //! an ask, or a thread's state.
 //!
@@ -526,9 +528,10 @@ fn outgoing_at(context: &Context) -> Option<Timestamp> {
     };
     match context {
         Context::Ticket(ticket) => latest(&ticket.discussion.comments),
-        Context::PullRequest(pr) => latest(&pr.unanswered),
         Context::Slack(slack) => latest(&slack.messages),
-        Context::Note(_) => None,
+        // `unanswered` holds only review threads that wait on the user, and
+        // a reply takes its thread out, so it never has the user's messages
+        Context::PullRequest(_) | Context::Note(_) => None,
     }
 }
 
@@ -883,7 +886,6 @@ mod tests {
     #[case::own_jira_comment(commented(vec![message(true, 12)]), None, None)]
     #[case::jira_comment_before_first_launch(commented(vec![message(false, 4)]), None, None)]
     #[case::review_comment(reviewed(vec![message(false, 12)]), Some((10, false)), Some(10))]
-    #[case::own_review_reply(reviewed(vec![message(true, 12)]), Some((10, false)), None)]
     #[case::marked_unread_without_news(channel(&[(false, 8)]), Some((10, true)), Some(10))]
     #[case::status_change_without_comments(commented(Vec::new()), None, None)]
     fn unread_follows_what_others_wrote_after_reading(
