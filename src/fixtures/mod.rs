@@ -519,7 +519,10 @@ mod tests {
     #[test]
     fn thread_ids_are_unique() {
         let fixtures = fixtures();
-        let ids: HashSet<&ThreadId> = fixtures.iter().map(|thread| &thread.id).collect();
+        let ids = fixtures
+            .iter()
+            .map(|thread| &thread.id)
+            .collect::<HashSet<_>>();
         assert_eq!(ids.len(), fixtures.len());
     }
 

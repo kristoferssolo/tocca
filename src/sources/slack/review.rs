@@ -196,7 +196,10 @@ impl SlackClient {
         channel_id: &str,
         pull_requests: &[PullRequest],
     ) -> Result<Vec<SharedPullRequest>, SlackError> {
-        let posts: Vec<ReviewPost<'_>> = pull_requests.iter().map(ReviewPost::from).collect();
+        let posts = pull_requests
+            .iter()
+            .map(ReviewPost::from)
+            .collect::<Vec<_>>();
         self.share_since(channel_id, &posts, self.oldest()).await
     }
 
@@ -342,14 +345,13 @@ mod tests {
 
     #[test]
     fn each_pull_request_keeps_its_first_post() {
-        let messages: Vec<SlackMessage> =
-            ["history_review_page_1.json", "history_review_page_2.json"]
-                .into_iter()
-                .flat_map(|name| {
-                    let page: MessagePage = serde_json::from_value(fixture_json(name)).unwrap();
-                    page.into_parts().0
-                })
-                .collect();
+        let messages = ["history_review_page_1.json", "history_review_page_2.json"]
+            .into_iter()
+            .flat_map(|name| {
+                let page: MessagePage = serde_json::from_value(fixture_json(name)).unwrap();
+                page.into_parts().0
+            })
+            .collect::<Vec<_>>();
         let shared = assert_ok!(SharedPullRequests::from_messages(&messages));
         assert_eq!(
             shared.iter().cloned().collect::<Vec<_>>(),

@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn conversations_map_to_kinds_and_names() {
-        let mapped: Vec<(String, ChannelKind, bool, String)> = conversations()
+        let mapped = conversations()
             .iter()
             .map(|conversation| {
                 (
@@ -115,7 +115,7 @@ mod tests {
                     conversation.display_name(None),
                 )
             })
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             mapped,
             [

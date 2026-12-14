@@ -102,7 +102,7 @@ impl SlackMessage {
         if !self.text.trim().is_empty() {
             return mem::take(&mut self.text);
         }
-        let attachments: Vec<String> = self
+        let attachments = self
             .attachments
             .iter()
             .filter_map(|attachment| {
@@ -117,7 +117,7 @@ impl SlackMessage {
                         .map_or_else(|| body.clone(), |author| format!("*{author}:*\n{body}")),
                 )
             })
-            .collect();
+            .collect::<Vec<_>>();
         if !attachments.is_empty() {
             return attachments.join("\n\n");
         }
@@ -375,9 +375,12 @@ mod tests {
         #[case] expected: &[&str],
         #[case] expected_skipped: usize,
     ) {
-        let messages: Vec<SlackMessage> = (0..total).map(|i| text(&i.to_string())).collect();
+        let messages = (0..total).map(|i| text(&i.to_string())).collect::<Vec<_>>();
         let (kept, skipped) = most_recent(messages, 5, keep_root);
-        let texts: Vec<_> = kept.iter().map(|message| message.text.as_str()).collect();
+        let texts = kept
+            .iter()
+            .map(|message| message.text.as_str())
+            .collect::<Vec<_>>();
         assert_eq!(texts, expected);
         assert_eq!(skipped, expected_skipped);
     }

@@ -492,7 +492,10 @@ mod tests {
 
         let tickets = assert_ok!(client(&server).assigned_tickets(14).await);
 
-        let keys: Vec<&str> = tickets.iter().map(|ticket| ticket.key.as_str()).collect();
+        let keys = tickets
+            .iter()
+            .map(|ticket| ticket.key.as_str())
+            .collect::<Vec<_>>();
         assert_eq!(keys, ["DEMO-42", "DEMO-57", "DEMO-31"]);
         assert_eq!(tickets[0].url, format!("{}/browse/DEMO-42", server.uri()));
     }
@@ -595,11 +598,11 @@ mod tests {
             discussion.description,
             "• Screenshot:\n    <attachment:10001|shot (6).png>\n• Docs: <attachment:10002|api(1).json>"
         );
-        let files: Vec<(&str, String)> = discussion
+        let files = discussion
             .attachments
             .iter()
             .map(|file| (file.filename.as_str(), file.url.clone()))
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             files,
             [
@@ -643,7 +646,10 @@ mod tests {
 
         let tickets = assert_ok!(client(&server).assigned_tickets(14).await);
 
-        let keys: Vec<&str> = tickets.iter().map(|ticket| ticket.key.as_str()).collect();
+        let keys = tickets
+            .iter()
+            .map(|ticket| ticket.key.as_str())
+            .collect::<Vec<_>>();
         assert_eq!(keys, ["DEMO-42", "DEMO-57"]);
     }
 
@@ -1110,7 +1116,7 @@ mod tests {
         let tickets = assert_ok!(client.tickets(&requested).await);
         assert_ok!(client.tickets(&requested).await);
 
-        let summaries: Vec<_> = tickets.iter().map(summary).collect();
+        let summaries = tickets.iter().map(summary).collect::<Vec<_>>();
         assert_eq!(
             summaries,
             [
@@ -1169,7 +1175,7 @@ mod tests {
 
         let tickets = assert_ok!(client(&server).tickets(&keys(&["DEMO-42", "DEMO-7"])).await);
 
-        let summaries: Vec<_> = tickets.iter().map(summary).collect();
+        let summaries = tickets.iter().map(summary).collect::<Vec<_>>();
         assert_eq!(
             summaries,
             [("DEMO-42", false, None), ("DEMO-7", true, Some(MISSING))]

@@ -180,7 +180,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
             .max_by_key(|thread| thread.updated_at)
             .map(|thread| thread.id.clone())
             .into_iter()
-            .collect::<HashSet<ThreadId>>()
+            .collect::<HashSet<_>>()
     });
     let inbox = use_signal(|| inbox);
     let mention_names = use_memo(move || inbox.read().mention_names.clone());
@@ -323,7 +323,7 @@ impl AppState {
         if self.shelves.peek().is_none() {
             return;
         }
-        let stored: Vec<Shelf> = {
+        let stored = {
             let mut shelves = self.shelves.write();
             let shelves = shelves.get_or_insert_default();
             if open {
@@ -334,7 +334,7 @@ impl AppState {
             Shelf::ALL
                 .into_iter()
                 .filter(|shelf| shelves.contains(shelf))
-                .collect()
+                .collect::<Vec<_>>()
         };
         spawn_forever(async move {
             let eval = document::eval(SAVE_SHELVES_SCRIPT);

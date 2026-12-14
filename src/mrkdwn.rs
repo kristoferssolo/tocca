@@ -67,7 +67,10 @@ pub fn parse(text: &str) -> Vec<Block> {
         trim_trailing_gap(&mut blocks);
         return blocks;
     }
-    let mut fences: Vec<usize> = text.match_indices("```").map(|(index, _)| index).collect();
+    let mut fences = text
+        .match_indices("```")
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
     if !fences.len().is_multiple_of(2) {
         fences.pop();
     }

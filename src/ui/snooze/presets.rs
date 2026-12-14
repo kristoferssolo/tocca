@@ -450,10 +450,10 @@ fn wake_minute(until: Timestamp) -> i64 {
 /// `presets` stays.
 #[must_use]
 pub fn resolve_all(presets: &[SnoozePreset], now: &ZonedDateTime) -> Vec<SnoozeOption> {
-    let mut options: Vec<SnoozeOption> = presets
+    let mut options = presets
         .iter()
         .filter_map(|&preset| resolve(preset, now))
-        .collect();
+        .collect::<Vec<_>>();
     options.sort_by_key(|option| wake_minute(option.until));
     let mut seen = HashSet::new();
     options.retain(|option| seen.insert(wake_minute(option.until)));
@@ -631,7 +631,7 @@ pub fn sort_rows<K>(rows: &mut [(K, SnoozePreset)], now: &ZonedDateTime) {
 #[must_use]
 pub fn same_presets(left: &[SnoozePreset], right: &[SnoozePreset]) -> bool {
     let ids = |presets: &[SnoozePreset]| {
-        let mut ids: Vec<String> = presets.iter().map(|preset| preset.id()).collect();
+        let mut ids = presets.iter().map(|preset| preset.id()).collect::<Vec<_>>();
         ids.sort_unstable();
         ids
     };
@@ -641,7 +641,10 @@ pub fn same_presets(left: &[SnoozePreset], right: &[SnoozePreset]) -> bool {
 /// The preset an added row starts as: the first suggestion not yet listed.
 #[must_use]
 pub fn next_candidate(presets: &[SnoozePreset]) -> SnoozePreset {
-    let used: HashSet<String> = presets.iter().map(|preset| preset.id()).collect();
+    let used = presets
+        .iter()
+        .map(|preset| preset.id())
+        .collect::<HashSet<_>>();
     ADD_CANDIDATES
         .into_iter()
         .find(|candidate| !used.contains(&candidate.id()))
@@ -792,7 +795,10 @@ mod tests {
     fn a_duration_and_a_set_time_in_the_same_minute_keep_the_first_in_settings() {
         // In 1 hour wakes at 18:00:20, the same minute as This evening.
         let options = resolve_all(&DEFAULT_PRESETS, &at("2026-12-09T17:00:20", RIGA));
-        let ids: Vec<&str> = options.iter().map(|option| option.id.as_str()).collect();
+        let ids = options
+            .iter()
+            .map(|option| option.id.as_str())
+            .collect::<Vec<_>>();
         assert_eq!(
             ids,
             [
@@ -1046,7 +1052,7 @@ mod tests {
             ('c', after(60)),
         ];
         sort_rows(&mut rows, &at("2026-12-09T10:00", RIGA));
-        let keys: Vec<char> = rows.iter().map(|(key, _)| *key).collect();
+        let keys = rows.iter().map(|(key, _)| *key).collect::<Vec<_>>();
         assert_eq!(keys, ['c', 'b', 'a']);
     }
 

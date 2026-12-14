@@ -325,14 +325,14 @@ mod tests {
         assert_eq!(thread.actions, Vec::new());
         assert_eq!(thread.automatic, Vec::new());
         assert_eq!(thread.state, ThreadState::Settled { at: merged_at });
-        let statuses: Vec<_> = thread
+        let statuses = thread
             .contexts
             .iter()
             .filter_map(|context| match &context.context {
                 Context::Ticket(ticket) => Some(ticket.status.as_str()),
                 _ => None,
             })
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(statuses, ["QA"]);
     }
 

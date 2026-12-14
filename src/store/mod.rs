@@ -417,14 +417,18 @@ mod tests {
         const ITERATIONS: u32 = 50;
 
         let base_ts: Timestamp = assert_ok!("2026-04-08T10:00:00Z".parse());
-        let jira: Vec<Context> = (1_u32..=150).map(|i| bench_ticket(i, base_ts)).collect();
-        let github: Vec<Context> = (1_u64..=150)
+        let jira = (1_u32..=150)
+            .map(|i| bench_ticket(i, base_ts))
+            .collect::<Vec<_>>();
+        let github = (1_u64..=150)
             .map(|i| bench_pr("acme/backend-service", i, 2, base_ts))
-            .collect();
-        let slack: Vec<Context> = (1_u32..=200).map(|i| bench_slack(i, base_ts)).collect();
-        let single_source_500: Vec<Context> = (1_u64..=500)
+            .collect::<Vec<_>>();
+        let slack = (1_u32..=200)
+            .map(|i| bench_slack(i, base_ts))
+            .collect::<Vec<_>>();
+        let single_source_500 = (1_u64..=500)
             .map(|i| bench_pr("acme/monorepo", i, 1, base_ts))
-            .collect();
+            .collect::<Vec<_>>();
 
         let mixed_db = open_temp_store().await;
         for _ in 0..WARMUP {

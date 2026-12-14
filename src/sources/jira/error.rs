@@ -133,12 +133,12 @@ impl fmt::Display for JiraErrorBody {
             .errors
             .iter()
             .map(|(field, message)| format!("{field}: {message}"));
-        let parts: Vec<String> = self
+        let parts = self
             .error_messages
             .iter()
             .cloned()
             .chain(field_messages)
-            .collect();
+            .collect::<Vec<_>>();
         if parts.is_empty() {
             return formatter.write_str("no details");
         }

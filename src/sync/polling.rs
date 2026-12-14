@@ -1,7 +1,4 @@
-use crate::{
-    store::Source,
-    sync::{SourceOutcome, SyncService},
-};
+use crate::sync::{SourceOutcome, SyncService};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::{
     spawn,
@@ -127,7 +124,7 @@ async fn run_poll_loop(
         add_duration(now, config.interval)
     };
 
-    let mut schedules: BTreeMap<Source, SourceSchedule> = service
+    let mut schedules = service
         .configured_sources()
         .into_iter()
         .map(|source| {
@@ -139,7 +136,7 @@ async fn run_poll_loop(
                 },
             )
         })
-        .collect();
+        .collect::<BTreeMap<_, _>>();
 
     if schedules.is_empty() {
         while !*shutdown_rx.borrow() {
@@ -173,10 +170,10 @@ async fn run_poll_loop(
             continue;
         }
 
-        let due: Vec<Source> = schedules
+        let due = schedules
             .iter()
             .filter_map(|(&source, schedule)| (schedule.next_due <= now).then_some(source))
-            .collect();
+            .collect::<Vec<_>>();
 
         let result = if due.len() == schedules.len() {
             service.refresh().await
@@ -243,7 +240,7 @@ fn add_duration(instant: Instant, duration: Duration) -> Instant {
 mod tests {
     use super::*;
     use crate::{
-        store::Store,
+        store::{Source, Store},
         sync::{ContextSource, SourceError, SourceFetch},
     };
     use claims::{assert_ok, assert_some};

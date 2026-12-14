@@ -459,13 +459,13 @@ pub fn SnoozeOptionsSlot() -> Element {
 fn SnoozeOptions() -> Element {
     let mut app = use_context::<AppState>();
     let mut rows = use_signal(|| {
-        let mut rows: Vec<(usize, SnoozePreset)> = app
+        let mut rows = app
             .snooze_presets
             .peek()
             .iter()
             .copied()
             .enumerate()
-            .collect();
+            .collect::<Vec<_>>();
         presets::sort_rows(&mut rows, &local_now());
         rows
     });
@@ -481,7 +481,7 @@ fn SnoozeOptions() -> Element {
     };
     let now = local_now();
     let shown = rows();
-    let list: Vec<SnoozePreset> = shown.iter().map(|&(_, preset)| preset).collect();
+    let list = shown.iter().map(|&(_, preset)| preset).collect::<Vec<_>>();
     let previews = presets::previews(&list, &now);
     let summary = presets::menu_summary(&list, &now);
     let full = list.len() >= MAX_PRESETS;
@@ -500,10 +500,10 @@ fn SnoozeOptions() -> Element {
                             r#type: "button",
                             class: "btn",
                             onclick: move |_| {
-                                let mut defaults: Vec<(usize, SnoozePreset)> = DEFAULT_PRESETS
+                                let mut defaults = DEFAULT_PRESETS
                                     .into_iter()
                                     .map(|preset| (fresh_key(), preset))
-                                    .collect();
+                                    .collect::<Vec<_>>();
                                 presets::sort_rows(&mut defaults, &local_now());
                                 save(defaults);
                             },
@@ -550,10 +550,10 @@ fn SnoozeOptions() -> Element {
                     disabled: full,
                     onclick: move |_| {
                         let mut edited = rows();
-                        let presets: Vec<SnoozePreset> = edited
+                        let presets = edited
                             .iter()
                             .map(|&(_, preset)| preset)
-                            .collect();
+                            .collect::<Vec<_>>();
                         edited.push((fresh_key(), presets::next_candidate(&presets)));
                         save(edited);
                     },
@@ -812,10 +812,10 @@ mod tests {
         let open = screen.after(|mut state| state.snooze_menu.set(Some("menu".to_owned())));
         assert!(open.contains("aria-expanded=true"), "{open}");
         let rows = ["In 1 hour", "In 3 hours", "Indefinitely", "Custom…"];
-        let positions: Vec<usize> = rows
+        let positions = rows
             .iter()
             .map(|row| open.find(row).unwrap_or_else(|| panic!("{row} in {open}")))
-            .collect();
+            .collect::<Vec<_>>();
         assert!(positions.is_sorted(), "{open}");
         // The first preset carries the id the button focuses on opening.
         let first = open.find(r#"id="menu-0""#).expect("first row");

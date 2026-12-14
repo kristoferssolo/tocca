@@ -537,7 +537,7 @@ fn discussion(
     let CommentPage { comments, total } = page;
     let skip = comments.len().saturating_sub(COMMENTS_SHOWN);
     let description = adf::to_mrkdwn(description, &files);
-    let comments: Vec<Message> = comments
+    let comments = comments
         .into_iter()
         .skip(skip)
         .map(|comment| {
@@ -555,7 +555,7 @@ fn discussion(
                 mentions_me: !from_me && me.is_some_and(|me| adf::mentions(&comment.body, me)),
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
     // Jira may return fewer comments than `total`; both shortfalls are earlier ones.
     let earlier = total
         .max(skip.saturating_add(comments.len()))
@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn issues_map_to_tickets() {
         let page: SearchPage = serde_json::from_str(PAGE_1).unwrap();
-        let tickets: Vec<Ticket> = page.into_tickets(SITE, None).collect();
+        let tickets = page.into_tickets(SITE, None).collect::<Vec<_>>();
         assert_eq!(
             tickets,
             [
@@ -886,7 +886,11 @@ mod tests {
                 ],
             }
         );
-        let labels: Vec<&str> = relations.links.iter().map(TicketLink::label).collect();
+        let labels = relations
+            .links
+            .iter()
+            .map(TicketLink::label)
+            .collect::<Vec<_>>();
         assert_eq!(labels, ["is blocked by", "blocks", "Relates"]);
     }
 

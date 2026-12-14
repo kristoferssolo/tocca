@@ -50,7 +50,7 @@ pub(super) fn share_stack_actions<'a>(
 /// pull requests, and ones without branch names (cached before those were
 /// kept) are not members. A stack has at least two pull requests.
 fn stacks(contexts: &[Context]) -> Vec<Stack<'_>> {
-    let mut open: Vec<&PullRequest> = contexts
+    let mut open = contexts
         .iter()
         .filter_map(|context| match context {
             Context::PullRequest(pr)
@@ -62,7 +62,7 @@ fn stacks(contexts: &[Context]) -> Vec<Stack<'_>> {
             }
             _ => None,
         })
-        .collect();
+        .collect::<Vec<_>>();
     open.sort_unstable_by(|a, b| a.repo.cmp(&b.repo).then(a.number.cmp(&b.number)));
     open.dedup_by(|a, b| a.repo == b.repo && a.number == b.number);
     let on_top_of = |pr: &PullRequest, below: &PullRequest| {
@@ -200,11 +200,14 @@ mod tests {
         #[case] prs: Vec<PullRequest>,
         #[case] expected: Vec<(&str, Vec<u64>)>,
     ) {
-        let contexts: Vec<Context> = prs.into_iter().map(Context::PullRequest).collect();
-        let found: Vec<(&str, Vec<u64>)> = stacks(&contexts)
+        let contexts = prs
+            .into_iter()
+            .map(Context::PullRequest)
+            .collect::<Vec<_>>();
+        let found = stacks(&contexts)
             .into_iter()
             .map(|stack| (stack.repo, stack.numbers))
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(found, expected);
     }
 
