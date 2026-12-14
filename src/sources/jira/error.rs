@@ -1,4 +1,4 @@
-use crate::domain::TicketKey;
+use crate::{domain::TicketKey, failure::FailureKind};
 use jiff::{Timestamp, fmt::rfc2822};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -95,6 +95,31 @@ pub enum JiraError {
         parent: TicketKey,
         body: JiraErrorBody,
     },
+}
+
+impl JiraError {
+    /// What kind of failure this is, for logs that must not carry its text
+    #[must_use]
+    pub fn failure_kind(&self) -> FailureKind {
+        match self {
+            Self::Http(error) => FailureKind::of_request(error),
+            Self::Unauthorized(_) => FailureKind::Auth,
+            Self::Forbidden(_) => FailureKind::Forbidden,
+            Self::NotFound(_) => FailureKind::NotFound,
+            Self::RateLimited { .. } => FailureKind::RateLimited,
+            Self::Status { status, .. } => FailureKind::Status(status.as_u16()),
+            Self::Decode(_)
+            | Self::InvalidTicketKey(_)
+            | Self::UnknownStatusCategory { .. }
+            | Self::BadRedirect => FailureKind::UnexpectedResponse,
+            Self::NoMatchingTransition { .. }
+            | Self::StuckOnTheWay { .. }
+            | Self::UnknownLinkType { .. }
+            | Self::TooManyLinks(_)
+            | Self::AttachmentTooLarge { .. }
+            | Self::ParentRejected { .. } => FailureKind::Rejected,
+        }
+    }
 }
 
 /// Jira's error body (`ErrorCollection`): general messages, and messages per

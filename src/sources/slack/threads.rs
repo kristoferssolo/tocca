@@ -24,7 +24,7 @@ use crate::{
         review::SharedPullRequests,
     },
 };
-use dioxus::logger::tracing::warn;
+use dioxus::logger::tracing::debug;
 use jiff::Timestamp;
 use std::collections::HashSet;
 
@@ -201,7 +201,11 @@ impl SlackClient {
             let history = match self.history(&conversation.id, oldest).await {
                 Ok(history) => history,
                 Err(error) if unreadable(&error) => {
-                    warn!(channel = %conversation.id, %error, "Skipping unreadable Slack conversation");
+                    // Every poll asks again, so this stays out of the default log
+                    debug!(
+                        failure = %error.failure_kind(),
+                        "Skipping an unreadable Slack conversation"
+                    );
                     continue;
                 }
                 Err(error) => return Err(error),

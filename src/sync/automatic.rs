@@ -76,7 +76,7 @@ impl SyncService {
             match self.perform_action(&action).await {
                 Ok(_) => {}
                 Err(SyncError::ActionFailed { error, .. }) => {
-                    warn!(ticket = %key, %error, "Automatic ticket transition failed");
+                    warn!(failure = %error.kind(), "Automatic ticket transition failed");
                     self.record_jira_error(format!("Could not move {key} automatically: {error}"))
                         .await?;
                 }

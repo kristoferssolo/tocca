@@ -8,8 +8,11 @@ pub mod backend;
 pub mod config;
 pub mod domain;
 pub mod engine;
+pub mod failure;
 #[cfg(feature = "server")]
 pub mod fixtures;
+#[cfg(feature = "server")]
+pub mod logging;
 pub mod mrkdwn;
 pub mod settings;
 pub mod sources;

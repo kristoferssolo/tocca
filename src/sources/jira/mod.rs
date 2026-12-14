@@ -233,9 +233,13 @@ impl JiraClient {
     /// issue is malformed.
     async fn ticket(&self, issue: Issue, me: Option<&str>) -> Option<Ticket> {
         let by_media_id = self.media_ids(&issue).await;
-        let issue_key = issue.key().to_owned();
         search::ticket(&self.site, issue, me, by_media_id)
-            .inspect_err(|error| warn!(issue_key, ?error, "Skipping malformed Jira issue"))
+            .inspect_err(|error| {
+                warn!(
+                    failure = %error.failure_kind(),
+                    "Skipping a malformed Jira issue"
+                );
+            })
             .ok()
     }
 

@@ -14,6 +14,7 @@ use crate::{
     store::Store,
     sync::{GitHubSource, GitHubSourceConfig, JiraSource, PollConfig, SyncService},
 };
+use dioxus::logger::tracing::{error, info, warn};
 use reqwest::{Client, redirect::Policy};
 use std::{
     env, io,
@@ -29,6 +30,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// `generation`
 pub async fn start(generation: u64) -> Backend {
     if fixtures() {
+        info!("Showing fixture threads");
         return Backend::Fixtures;
     }
     let config = match Config::load(None) {
@@ -62,9 +64,17 @@ async fn rebuild(
     config: Result<Config, ConfigError>,
     tokens: Tokens,
 ) -> Result<Backend, String> {
+    info!(generation, "Restarting with the saved settings");
     let mut config = match config {
         Ok(config) => config,
-        Err(error) if matches!(old, Backend::Live(_)) => return Err(config_problem(&error)),
+        Err(error) if matches!(old, Backend::Live(_)) => {
+            warn!(
+                generation,
+                problem = %config_category(&error),
+                "Could not load the config; the running backend stays"
+            );
+            return Err(config_problem(&error));
+        }
         Err(error) => return Ok(needs_config(&error, generation)),
     };
     // The old backend stops polling first. Were it still refreshing, it
@@ -74,6 +84,10 @@ async fn rebuild(
     let store = match old {
         Backend::Live(live) => {
             if live.database_path != config.database_path {
+                info!(
+                    generation,
+                    "The database moved; it takes effect after a restart"
+                );
                 moved = Some(format!(
                     "Restart tocca to use the database at {}",
                     config.database_path.display()
@@ -97,6 +111,11 @@ fn fixtures() -> bool {
 }
 
 fn needs_config(error: &ConfigError, generation: u64) -> Backend {
+    warn!(
+        generation,
+        problem = %config_category(error),
+        "Could not load the config; no source will sync until Settings fixes it"
+    );
     Backend::Unavailable {
         setup: vec![config_problem(error)],
         needs_config: true,
@@ -108,13 +127,30 @@ fn needs_config(error: &ConfigError, generation: u64) -> Backend {
 fn read_keychain() -> Tokens {
     match LoginKeychain::open() {
         Ok(keychain) => Tokens::read(&keychain),
-        Err(error) => Tokens::unavailable(&error.to_string()),
+        Err(error) => {
+            warn!(
+                problem = %error.category(),
+                "Could not open the login Keychain; no source will sync"
+            );
+            Tokens::unavailable(&error.to_string())
+        }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 fn read_keychain() -> Tokens {
     Tokens::unavailable("tokens are stored in the macOS login Keychain")
+}
+
+/// Why the config file could not be loaded, without its path or contents
+fn config_category(error: &ConfigError) -> &'static str {
+    match error {
+        ConfigError::HomeDirectory { .. } => "no_home_directory",
+        ConfigError::Read { source, .. } if source.kind() == io::ErrorKind::NotFound => "missing",
+        ConfigError::Read { .. } => "unreadable",
+        ConfigError::Syntax { .. } => "syntax",
+        ConfigError::Field { .. } => "invalid_field",
+    }
 }
 
 /// A setup message for a config file that could not be loaded
@@ -151,7 +187,10 @@ impl Tokens {
         let mut read = |kind| {
             store
                 .read(kind)
-                .map_err(|error: SecretError| problems.push(capitalize(&error.to_string())))
+                .map_err(|error: SecretError| {
+                    log_token_problem(kind, &error);
+                    problems.push(capitalize(&error.to_string()));
+                })
                 .ok()
         };
         let jira = read(TokenKind::Jira);
@@ -172,6 +211,18 @@ impl Tokens {
             problems: vec![capitalize(reason)],
             ..Self::default()
         }
+    }
+}
+
+fn log_token_problem(kind: TokenKind, error: &SecretError) {
+    if matches!(error, SecretError::Missing { .. }) {
+        info!(source = %kind, "No token; this source will not sync");
+    } else {
+        warn!(
+            source = %kind,
+            problem = %error.category(),
+            "Could not read the token; this source will not sync"
+        );
     }
 }
 
@@ -204,6 +255,7 @@ async fn connect_with(
     let store = match opened {
         Ok(store) => store,
         Err(error) => {
+            error!(generation, store_error = %error.category(), "Could not open the database");
             problems.push(format!(
                 "Could not open the database at {}: {error}",
                 config.database_path.display()
@@ -248,23 +300,33 @@ async fn connect_with(
                 }
             }
             Err(error) => {
+                error!("Could not set up the HTTP client; no source will sync");
                 problems.push(format!("Could not set up the HTTP client: {error}"));
             }
         }
     }
     match builder.build().await {
-        Ok(service) => Backend::Live(Live {
-            service,
-            store,
-            database_path: config.database_path,
-            setup: problems,
-            standup: config.standup,
-            mention_names: config.mention_names,
-            attachments,
-            polling: Mutex::default(),
-            generation,
-        }),
+        Ok(service) => {
+            info!(
+                generation,
+                sources = ?service.configured_sources(),
+                setup_problems = problems.len(),
+                "Backend ready"
+            );
+            Backend::Live(Live {
+                service,
+                store,
+                database_path: config.database_path,
+                setup: problems,
+                standup: config.standup,
+                mention_names: config.mention_names,
+                attachments,
+                polling: Mutex::default(),
+                generation,
+            })
+        }
         Err(error) => {
+            error!(generation, failure = %error.failure_kind(), "Could not load the inbox");
             problems.push(format!("Could not load the inbox: {error}"));
             Backend::Unavailable {
                 setup: problems,
@@ -319,6 +381,12 @@ fn github_source(
             staging_workflow: config.staging_workflow.clone(),
         },
     )
+    .inspect_err(|error| {
+        warn!(
+            failure = %error.failure_kind(),
+            "Could not set up GitHub; it will not sync"
+        );
+    })
 }
 
 fn slack_source(http: Client, config: &Config, token: &SecretToken) -> SlackSource {
@@ -461,6 +529,99 @@ mod tests {
 
         assert_matches!(&backend, Backend::Unavailable { setup, .. }
             if assert_some!(setup.last()).starts_with("Could not open the database at "));
+    }
+
+    /// The Jira token is missing, GitHub's is malformed, and Slack's cannot
+    /// be read
+    struct BrokenSecrets;
+
+    impl SecretStore for BrokenSecrets {
+        fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
+            Err(match kind {
+                TokenKind::Jira => SecretError::Missing { kind },
+                TokenKind::GitHub => SecretError::InvalidToken {
+                    kind,
+                    reason: "SECRET-REASON-MARKER",
+                },
+                TokenKind::Slack => SecretError::Input {
+                    kind,
+                    source: io::Error::other("SECRET-DETAIL-MARKER"),
+                },
+            })
+        }
+
+        fn write(&self, _token: &SecretToken) -> Result<(), SecretError> {
+            Ok(())
+        }
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn startup_problems_log_their_kind_without_tokens_or_paths(temp: TempDir) {
+        let (_guard, logs) = crate::logging::capture();
+        let blocker = temp.path().join("SECRET-PATH-MARKER");
+        assert_ok!(fs::write(&blocker, ""));
+
+        let tokens = Tokens::read(&BrokenSecrets);
+        let backend = connect(config(&blocker.join("tocca.sqlite3")), tokens).await;
+
+        assert_matches!(backend, Backend::Unavailable { .. });
+        for expected in [
+            "INFO tocca::backend::connect: No token; this source will not sync source=jira",
+            "Could not read the token; this source will not sync source=github problem=invalid_token",
+            "Could not read the token; this source will not sync source=slack problem=input",
+            "ERROR tocca::backend::connect: Could not open the database generation=0 store_error=io",
+        ] {
+            assert_eq!(
+                logs.lines_with(expected).len(),
+                1,
+                "{expected}\n{}",
+                logs.text()
+            );
+        }
+        assert!(!logs.text().contains("SECRET"), "{}", logs.text());
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_failed_restart_logs_why_without_the_config(temp: TempDir) {
+        let (_guard, logs) = crate::logging::capture();
+        let old = connect(
+            config(&temp.path().join("tocca.sqlite3")),
+            Tokens::default(),
+        )
+        .await;
+        let broken = ConfigError::Field {
+            path: temp.path().join("SECRET-PATH-MARKER.toml"),
+            field: "jira.site_url".to_owned(),
+            reason: "must be an https URL",
+        };
+
+        assert_err!(rebuild(&old, 1, Err(broken), Tokens::default()).await);
+        let restarted = rebuild(
+            &old,
+            2,
+            Ok(config(&temp.path().join("tocca.sqlite3"))),
+            Tokens::default(),
+        )
+        .await;
+
+        assert_matches!(assert_ok!(restarted), Backend::Live(_));
+        for expected in [
+            "Restarting with the saved settings generation=1",
+            "Could not load the config; the running backend stays generation=1 problem=invalid_field",
+            "Restarting with the saved settings generation=2",
+            "Backend ready generation=2 sources=[] setup_problems=0",
+        ] {
+            assert_eq!(
+                logs.lines_with(expected).len(),
+                1,
+                "{expected}\n{}",
+                logs.text()
+            );
+        }
+        assert!(!logs.text().contains("SECRET"), "{}", logs.text());
+        assert!(!logs.text().contains("site_url"), "{}", logs.text());
     }
 
     #[rstest]

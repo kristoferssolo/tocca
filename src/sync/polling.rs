@@ -1,4 +1,8 @@
-use crate::sync::{SourceOutcome, SyncService};
+use crate::{
+    store::Source,
+    sync::{RefreshReport, SourceOutcome, SyncError, SyncService},
+};
+use dioxus::logger::tracing::{debug, info, warn};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::{
     spawn,
@@ -93,6 +97,35 @@ struct SourceSchedule {
     next_due: Instant,
 }
 
+impl SourceSchedule {
+    /// Schedules the next poll one interval after `finished_at`, logging a
+    /// recovery when `source` had been failing
+    fn succeeded(&mut self, source: Source, config: PollConfig, finished_at: Instant) {
+        if self.consecutive_failures > 0 {
+            info!(
+                source = %source,
+                failures = self.consecutive_failures,
+                "Source recovered"
+            );
+        }
+        self.consecutive_failures = 0;
+        self.next_due = add_duration(finished_at, config.interval);
+    }
+
+    /// Schedules a retry after one more failure and returns how long it waits
+    fn failed(
+        &mut self,
+        config: PollConfig,
+        retry_after: Option<Duration>,
+        finished_at: Instant,
+    ) -> Duration {
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        let delay = next_error_delay(config, self.consecutive_failures, retry_after);
+        self.next_due = add_duration(finished_at, delay);
+        delay
+    }
+}
+
 impl SyncService {
     /// Spawn a background polling loop that refreshes sources on `config.interval`
     ///
@@ -139,6 +172,7 @@ async fn run_poll_loop(
         .collect::<BTreeMap<_, _>>();
 
     if schedules.is_empty() {
+        info!("No source is set up; nothing to poll");
         while !*shutdown_rx.borrow() {
             if shutdown_rx.changed().await.is_err() {
                 break;
@@ -146,6 +180,11 @@ async fn run_poll_loop(
         }
         return;
     }
+    info!(
+        sources = ?schedules.keys().collect::<Vec<_>>(),
+        interval_s = config.interval.as_secs(),
+        "Polling started"
+    );
 
     loop {
         if *shutdown_rx.borrow() {
@@ -181,40 +220,52 @@ async fn run_poll_loop(
             service.refresh_sources(&due).await
         };
 
-        let finished_at = Instant::now();
-        match result {
-            Ok(report) => {
-                for (source, outcome) in report.outcomes {
-                    let Some(schedule) = schedules.get_mut(&source) else {
-                        continue;
-                    };
-                    match outcome {
-                        SourceOutcome::Succeeded { .. } => {
-                            schedule.consecutive_failures = 0;
-                            schedule.next_due = add_duration(finished_at, config.interval);
-                        }
-                        SourceOutcome::Failed { retry_after, .. } => {
-                            schedule.consecutive_failures =
-                                schedule.consecutive_failures.saturating_add(1);
-                            let delay = next_error_delay(
-                                config,
-                                schedule.consecutive_failures,
-                                retry_after,
-                            );
-                            schedule.next_due = add_duration(finished_at, delay);
-                        }
-                    }
+        reschedule(&mut schedules, &due, result, config, Instant::now());
+    }
+    debug!("Polling stopped");
+}
+
+/// Schedules the next poll of each `due` source from how its refresh, which
+/// finished at `finished_at`, went
+fn reschedule(
+    schedules: &mut BTreeMap<Source, SourceSchedule>,
+    due: &[Source],
+    result: Result<RefreshReport, SyncError>,
+    config: PollConfig,
+    finished_at: Instant,
+) {
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => {
+            for source in due {
+                if let Some(schedule) = schedules.get_mut(source) {
+                    let delay = schedule.failed(config, None, finished_at);
+                    warn!(
+                        source = %source,
+                        failure = %error.failure_kind(),
+                        failures = schedule.consecutive_failures,
+                        retry_in_s = delay.as_secs(),
+                        "Refresh failed; backing off source"
+                    );
                 }
             }
-            Err(_) => {
-                for source in due {
-                    if let Some(schedule) = schedules.get_mut(&source) {
-                        schedule.consecutive_failures =
-                            schedule.consecutive_failures.saturating_add(1);
-                        let delay = next_error_delay(config, schedule.consecutive_failures, None);
-                        schedule.next_due = add_duration(finished_at, delay);
-                    }
-                }
+            return;
+        }
+    };
+    for (source, outcome) in report.outcomes {
+        let Some(schedule) = schedules.get_mut(&source) else {
+            continue;
+        };
+        match outcome {
+            SourceOutcome::Succeeded { .. } => schedule.succeeded(source, config, finished_at),
+            SourceOutcome::Failed { retry_after, .. } => {
+                let delay = schedule.failed(config, retry_after, finished_at);
+                info!(
+                    source = %source,
+                    failures = schedule.consecutive_failures,
+                    retry_in_s = delay.as_secs(),
+                    "Backing off source"
+                );
             }
         }
     }
@@ -333,6 +384,7 @@ mod tests {
 
     #[tokio::test]
     async fn backs_off_on_errors_honors_retry_after_and_resets_after_success() {
+        let (_guard, logs) = crate::logging::capture();
         let (_dir, store) = temp_store().await;
         let calls = Arc::new(AtomicUsize::new(0));
 
@@ -408,6 +460,44 @@ mod tests {
         time::advance(Duration::from_secs(600)).await;
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 4);
+
+        let failed = logs.lines_with("Source sync failed");
+        assert_eq!(failed.len(), 2, "{}", logs.text());
+        assert!(
+            failed[0].contains("source=jira failure=other"),
+            "{}",
+            failed[0]
+        );
+        assert!(
+            failed[1].contains("failure=rate_limited") && failed[1].contains("retry_after_s=300"),
+            "{}",
+            failed[1]
+        );
+        let backoffs = logs.lines_with("Backing off source");
+        assert_eq!(backoffs.len(), 2, "{}", logs.text());
+        assert!(
+            backoffs[0].contains("failures=1 retry_in_s=120"),
+            "{}",
+            backoffs[0]
+        );
+        assert!(
+            backoffs[1].contains("failures=2 retry_in_s=300"),
+            "{}",
+            backoffs[1]
+        );
+        // Above debug, successful polls add nothing once the source recovers
+        let shown = logs
+            .text()
+            .lines()
+            .filter(|line| !line.contains("DEBUG"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert_eq!(shown.len(), 6, "{shown:#?}");
+        assert!(
+            shown[5].contains("Source recovered source=jira failures=2"),
+            "{shown:#?}"
+        );
+        assert!(!logs.text().contains("503 unavailable"), "{}", logs.text());
     }
 
     #[tokio::test]

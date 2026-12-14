@@ -126,7 +126,7 @@ pub async fn refresh() -> Result<Inbox, ServerFnError> {
         .await
         .refresh()
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("refresh"))
 }
 
 /// Hides `thread` until `until`
@@ -140,7 +140,7 @@ pub async fn snooze(thread: ThreadId, until: Timestamp) -> Result<Inbox, ServerF
         .await
         .snooze(&thread, until)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("snooze"))
 }
 
 /// Marks `thread` as handled until it changes again
@@ -154,7 +154,7 @@ pub async fn settle(thread: ThreadId) -> Result<Inbox, ServerFnError> {
         .await
         .settle(&thread)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("settle"))
 }
 
 /// Puts `thread` in Waiting, to come back to My work at `remind_at` unless
@@ -169,7 +169,7 @@ pub async fn wait(thread: ThreadId, remind_at: Option<Timestamp>) -> Result<Inbo
         .await
         .wait(&thread, remind_at)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("wait"))
 }
 
 /// Removes a snooze, settle, or waiting mark from `thread`
@@ -183,7 +183,7 @@ pub async fn clear_mark(thread: ThreadId) -> Result<Inbox, ServerFnError> {
         .await
         .clear_mark(&thread)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("clear_mark"))
 }
 
 /// Attaches a note to `thread`, or starts a thread of its own for `None`
@@ -197,7 +197,7 @@ pub async fn add_note(thread: Option<ThreadId>, text: String) -> Result<NoteAdde
         .await
         .add_note(thread.as_ref(), &text)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("add_note"))
 }
 
 /// Replaces the text of a note
@@ -211,7 +211,7 @@ pub async fn edit_note(id: NoteId, text: String) -> Result<Inbox, ServerFnError>
         .await
         .edit_note(&id, &text)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("edit_note"))
 }
 
 /// Deletes a note
@@ -225,7 +225,7 @@ pub async fn delete_note(id: NoteId) -> Result<Inbox, ServerFnError> {
         .await
         .delete_note(&id)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("delete_note"))
 }
 
 /// Runs a one-click fix, such as moving a ticket, and refreshes its source
@@ -239,7 +239,7 @@ pub async fn perform_action(action: Action) -> Result<Inbox, ServerFnError> {
         .await
         .perform_action(&action)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("perform_action"))
 }
 
 /// Sets whose move one conversation is by hand, or with `None` hands it back
@@ -257,7 +257,7 @@ pub async fn set_context_status(
         .await
         .set_context_status(&context, status)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("set_context_status"))
 }
 
 /// Takes up `thread`: moves its tickets that are still to do to the start
@@ -273,7 +273,7 @@ pub async fn start(thread: ThreadId) -> Result<Inbox, ServerFnError> {
         .await
         .start(&thread)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("start"))
 }
 
 /// The image attachment `id` of a ticket in the inbox as a `data:` URL, so
@@ -289,7 +289,7 @@ pub async fn jira_attachment(id: String) -> Result<String, ServerFnError> {
         .await
         .jira_attachment(&id)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("jira_attachment"))
 }
 
 /// The issue link types the Jira site has, such as `Blocks`
@@ -303,7 +303,7 @@ pub async fn jira_link_types() -> Result<Vec<LinkType>, ServerFnError> {
         .await
         .jira_link_types()
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("jira_link_types"))
 }
 
 /// Adds `relation` from ticket `ticket` to ticket `other` in Jira, such as
@@ -323,7 +323,7 @@ pub async fn add_relation(
         .await
         .add_relation(&ticket, &relation, &other)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("add_relation"))
 }
 
 /// Adds the Jira ticket `ticket`, as the user typed it, to the work item
@@ -345,7 +345,7 @@ pub async fn add_ticket(
         .await
         .add_ticket(&thread, &ticket, link)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("add_ticket"))
 }
 
 /// Moves the context `context`, a [`crate::domain::Context::key`], into the
@@ -363,7 +363,7 @@ pub async fn move_context(
         .await
         .move_context(&context, thread.as_ref())
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("move_context"))
 }
 
 /// Takes back how the user placed the context `context`: a moved one goes
@@ -378,7 +378,7 @@ pub async fn clear_placement(context: String) -> Result<Inbox, ServerFnError> {
         .await
         .clear_placement(&context)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("clear_placement"))
 }
 
 /// Marks each context in `seen`, by [`crate::domain::Context::key`], read
@@ -394,7 +394,7 @@ pub async fn mark_read(seen: Vec<(String, Option<Timestamp>)>) -> Result<Inbox, 
         .await
         .mark_read(&seen)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("mark_read"))
 }
 
 /// Marks the contexts with `contexts`, by [`crate::domain::Context::key`],
@@ -409,7 +409,7 @@ pub async fn mark_unread(contexts: Vec<String>) -> Result<Inbox, ServerFnError> 
         .await
         .mark_unread(&contexts)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("mark_unread"))
 }
 
 /// Drafts a standup update from the inbox with the Claude CLI
@@ -423,5 +423,5 @@ pub async fn draft_standup() -> Result<StandupDraft, ServerFnError> {
         .await
         .draft_standup()
         .await
-        .map_err(ServerFnError::new)
+        .map_err(backend::failed("draft_standup"))
 }

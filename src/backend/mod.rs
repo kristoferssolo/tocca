@@ -24,10 +24,15 @@ use crate::{
     api::{Inbox, NoteAdded, SourceStatus, StandupDraft},
     config::StandupConfig,
     domain::{Action, Context, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
+    failure::FailureKind,
     fixtures,
     sources::jira::JiraError,
     store::{Source, Store},
     sync::{InboxSnapshot, PollConfig, PollHandle, SyncError, SyncService},
+};
+use dioxus::{
+    logger::tracing::{debug, error, warn},
+    prelude::ServerFnError,
 };
 use jiff::Timestamp;
 use std::{
@@ -109,6 +114,45 @@ pub enum ApiError {
     Sync(#[from] SyncError),
     #[error(transparent)]
     Standup(#[from] StandupError),
+}
+
+impl ApiError {
+    /// What kind of failure this is, safe to log where the message is not
+    #[must_use]
+    pub fn failure_kind(&self) -> FailureKind {
+        match self {
+            Self::Unavailable(_) => FailureKind::Config,
+            Self::Fixtures
+            | Self::BlankNote
+            | Self::NoteNotFound
+            | Self::InvalidTicketKey(_)
+            | Self::UnknownAttachment(_) => FailureKind::InvalidRequest,
+            Self::JiraNotConfigured => FailureKind::NotConfigured,
+            Self::Attachment(error) => error.failure_kind(),
+            Self::Sync(error) => error.failure_kind(),
+            Self::Standup(_) => FailureKind::Other,
+        }
+    }
+}
+
+/// Logs that the server function `operation` failed, by kind of failure
+/// only, and turns the error into the one its caller sees
+///
+/// Failures the user caused or can see in the inbox, such as a blank note,
+/// log at debug level; source failures warn; store and internal failures
+/// are errors.
+pub fn failed(operation: &'static str) -> impl FnOnce(ApiError) -> ServerFnError {
+    move |api_error| {
+        let kind = api_error.failure_kind();
+        if kind.is_expected() {
+            debug!(operation = %operation, failure = %kind, "Request failed");
+        } else if matches!(kind, FailureKind::Store | FailureKind::Internal) {
+            error!(operation = %operation, failure = %kind, "Request failed");
+        } else {
+            warn!(operation = %operation, failure = %kind, "Request failed");
+        }
+        ServerFnError::new(api_error)
+    }
 }
 
 /// The current backend and its replacements
@@ -256,7 +300,10 @@ pub async fn restart() -> Result<Inbox, String> {
     // a restart halfway, after the old backend stopped polling.
     tokio::spawn(async { backends().await.restart(connect::restart).await })
         .await
-        .map_err(|error| format!("the restart failed: {error}"))?
+        .map_err(|error| {
+            error!("The restart task ended without an answer");
+            format!("the restart failed: {error}")
+        })?
 }
 
 impl Backend {
@@ -751,6 +798,49 @@ mod tests {
             backend,
             _temp: temp,
         }
+    }
+
+    fn refused_by_jira() -> ApiError {
+        ApiError::Sync(SyncError::ActionFailed {
+            source: Source::Jira,
+            error: JiraError::Unauthorized(crate::sources::jira::JiraErrorBody {
+                error_messages: vec!["SECRET-BODY-MARKER".to_owned()],
+                ..Default::default()
+            })
+            .into(),
+        })
+    }
+
+    fn unsaved() -> ApiError {
+        ApiError::Sync(SyncError::Store(Arc::new(crate::store::StoreError::Io(
+            std::io::Error::other("SECRET-PATH-MARKER"),
+        ))))
+    }
+
+    #[rstest]
+    #[case::user_input(|| ApiError::InvalidTicketKey("SECRET-INPUT-MARKER".to_owned()), "DEBUG", "invalid_request")]
+    #[case::source_refusal(refused_by_jira, " WARN", "auth")]
+    #[case::store(unsaved, "ERROR", "store")]
+    fn failed_requests_log_the_operation_and_kind_only(
+        #[case] error: fn() -> ApiError,
+        #[case] level: &str,
+        #[case] failure: &str,
+    ) {
+        let (_guard, logs) = crate::logging::capture();
+
+        let client_error = failed("perform_action")(error());
+
+        assert!(
+            client_error.to_string().contains("SECRET"),
+            "the UI still sees it"
+        );
+        let lines = logs.lines_with("Request failed");
+        assert_eq!(lines.len(), 1, "{}", logs.text());
+        let expected = format!(
+            "{level} tocca::backend: Request failed operation=perform_action failure={failure}"
+        );
+        assert!(lines[0].contains(&expected), "{expected}\n{}", lines[0]);
+        assert!(!logs.text().contains("SECRET"), "{}", logs.text());
     }
 
     #[rstest]
