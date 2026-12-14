@@ -225,6 +225,14 @@ pub struct Ticket {
 }
 
 impl Ticket {
+    /// Whether Start moves this ticket to the start status in Jira: the
+    /// user's own ticket that is still to do. A ticket added by hand that is
+    /// assigned to someone else stays where it is.
+    #[must_use]
+    pub fn moves_on_start(&self) -> bool {
+        self.category == StatusCategory::ToDo && !self.not_mine
+    }
+
     /// Links in which another ticket blocks this one and is not done yet.
     pub fn unresolved_blockers(&self) -> impl Iterator<Item = &TicketLink> {
         self.relations
@@ -579,7 +587,8 @@ pub struct ThreadContext {
     pub manual: Option<ContextStatus>,
     /// When an ask the user has not taken up arrived: a new ticket, a review
     /// request, an unanswered Slack thread or direct message, or a direct
-    /// mention after the user's last reply. Such a thread also shows in Todo.
+    /// mention after the user's last reply. Such a thread shows in Todo
+    /// until it is in My work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Timestamp>,
     /// How the user put the context in this work item by hand, if they did

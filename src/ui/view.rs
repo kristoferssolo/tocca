@@ -236,11 +236,91 @@ pub fn asks(thread: &Thread) -> bool {
         || thread.contexts.iter().any(|context| context.ask.is_some()))
 }
 
+/// What Start does for a thread that [`asks`], so its button can say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartKind {
+    /// Moves a to-do ticket to in progress in Jira, and the item to My work
+    /// unless it is there already
+    Ticket { in_my_work: bool },
+    /// Takes up a new ask of an item already in My work
+    TakeUp,
+    /// Moves the item to My work
+    Move,
+}
+
+impl StartKind {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ticket { .. } | Self::Move => "Start",
+            Self::TakeUp => "Take up",
+        }
+    }
+
+    #[must_use]
+    pub const fn pending_label(self) -> &'static str {
+        match self {
+            Self::Ticket { .. } | Self::Move => "Starting…",
+            Self::TakeUp => "Taking up…",
+        }
+    }
+
+    #[must_use]
+    pub const fn retry_label(self) -> &'static str {
+        match self {
+            Self::Ticket { .. } | Self::Move => "Retry start",
+            Self::TakeUp => "Retry take up",
+        }
+    }
+
+    #[must_use]
+    pub const fn tip(self) -> &'static str {
+        match self {
+            Self::Ticket { in_my_work: false } => {
+                "Move to My work. A linked to-do ticket moves to In progress in Jira."
+            }
+            Self::Ticket { in_my_work: true } => {
+                "Take up the new ask. A linked to-do ticket moves to In progress in Jira."
+            }
+            Self::TakeUp => "Take up the new ask and mark it as needing your reply.",
+            Self::Move => "Move to My work.",
+        }
+    }
+
+    /// What a failure message follows, such as `Could not start`.
+    #[must_use]
+    pub const fn failure(self) -> &'static str {
+        match self {
+            Self::Ticket { .. } | Self::Move => "Could not start",
+            Self::TakeUp => "Could not take up",
+        }
+    }
+}
+
+/// What Start would do for `thread`, or `None` when it asks nothing.
+#[must_use]
+pub fn start_kind(thread: &Thread) -> Option<StartKind> {
+    if !asks(thread) {
+        return None;
+    }
+    let moves_ticket = thread.contexts.iter().any(
+        |context| matches!(&context.context, Context::Ticket(ticket) if ticket.moves_on_start()),
+    );
+    let in_my_work = thread.state == ThreadState::Inbox;
+    if moves_ticket {
+        return Some(StartKind::Ticket { in_my_work });
+    }
+    if in_my_work {
+        return Some(StartKind::TakeUp);
+    }
+    Some(StartKind::Move)
+}
+
 /// What the user has seen of the Todo section, so new arrivals stand out. A
-/// Todo thread that asked something after the user last opened it is
-/// unopened and gets a dot; the section's count shows those that also asked
-/// after the user last opened the section. Other changes, such as checks
-/// finishing, do not count.
+/// thread that [`asks`] and asked after the user last opened it is unopened
+/// and gets a dot, in Todo or in My work; the section's count shows the Todo
+/// threads that also asked after the user last opened the section. Other
+/// changes, such as checks finishing, do not count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TodoSeen {
     /// Changes before this count as seen: the first launch
@@ -288,13 +368,19 @@ impl TodoSeen {
         self.threads.insert(thread.id.clone(), asked_at(thread));
     }
 
-    /// Forgets opened threads that are no longer in `todo`.
-    pub fn keep_only<'a>(&mut self, todo: impl IntoIterator<Item = &'a ThreadId>) {
+    /// Forgets opened threads that no longer ask anything, wherever they
+    /// are listed. Asking threads in My work keep their place, so their dots
+    /// stay cleared.
+    pub fn keep_asking(&mut self, threads: &[Arc<Thread>]) {
         if self.threads.is_empty() {
             return;
         }
-        let todo: HashSet<&ThreadId> = todo.into_iter().collect();
-        self.threads.retain(|id, _| todo.contains(id));
+        let asking: HashSet<&ThreadId> = threads
+            .iter()
+            .filter(|thread| asks(thread))
+            .map(|thread| &thread.id)
+            .collect();
+        self.threads.retain(|id, _| asking.contains(id));
     }
 }
 
@@ -346,8 +432,8 @@ pub fn slack_history(slack: &SlackThread) -> SlackHistory<'_> {
 pub struct Groups {
     /// Most recently updated first.
     pub inbox: Vec<Arc<Thread>>,
-    /// Threads with an ask the user has not taken up, including ones that
-    /// are also in `inbox`. Most recently asked first.
+    /// Threads with an ask the user has not taken up and that are not in
+    /// `inbox` yet. Most recently asked first.
     pub todo: Vec<Arc<Thread>>,
     /// Most recently updated first.
     pub waiting: Vec<Arc<Thread>>,
@@ -370,9 +456,6 @@ impl Groups {
                 ThreadState::Settled { .. } => &mut groups.settled,
             };
             group.push(Arc::clone(thread));
-            if thread.state == ThreadState::Inbox && asks(thread) {
-                groups.todo.push(Arc::clone(thread));
-            }
         }
         groups
             .inbox
@@ -1727,7 +1810,7 @@ mod tests {
         thread.updated_at = ts("2026-12-10T12:30:00Z");
         assert!(seen.is_new(&thread), "a later change counts again");
 
-        seen.keep_only([]);
+        seen.keep_asking(&[]);
         thread.updated_at = ts("2026-12-10T10:00:00Z");
         assert!(
             !seen.is_unopened(&thread),
@@ -1956,22 +2039,105 @@ mod tests {
     }
 
     #[test]
-    fn active_work_with_a_new_ask_is_also_in_todo() {
+    fn active_work_with_a_new_ask_stays_only_in_my_work() {
         let asked = with_ask(fixture("Payment holds API"), ts("2026-12-10T11:00:00Z"));
         let calm = fixture("Invoice PDF footer");
-        let groups = Groups::of(&[Arc::new(asked.clone()), Arc::new(calm)]);
+        let mut new = fixture("Payment holds API");
+        new.id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("ORB-9999")));
+        new.title = "Export holds".to_owned();
+        new.state = ThreadState::Todo;
+        let groups = Groups::of(&[Arc::new(asked.clone()), Arc::new(calm), Arc::new(new)]);
         let titles = |group: &[Arc<Thread>]| -> Vec<String> {
             group.iter().map(|thread| thread.title.clone()).collect()
         };
-        assert_eq!(titles(&groups.todo), ["Payment holds API"]);
+        assert_eq!(titles(&groups.todo), ["Export holds"]);
         assert!(titles(&groups.inbox).contains(&"Payment holds API".to_owned()));
-        assert!(asks(&asked));
+        assert!(asks(&asked), "it still shows that it asks something");
 
         let mut snoozed = asked;
         snoozed.state = ThreadState::Snoozed {
             until: ts("2026-12-11T09:00:00Z"),
         };
         assert!(!asks(&snoozed), "snoozed work does not ask");
+    }
+
+    #[rstest]
+    #[case::to_do_ticket(
+        ThreadState::Todo,
+        StatusCategory::ToDo,
+        false,
+        Some(StartKind::Ticket { in_my_work: false })
+    )]
+    #[case::to_do_ticket_in_my_work(
+        ThreadState::Inbox,
+        StatusCategory::ToDo,
+        false,
+        Some(StartKind::Ticket { in_my_work: true })
+    )]
+    #[case::started_ticket_in_my_work(
+        ThreadState::Inbox,
+        StatusCategory::InProgress,
+        false,
+        Some(StartKind::TakeUp)
+    )]
+    #[case::someone_elses_to_do_ticket(
+        ThreadState::Inbox,
+        StatusCategory::ToDo,
+        true,
+        Some(StartKind::TakeUp)
+    )]
+    #[case::todo_without_a_to_do_ticket(
+        ThreadState::Todo,
+        StatusCategory::InProgress,
+        false,
+        Some(StartKind::Move)
+    )]
+    #[case::settled(
+        ThreadState::Settled { at: ts("2026-12-10T11:30:00Z") },
+        StatusCategory::ToDo,
+        false,
+        None
+    )]
+    fn start_says_what_it_will_do(
+        #[case] state: ThreadState,
+        #[case] category: StatusCategory,
+        #[case] not_mine: bool,
+        #[case] expected: Option<StartKind>,
+    ) {
+        let mut thread = with_ask(fixture("Payment holds API"), ts("2026-12-10T11:00:00Z"));
+        thread.state = state;
+        let Some(Context::Ticket(ticket)) = thread
+            .contexts
+            .first_mut()
+            .map(|context| &mut context.context)
+        else {
+            panic!("expected a ticket context");
+        };
+        ticket.category = category;
+        ticket.not_mine = not_mine;
+        assert_eq!(start_kind(&thread), expected);
+    }
+
+    #[test]
+    fn opening_todo_keeps_cleared_dots_of_asking_work_in_my_work() {
+        let asked = with_ask(fixture("Payment holds API"), ts("2026-12-10T11:00:00Z"));
+        let mut answered = fixture("Payment holds API");
+        answered.id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("ORB-9999")));
+        answered.state = ThreadState::Todo;
+        let mut seen = TodoSeen::new(ts("2026-12-10T10:00:00Z"));
+        seen.open_thread(&asked);
+        seen.open_thread(&answered);
+
+        answered.state = ThreadState::Inbox;
+        let threads = [Arc::new(asked.clone()), Arc::new(answered.clone())];
+        assert!(!Groups::of(&threads).todo.iter().any(|t| t.id == asked.id));
+        seen.open_section(ts("2026-12-10T11:30:00Z"));
+        seen.keep_asking(&threads);
+        assert!(!seen.is_unopened(&asked), "its dot stays cleared");
+        assert!(
+            !seen.threads.contains_key(&answered.id),
+            "a thread that asks nothing is forgotten"
+        );
     }
 
     #[test]

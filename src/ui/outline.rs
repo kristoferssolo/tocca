@@ -9,7 +9,7 @@ use crate::{
         detail::{AddTicketForm, Composer, ContextPanel, StandupPanel},
         icons::{Glyph, Icon},
         time, use_replay,
-        view::{self, Groups, SearchQuery, Section, Tab},
+        view::{self, Groups, SearchQuery, Section, StartKind, Tab},
     },
 };
 use dioxus::prelude::*;
@@ -158,7 +158,10 @@ fn Header(
                         r#type: "button",
                         class: "btn-text",
                         class: if new_count > 0 { "new-count text-blue hover:text-blue" },
-                        onclick: move |_| open_todo_section(&state, &todo),
+                        onclick: move |_| {
+                            state.show(Section::Todo);
+                            state.open_todo();
+                        },
                         if new_count > 0 {
                             "{new_count} new"
                         } else {
@@ -202,12 +205,6 @@ fn Header(
             }
         }
     }
-}
-
-fn open_todo_section(state: &AppState, todo: &[Arc<Thread>]) {
-    let todo_ids: Vec<ThreadId> = todo.iter().map(|thread| thread.id.clone()).collect();
-    state.show(Section::Todo);
-    state.open_todo(&todo_ids);
 }
 
 /// Filters every section by title, key, person, or text. Escape closes it.
@@ -351,7 +348,7 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
                 RowActions {
                     id: thread.id.clone(),
                     state: thread.state,
-                    asks: view::asks(&thread),
+                    start: view::start_kind(&thread),
                 }
             }
             if expanded {
@@ -364,7 +361,7 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
 /// Start for an item that asks something, then Snooze and Settle, on hover
 /// or focus; or Back to inbox for a snoozed or settled item.
 #[component]
-fn RowActions(id: ThreadId, state: ThreadState, asks: bool) -> Element {
+fn RowActions(id: ThreadId, state: ThreadState, start: Option<StartKind>) -> Element {
     let app = use_context::<AppState>();
     if is_marked(state) {
         return rsx! {
@@ -384,8 +381,8 @@ fn RowActions(id: ThreadId, state: ThreadState, asks: bool) -> Element {
     let start_id = id.clone();
     rsx! {
         span { class: "row-actions",
-            if asks {
-                StartButton { id: start_id }
+            if let Some(kind) = start {
+                StartButton { id: start_id, kind }
             }
             button {
                 r#type: "button",
@@ -464,7 +461,7 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
         .map(|tab| (tab.key.clone(), tab_id(tab)))
         .collect();
     let saved_order: Option<Arc<[String]>> = saved.map(Arc::from);
-    let asks = view::asks(&thread);
+    let start = view::start_kind(&thread);
     let mut adding = use_signal(|| false);
     let add_ticket = rsx! {
         button {
@@ -525,8 +522,8 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                             target: Some(thread.id.clone()),
                         }
                         span { class: "flex items-center gap-0.5",
-                            if asks {
-                                StartButton { id: thread.id.clone() }
+                            if let Some(kind) = start {
+                                StartButton { id: thread.id.clone(), kind }
                             }
                             MarkButtons { id: thread.id.clone(), state: thread.state }
                         }
@@ -537,31 +534,34 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                     if adding() {
                         AddTicketForm { thread: Arc::clone(&thread), adding }
                     }
-                    StartFailure { id: thread.id.clone() }
+                    StartFailure {
+                        id: thread.id.clone(),
+                        kind: start.unwrap_or(StartKind::Move),
+                    }
                 }
             }
         }
     }
 }
 
-/// Moves an item from Todo to the user's work, moving a linked ticket that
-/// is still to do in Jira first. Its label says while that runs and after it
-/// failed.
+/// Takes up an item's asks, moving a linked ticket that is still to do in
+/// Jira first. `kind` names what that does; the label also says while it
+/// runs and after it failed.
 #[component]
-fn StartButton(id: ThreadId) -> Element {
+fn StartButton(id: ThreadId, kind: StartKind) -> Element {
     let state = use_context::<AppState>();
     let status_for = id.clone();
     let status = use_memo(move || state.starting.read().get(&status_for).cloned())();
     let (label, pending) = match status {
-        Some(Starting::Pending) => ("Starting…", true),
-        Some(Starting::Failed(_)) => ("Retry start", false),
-        None => ("Start", false),
+        Some(Starting::Pending) => (kind.pending_label(), true),
+        Some(Starting::Failed(_)) => (kind.retry_label(), false),
+        None => (kind.label(), false),
     };
     rsx! {
         button {
             r#type: "button",
             class: "btn-icon btn-label",
-            "data-tip": "Move to My work. A linked to-do ticket moves to In progress in Jira.",
+            "data-tip": kind.tip(),
             disabled: pending,
             onclick: move |_| state.start(id.clone()),
             Icon { glyph: Glyph::ArrowUp }
@@ -572,7 +572,7 @@ fn StartButton(id: ThreadId) -> Element {
 
 /// Why the last Start of an item failed, until it is tried again.
 #[component]
-fn StartFailure(id: ThreadId) -> Element {
+fn StartFailure(id: ThreadId, kind: StartKind) -> Element {
     let state = use_context::<AppState>();
     let failure = use_memo(move || match state.starting.read().get(&id) {
         Some(Starting::Failed(message)) => Some(message.clone()),
@@ -582,7 +582,7 @@ fn StartFailure(id: ThreadId) -> Element {
         return rsx! {};
     };
     rsx! {
-        p { class: "pt-2 text-xs text-pr-closed", role: "alert", "Could not start: {message}" }
+        p { class: "pt-2 text-xs text-pr-closed", role: "alert", "{kind.failure()}: {message}" }
     }
 }
 
