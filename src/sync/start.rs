@@ -646,6 +646,8 @@ mod tests {
             state: ThreadState::Todo,
             actions: Vec::new(),
             automatic: Vec::new(),
+            waiting: None,
+            asked: None,
             updated_at: ts("2026-12-14T09:00:00Z"),
         };
         assert_eq!(tickets_to_start(&thread), [key()]);

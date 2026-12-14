@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                thread_id,\n                waited_at,\n                remind_at,\n                baseline\n            FROM\n                thread_waits\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "thread_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "thread_waits",
+            "name": "thread_id"
+          }
+        }
+      },
+      {
+        "name": "waited_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "thread_waits",
+            "name": "waited_at"
+          }
+        }
+      },
+      {
+        "name": "remind_at",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "thread_waits",
+            "name": "remind_at"
+          }
+        }
+      },
+      {
+        "name": "baseline",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "thread_waits",
+            "name": "baseline"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "56d980988f54169b6a7709d0a4168275a835a50e67147858106c96ec215c04e6"
+}

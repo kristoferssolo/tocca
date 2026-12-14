@@ -397,7 +397,23 @@ impl Backend {
         Ok(live.inbox(&snapshot))
     }
 
-    /// Removes the snooze or settle mark of `thread`
+    /// Puts `thread` in Waiting until `remind_at`, or without a deadline
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend, when the thread is gone, or when the
+    /// wait cannot be saved.
+    pub async fn wait(
+        &self,
+        thread: &ThreadId,
+        remind_at: Option<Timestamp>,
+    ) -> Result<Inbox, ApiError> {
+        let live = self.live()?;
+        let snapshot = live.service.wait(thread, remind_at).await?;
+        Ok(live.inbox(&snapshot))
+    }
+
+    /// Removes the snooze, settle, or waiting mark of `thread`
     ///
     /// # Errors
     ///

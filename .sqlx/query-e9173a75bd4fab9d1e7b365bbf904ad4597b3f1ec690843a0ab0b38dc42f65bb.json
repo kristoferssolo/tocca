@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO\n                thread_waits (thread_id, waited_at, remind_at, baseline)\n            VALUES\n                (?1, ?2, ?3, ?4) ON CONFLICT (thread_id) DO\n            UPDATE\n            SET\n                waited_at = excluded.waited_at,\n                remind_at = excluded.remind_at,\n                baseline = excluded.baseline\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "e9173a75bd4fab9d1e7b365bbf904ad4597b3f1ec690843a0ab0b38dc42f65bb"
+}

@@ -2952,6 +2952,8 @@ mod tests {
                         to_status: "In review".to_owned(),
                     }],
                     automatic: Vec::new(),
+                    waiting: None,
+                    asked: None,
                     updated_at: at,
                 })
             })

@@ -157,7 +157,22 @@ pub async fn settle(thread: ThreadId) -> Result<Inbox, ServerFnError> {
         .map_err(ServerFnError::new)
 }
 
-/// Removes a snooze or settle mark from `thread`
+/// Puts `thread` in Waiting, to come back to My work at `remind_at` unless
+/// someone responds first; `None` waits without a deadline
+///
+/// # Errors
+///
+/// Fails when the thread is gone or the wait cannot be saved.
+#[post("/api/threads/wait")]
+pub async fn wait(thread: ThreadId, remind_at: Option<Timestamp>) -> Result<Inbox, ServerFnError> {
+    backend::shared()
+        .await
+        .wait(&thread, remind_at)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Removes a snooze, settle, or waiting mark from `thread`
 ///
 /// # Errors
 ///
