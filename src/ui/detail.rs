@@ -768,7 +768,8 @@ fn StatusControl(
 }
 
 /// One click to mark a context Done, or to hand a Done the user set back to
-/// tocca. A side tab's button leaves the tab order unless its tab is chosen.
+/// tocca. A side tab's button stays out of the tab order; the open tab's
+/// header has the focusable one.
 #[component]
 pub fn QuickDoneButton(
     context_key: String,
