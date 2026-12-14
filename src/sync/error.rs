@@ -4,6 +4,7 @@ use crate::sources::github::GitHubError;
 use crate::sources::jira::JiraError;
 use crate::{
     domain::{ThreadId, TicketKey},
+    failure::FailureKind,
     store::{Source, StoreError},
 };
 #[cfg(feature = "github")]
@@ -16,6 +17,7 @@ use thiserror::Error;
 #[error("{message}")]
 pub struct SourceError {
     message: String,
+    kind: FailureKind,
     retry_after: Option<Duration>,
     #[source]
     source: Option<Box<dyn StdError + Send + Sync + 'static>>,
@@ -27,6 +29,7 @@ impl SourceError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            kind: FailureKind::Other,
             retry_after: None,
             source: None,
         }
@@ -37,6 +40,7 @@ impl SourceError {
     pub fn rate_limited(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
         Self {
             message: message.into(),
+            kind: FailureKind::RateLimited,
             retry_after,
             source: None,
         }
@@ -49,6 +53,7 @@ impl SourceError {
             "{source} request timed out after {}s",
             timeout.as_secs()
         ))
+        .with_kind(FailureKind::Timeout)
     }
 
     /// Wrap an underlying source client error, preserving its error chain
@@ -65,9 +70,17 @@ impl SourceError {
     ) -> Self {
         Self {
             message: error.to_string(),
+            kind: FailureKind::Other,
             retry_after,
             source: Some(Box::new(error)),
         }
+    }
+
+    /// Set what kind of failure this is, for [`Self::kind`]
+    #[must_use]
+    pub const fn with_kind(mut self, kind: FailureKind) -> Self {
+        self.kind = kind;
+        self
     }
 
     /// Attach a rate-limit retry hint to this error
@@ -81,6 +94,12 @@ impl SourceError {
     #[must_use]
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// What kind of failure this is, safe to log where [`Self::message`] is not
+    #[must_use]
+    pub const fn kind(&self) -> FailureKind {
+        self.kind
     }
 
     /// Minimum wait requested by the upstream service before retrying, if any
@@ -97,7 +116,8 @@ impl From<JiraError> for SourceError {
             JiraError::RateLimited { retry_after } => *retry_after,
             _ => None,
         };
-        Self::from_error_with_retry_after(error, retry_after)
+        let kind = error.failure_kind();
+        Self::from_error_with_retry_after(error, retry_after).with_kind(kind)
     }
 }
 
@@ -111,7 +131,8 @@ impl From<GitHubError> for SourceError {
             } => github_retry_after(*retry_after, *resets_at, Timestamp::now()),
             _ => None,
         };
-        Self::from_error_with_retry_after(error, retry_after)
+        let kind = error.failure_kind();
+        Self::from_error_with_retry_after(error, retry_after).with_kind(kind)
     }
 }
 
@@ -177,6 +198,25 @@ pub enum SyncError {
     /// A link was asked for, but the work item has no ticket to link to
     #[error("this work item has no ticket to link to")]
     NoTicketToLink,
+}
+
+impl SyncError {
+    /// What kind of failure this is, safe to log where the message is not
+    #[must_use]
+    pub const fn failure_kind(&self) -> FailureKind {
+        match self {
+            Self::Store(_) => FailureKind::Store,
+            Self::SourceNotConfigured(_) => FailureKind::NotConfigured,
+            Self::ActionFailed { error, .. } => error.kind(),
+            Self::RefreshAborted => FailureKind::Internal,
+            Self::UnknownContext(_)
+            | Self::UnknownThread(_)
+            | Self::SelfRelation(_)
+            | Self::AlreadyInItem(_)
+            | Self::NoTicketToLink => FailureKind::InvalidRequest,
+            Self::TicketUnavailable(_) => FailureKind::NotFound,
+        }
+    }
 }
 
 impl From<StoreError> for SyncError {

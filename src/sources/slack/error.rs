@@ -1,3 +1,4 @@
+use crate::failure::FailureKind;
 use jiff::Timestamp;
 use reqwest::StatusCode;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -70,6 +71,22 @@ pub enum SlackError {
         number: u64,
         shared_at: Timestamp,
     },
+}
+
+impl SlackError {
+    /// What kind of failure this is, for logs that must not carry its text
+    #[must_use]
+    pub fn failure_kind(&self) -> FailureKind {
+        match self {
+            Self::Http(error) => FailureKind::of_request(error),
+            Self::InvalidAuth { .. } => FailureKind::Auth,
+            Self::MissingScope { .. } | Self::NotInChannel { .. } => FailureKind::Forbidden,
+            Self::RateLimited { .. } => FailureKind::RateLimited,
+            Self::Api { .. } | Self::AlreadyShared { .. } => FailureKind::Rejected,
+            Self::Status { status, .. } => FailureKind::Status(status.as_u16()),
+            Self::Decode { .. } | Self::InvalidTimestamp(_) => FailureKind::UnexpectedResponse,
+        }
+    }
 }
 
 /// The fields every Web API response has, whatever the method.

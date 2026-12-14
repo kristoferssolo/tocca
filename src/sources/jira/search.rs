@@ -16,7 +16,7 @@ use dioxus::logger::tracing::warn;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
-use std::{collections::HashMap, fmt};
+use std::collections::HashMap;
 
 pub const SEARCH_PATH: &str = "/rest/api/3/search/jql";
 
@@ -123,20 +123,16 @@ impl SearchPage {
 
     /// The issues that decode, warning about the others
     pub fn into_issues(self) -> impl Iterator<Item = Issue> {
-        #[derive(Deserialize)]
-        struct IssueKey<'a> {
-            key: Option<&'a str>,
-        }
-
         self.issues
             .into_iter()
             .filter_map(|raw| match serde_json::from_str::<Issue>(raw.get()) {
                 Ok(issue) => Some(issue),
                 Err(error) => {
-                    let issue_key = serde_json::from_str::<IssueKey<'_>>(raw.get())
-                        .ok()
-                        .and_then(|only| only.key);
-                    warn!(issue_key, ?error, "Skipping malformed Jira issue");
+                    // The error quotes the value it could not read
+                    warn!(
+                        problem = %json_problem(&error),
+                        "Skipping a malformed Jira issue"
+                    );
                     None
                 }
             })
@@ -163,15 +159,11 @@ pub struct Issue {
 }
 
 impl Issue {
-    pub fn key(&self) -> &str {
-        &self.key
-    }
-
     /// The attachments whose Media Services ids [`ticket`] needs: every
     /// attachment when a file shown in the description or the shown
     /// comments has no name that matches one, otherwise none.
     pub fn attachments_to_identify(&self) -> Vec<String> {
-        let attachments = attachments(&self.key, "", self.fields.attachment.as_deref());
+        let attachments = attachments("", self.fields.attachment.as_deref());
         if attachments.is_empty() {
             return Vec::new();
         }
@@ -225,9 +217,8 @@ struct AttachmentEntry {
     size: u64,
 }
 
-/// The issue `key`'s attachments on `site`, skipping and logging malformed
-/// ones. An id must be a decimal number, since it becomes part of a path.
-fn attachments(key: &str, site: &str, entries: Option<&[Box<RawValue>]>) -> Vec<Attachment> {
+/// An issue's attachments on `site`, skipping and logging malformed ones. An id must be a decimal number, since it becomes part of a path.
+fn attachments(site: &str, entries: Option<&[Box<RawValue>]>) -> Vec<Attachment> {
     entries
         .unwrap_or_default()
         .iter()
@@ -238,11 +229,7 @@ fn attachments(key: &str, site: &str, entries: Option<&[Box<RawValue>]>) -> Vec<
                     !entry.id.is_empty() && entry.id.bytes().all(|byte| byte.is_ascii_digit())
                 });
             let Some(entry) = entry else {
-                warn!(
-                    issue_key = key,
-                    raw = raw.get(),
-                    "Skipping a malformed Jira attachment"
-                );
+                warn!("Skipping a malformed Jira attachment");
                 return None;
             };
             Some(Attachment {
@@ -403,10 +390,7 @@ pub fn ticket(
     let url = format!("{site}/browse/{key}");
     let assignee = fields.assignee.map(|user| user.account_id);
     let not_mine = me.is_some_and(|me| assignee.as_deref() != Some(me));
-    let files = Files::new(
-        attachments(key.as_str(), site, fields.attachment.as_deref()),
-        by_media_id,
-    );
+    let files = Files::new(attachments(site, fields.attachment.as_deref()), by_media_id);
     let discussion = discussion(
         &url,
         &fields.description,
@@ -416,7 +400,6 @@ pub fn ticket(
     );
     let relations = relations(
         site,
-        &key,
         fields.parent,
         fields.subtasks.unwrap_or_default(),
         fields.issuelinks.unwrap_or_default(),
@@ -435,34 +418,36 @@ pub fn ticket(
     })
 }
 
-/// The parent, sub-tasks, and links of the ticket `key`, skipping and
-/// logging any entry that is malformed.
+/// What kind of JSON problem `error` is, without the value it quotes
+fn json_problem(error: &serde_json::Error) -> &'static str {
+    match error.classify() {
+        serde_json::error::Category::Io => "io",
+        serde_json::error::Category::Syntax => "syntax",
+        serde_json::error::Category::Data => "data",
+        serde_json::error::Category::Eof => "eof",
+    }
+}
+
+/// The parent, sub-tasks, and links of a ticket, skipping and logging any
+/// entry that is malformed.
 fn relations(
     site: &str,
-    key: &TicketKey,
     parent: Option<Box<RawValue>>,
     subtasks: Vec<Box<RawValue>>,
     issuelinks: Vec<Box<RawValue>>,
 ) -> Relations {
-    let skip = |what: &str, error: &dyn fmt::Debug| {
-        warn!(
-            issue_key = key.as_str(),
-            what,
-            ?error,
-            "Skipping a malformed Jira relation"
-        );
+    let skip = |relation: &'static str| {
+        warn!(relation = %relation, "Skipping a malformed Jira relation");
     };
-    let related_from =
-        |raw: &RawValue, what: &str| match serde_json::from_str::<LinkedIssue>(raw.get()) {
-            Ok(issue) => related(site, issue).or_else(|| {
-                skip(what, &raw.get());
-                None
-            }),
-            Err(error) => {
-                skip(what, &error);
-                None
-            }
-        };
+    let related_from = |raw: &RawValue, relation| {
+        let related = serde_json::from_str::<LinkedIssue>(raw.get())
+            .ok()
+            .and_then(|issue| related(site, issue));
+        if related.is_none() {
+            skip(relation);
+        }
+        related
+    };
     let parent = parent
         .filter(|raw| raw.get() != "null")
         .and_then(|raw| related_from(&raw, "parent"));
@@ -477,7 +462,7 @@ fn relations(
                 .ok()
                 .and_then(|link| ticket_link(site, link));
             if parsed.is_none() {
-                skip("link", &raw.get());
+                skip("link");
             }
             parsed
         })
@@ -915,5 +900,50 @@ mod tests {
             "issuelinks": [link],
         }));
         assert_eq!(relations, Relations::default());
+    }
+
+    #[test]
+    fn skipped_issues_attachments_and_relations_log_none_of_their_text() {
+        let (_guard, logs) = crate::logging::capture();
+        let malformed = json!({ "key": "DEMO-1", "fields": "SECRET-ISSUE-MARKER" }).to_string();
+        // The decode error quotes the value, which is why it is not logged
+        let decode_error = serde_json::from_str::<Issue>(&malformed).unwrap_err();
+        assert!(decode_error.to_string().contains("SECRET-ISSUE-MARKER"));
+        let valid = json!({
+            "key": "DEMO-2",
+            "fields": {
+                "summary": "Anything",
+                "status": status("In Progress", "indeterminate"),
+                "updated": "2026-12-01T12:00:00.000+0000",
+                "attachment": [{ "id": "not-a-number", "filename": "SECRET-FILE-MARKER.pdf" }],
+                "subtasks": [linked("not a key", json!({ "summary": "SECRET-RELATION-MARKER" }))],
+            },
+        });
+        let page: SearchPage = serde_json::from_value(
+            json!({ "issues": [serde_json::from_str::<Value>(&malformed).unwrap(), valid] }),
+        )
+        .unwrap();
+
+        let tickets = page
+            .into_issues()
+            .map(|issue| ticket(SITE, issue, None, HashMap::new()).unwrap())
+            .collect::<Vec<_>>();
+
+        assert_eq!(tickets.len(), 1);
+        assert_eq!(tickets[0].relations, Relations::default());
+        for message in [
+            "Skipping a malformed Jira issue",
+            "Skipping a malformed Jira attachment",
+            "Skipping a malformed Jira relation",
+        ] {
+            assert_eq!(
+                logs.lines_with(message).len(),
+                1,
+                "{message}: {}",
+                logs.text()
+            );
+        }
+        assert!(!logs.text().contains("SECRET"), "{}", logs.text());
+        assert!(!logs.text().contains("DEMO-"), "{}", logs.text());
     }
 }

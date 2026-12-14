@@ -6,12 +6,13 @@ mod model;
 
 use crate::{
     domain::{PrRole, PullRequest, Staging},
+    failure::FailureKind,
     sources::github::{
         graphql::{GraphQlClient, SearchData, SearchVariables, ThreadData, ThreadVariables},
         model::{Page, PullRequestNode, ReviewThread, State, WorkflowRuns},
     },
 };
-use dioxus::logger::tracing::warn;
+use dioxus::logger::tracing::debug;
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
@@ -69,6 +70,27 @@ pub enum GitHubError {
     SearchLimit { count: u32 },
     #[error("the GitHub merged PR lookback is out of range")]
     InvalidLookback(#[source] jiff::Error),
+}
+
+impl GitHubError {
+    /// What kind of failure this is, for logs that must not carry its text
+    #[must_use]
+    pub fn failure_kind(&self) -> FailureKind {
+        match self {
+            Self::InvalidApiBase
+            | Self::InvalidSearchIdentity
+            | Self::InvalidToken
+            | Self::InvalidLookback(_) => FailureKind::Config,
+            Self::Unauthorized => FailureKind::Auth,
+            Self::RateLimited { .. } => FailureKind::RateLimited,
+            Self::Http(status) => FailureKind::Status(status.as_u16()),
+            Self::GraphQl { .. } | Self::SearchLimit { .. } => FailureKind::Rejected,
+            Self::Request(error) => FailureKind::of_request(error),
+            Self::Decode(_) | Self::MissingData(_) | Self::InvalidCursor => {
+                FailureKind::UnexpectedResponse
+            }
+        }
+    }
 }
 
 impl GitHubClient {
@@ -277,7 +299,11 @@ impl GitHubClient {
         match self.graphql.get(segments, &query).await {
             Ok(runs) => Ok(Some(runs)),
             Err(GitHubError::Http(status @ (StatusCode::NOT_FOUND | StatusCode::FORBIDDEN))) => {
-                warn!(repo, workflow, %status, "Not tracking staging for this repository");
+                // Every poll asks again, so this stays out of the default log
+                debug!(
+                    status = status.as_u16(),
+                    "Not tracking staging for a repository"
+                );
                 Ok(None)
             }
             Err(error) => Err(error),

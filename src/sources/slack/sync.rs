@@ -89,7 +89,8 @@ impl From<SlackError> for SourceError {
             SlackError::RateLimited { retry_after, .. } => *retry_after,
             _ => None,
         };
-        Self::from_error_with_retry_after(error, retry_after)
+        let kind = error.failure_kind();
+        Self::from_error_with_retry_after(error, retry_after).with_kind(kind)
     }
 }
 

@@ -83,9 +83,7 @@ impl JiraClient {
                         }
                         Err(error) => {
                             warn!(
-                                issue_key = issue.key(),
-                                attachment_id = id,
-                                ?error,
+                                failure = %error.failure_kind(),
                                 "Could not tell which file a Jira attachment is"
                             );
                             // Jira will refuse this one again, but may well

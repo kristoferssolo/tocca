@@ -69,11 +69,7 @@ impl AttachmentImages {
             .attachment_content(&attachment.id, Attachment::INLINE_LIMIT)
             .await?;
         if let Err(error) = self.cache.write(&attachment.id, &bytes).await {
-            warn!(
-                attachment_id = attachment.id,
-                ?error,
-                "Could not cache a Jira attachment"
-            );
+            warn!(failure = %error.kind(), "Could not cache a Jira attachment");
         }
         Ok(data_url(attachment, &bytes))
     }
@@ -158,7 +154,7 @@ impl DiskCache {
 
 async fn remove(path: &Path) {
     if let Err(error) = fs::remove_file(path).await {
-        warn!(path = %path.display(), ?error, "Could not drop a cached Jira attachment");
+        warn!(failure = %error.kind(), "Could not drop a cached Jira attachment");
     }
 }
 

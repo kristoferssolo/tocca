@@ -138,6 +138,66 @@ fn app_targets(level: LevelFilter) -> Targets {
     Targets::new().with_target(APP_TARGET, level)
 }
 
+/// Routes events in this thread to an in-memory buffer, rendered as in the
+/// log file with tocca's events at every level, until the guard drops
+#[cfg(test)]
+pub(crate) fn capture() -> (dioxus::logger::tracing::subscriber::DefaultGuard, Captured) {
+    let captured = Captured::default();
+    let layer = fmt::layer()
+        .with_writer(captured.clone())
+        .with_ansi(false)
+        .with_filter(app_targets(LevelFilter::TRACE));
+    let guard = Registry::default().with(layer).set_default();
+    (guard, captured)
+}
+
+/// Log output collected by [`capture`]
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct Captured(Arc<Mutex<Vec<u8>>>);
+
+#[cfg(test)]
+impl Captured {
+    /// Everything logged so far
+    pub(crate) fn text(&self) -> String {
+        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The logged lines that contain `needle`
+    pub(crate) fn lines_with(&self, needle: &str) -> Vec<String> {
+        self.text()
+            .lines()
+            .filter(|line| line.contains(needle))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl<'a> fmt::MakeWriter<'a> for Captured {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[cfg(test)]
+impl Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `tocca.log` in one folder, moved to `tocca.log.1` once it would grow past
 /// its size limit, so the two files never hold much more than twice the limit
 ///
