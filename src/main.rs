@@ -62,6 +62,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    #[cfg(feature = "server")]
+    tocca::logging::init();
     LaunchBuilder::new()
         .with_cfg(desktop! {
             let window = WindowBuilder::new()

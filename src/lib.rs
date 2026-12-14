@@ -10,6 +10,8 @@ pub mod domain;
 pub mod engine;
 #[cfg(feature = "server")]
 pub mod fixtures;
+#[cfg(feature = "server")]
+pub mod logging;
 pub mod mrkdwn;
 pub mod settings;
 pub mod sources;

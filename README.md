@@ -18,6 +18,25 @@ it with one read-only request. On macOS, `tocca auth jira`, `tocca auth github`,
 or `tocca auth slack` does the same from a terminal, hiding the token as you
 type. Tokens never go into the config file or the database.
 
+### Logs
+
+When a source stops syncing, syncs slowly, or never starts, look in
+`~/Library/Logs/tocca/tocca.log` (`$XDG_STATE_HOME/tocca` or
+`~/.local/state/tocca` on other systems), or open it with Console.app. The
+app shows the full error for each source in the inbox; the log adds what led
+up to it: which sources started, failures by kind (such as `timeout`,
+`auth`, `rate_limited`, or `http_503`), retry delays, recoveries, slow
+fetches, and errors saving to the database. Successful syncs stay out of it.
+
+For one line per sync with its timing and counts, quit tocca and start it
+with `TOCCA_LOG=debug`, for example `open --env TOCCA_LOG=debug -a tocca`.
+`RUST_LOG` changes only what stdout shows, dependencies included. The log
+records no tokens, URLs, response bodies, or text from tickets, messages,
+and notes at any level. It holds tocca's own events only, readable by you
+alone, and moves to `tocca.log.1` at 5 MB, so the two files stay near
+10 MB. If its folder cannot be written, or another tocca already writes
+there, tocca still starts and logs to stdout only.
+
 ## Architecture
 
 ### How Dioxus fullstack runs on desktop
