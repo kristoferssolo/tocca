@@ -6,4 +6,8 @@ title = "tocca"
 # Made from icons/icon.svg: the app icons sit on Apple's 824/1024 grid,
 # assets/favicon.ico runs edge to edge.
 [bundle]
+# The webview keeps localStorage per identifier, so changing it resets the
+# remembered UI state.
+identifier = "app.tocca"
+publisher = "tocca"
 icon = ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns"]
