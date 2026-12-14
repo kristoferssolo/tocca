@@ -1,11 +1,11 @@
 //! The user's work as one outline. Items expand in place, several at a time,
-//! with a tab per context; the sections other than the inbox sit behind
-//! switches in the header and footer.
+//! with a side tab per context that the user can reorder; the sections other
+//! than the inbox sit behind switches in the header and footer.
 
 use crate::{
     domain::{Thread, ThreadId, ThreadState},
     ui::{
-        AppState, Standup,
+        AppState, Standup, Starting,
         detail::{Composer, ContextPanel, StandupPanel},
         icons::{Glyph, Icon},
         time, use_replay,
@@ -15,9 +15,6 @@ use crate::{
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
 use std::{cmp::Reverse, sync::Arc};
-
-/// Focuses the element whose id it receives, for arrow keys between tabs.
-const FOCUS_SCRIPT: &str = "document.getElementById(await dioxus.recv())?.focus(); return true;";
 
 #[component]
 pub fn Outline() -> Element {
@@ -51,8 +48,7 @@ pub fn Outline() -> Element {
         shown
             .iter()
             .map(|thread| {
-                thread.state == ThreadState::Todo
-                    && seen.as_ref().is_some_and(|seen| seen.is_unopened(thread))
+                view::asks(thread) && seen.as_ref().is_some_and(|seen| seen.is_unopened(thread))
             })
             .collect()
     };
@@ -327,7 +323,11 @@ fn WorkItem(thread: Arc<Thread>, fresh: bool) -> Element {
                     }
                     span { class: "work-age", "{age}" }
                 }
-                RowActions { id: thread.id.clone(), state: thread.state }
+                RowActions {
+                    id: thread.id.clone(),
+                    state: thread.state,
+                    asks: view::asks(&thread),
+                }
             }
             if expanded {
                 Detail { id: detail_id.clone(), thread }
@@ -336,10 +336,10 @@ fn WorkItem(thread: Arc<Thread>, fresh: bool) -> Element {
     }
 }
 
-/// Snooze and Settle on hover or focus, or Back to inbox for a snoozed or
-/// settled item.
+/// Start for an item that asks something, then Snooze and Settle, on hover
+/// or focus; or Back to inbox for a snoozed or settled item.
 #[component]
-fn RowActions(id: ThreadId, state: ThreadState) -> Element {
+fn RowActions(id: ThreadId, state: ThreadState, asks: bool) -> Element {
     let app = use_context::<AppState>();
     if is_marked(state) {
         return rsx! {
@@ -356,8 +356,12 @@ fn RowActions(id: ThreadId, state: ThreadState) -> Element {
         };
     }
     let snooze_id = id.clone();
+    let start_id = id.clone();
     rsx! {
         span { class: "row-actions",
+            if asks {
+                StartButton { id: start_id }
+            }
             button {
                 r#type: "button",
                 class: "btn-icon",
@@ -384,14 +388,17 @@ const fn is_marked(state: ThreadState) -> bool {
     )
 }
 
-/// An expanded item: tabs when it has more than one source, the open tab's
-/// conversation, and a note composer with Snooze and Settle.
+/// An expanded item: side tabs when it has more than one source, the open
+/// tab's conversation, and a note composer with Start, Snooze, and Settle.
 #[component]
 fn Detail(id: String, thread: Arc<Thread>) -> Element {
     let state = use_context::<AppState>();
     let chosen_for = thread.id.clone();
     let chosen = use_memo(move || state.tabs.read().get(&chosen_for).cloned())();
-    let tabs = view::tabs(&thread);
+    let order_for = thread.id.clone();
+    let saved = use_memo(move || state.tab_orders.read().get(&order_for).cloned())();
+    let dragging = use_signal(|| None::<String>);
+    let tabs = view::order_tabs(view::tabs(&thread), saved.as_deref());
     let active = view::active_tab(&thread, &tabs, chosen.as_deref());
     let multi = tabs.len() > 1;
     let tab_id = |tab: &Tab| format!("tab-{}-{}", thread.id, tab.key);
@@ -402,55 +409,117 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
         .iter()
         .map(|tab| (tab.key.clone(), tab_id(tab)))
         .collect();
+    let asks = view::asks(&thread);
     rsx! {
         div { id: "{id}", class: "work-detail",
-            if multi {
-                div {
-                    role: "tablist",
-                    aria_label: "{thread.title}",
-                    class: "work-tabs",
-                    for (index, tab) in tabs.iter().enumerate() {
-                        TabButton {
-                            key: "{tab.key}",
-                            thread: thread.id.clone(),
-                            tab: tab.clone(),
-                            dom_id: tab_id(tab),
-                            panel: format!("{id}-panel"),
-                            selected: index == active,
-                            index,
-                            all: tab_ids.clone(),
+            div { class: if multi { "work-inner" },
+                if multi {
+                    div {
+                        role: "tablist",
+                        aria_label: "{thread.title}",
+                        aria_orientation: "vertical",
+                        class: "work-tabs",
+                        for (index, tab) in tabs.iter().enumerate() {
+                            TabButton {
+                                key: "{tab.key}",
+                                thread: thread.id.clone(),
+                                tab: tab.clone(),
+                                dom_id: tab_id(tab),
+                                panel: format!("{id}-panel"),
+                                selected: index == active,
+                                index,
+                                all: tab_ids.clone(),
+                                saved: saved.clone(),
+                                dragging,
+                            }
                         }
                     }
                 }
-            }
-            div {
-                id: "{id}-panel",
-                class: "work-panel",
-                role: if multi { "tabpanel" },
-                aria_labelledby: labelled_by,
-                for index in contexts {
-                    if let Some(context) = thread.contexts.get(index) {
-                        ContextPanel {
-                            key: "{view::context_key(&context.context)}",
-                            context: context.context.clone(),
-                            turn: context.turn,
-                            action: view::context_action(&context.context, &thread.actions).cloned(),
-                            show_icon: !multi,
+                div { class: "min-w-0",
+                    div {
+                        id: "{id}-panel",
+                        class: "work-panel",
+                        role: if multi { "tabpanel" },
+                        aria_labelledby: labelled_by,
+                        for index in contexts {
+                            if let Some(context) = thread.contexts.get(index) {
+                                ContextPanel {
+                                    key: "{view::context_key(&context.context)}",
+                                    context: context.context.clone(),
+                                    turn: context.turn,
+                                    manual: context.manual,
+                                    action: view::context_action(&context.context, &thread.actions).cloned(),
+                                    show_icon: !multi,
+                                }
+                            }
                         }
                     }
-                }
-            }
-            div { class: "flex flex-wrap items-center gap-2 pt-4",
-                Composer { key: "{thread.id}", target: Some(thread.id.clone()) }
-                span { class: "flex items-center gap-0.5",
-                    MarkButtons { id: thread.id.clone(), state: thread.state }
+                    div { class: "flex flex-wrap items-center gap-2 pt-4",
+                        Composer {
+                            key: "{thread.id}",
+                            target: Some(thread.id.clone()),
+                        }
+                        span { class: "flex items-center gap-0.5",
+                            if asks {
+                                StartButton { id: thread.id.clone() }
+                            }
+                            MarkButtons { id: thread.id.clone(), state: thread.state }
+                        }
+                    }
+                    StartFailure { id: thread.id.clone() }
                 }
             }
         }
     }
 }
 
-/// One tab. Arrow keys, Home, and End move between tabs and open them.
+/// Moves an item from Todo to the user's work, moving a linked ticket that
+/// is still to do in Jira first. Its label says while that runs and after it
+/// failed.
+#[component]
+fn StartButton(id: ThreadId) -> Element {
+    let state = use_context::<AppState>();
+    let status_for = id.clone();
+    let status = use_memo(move || state.starting.read().get(&status_for).cloned())();
+    let (label, pending) = match status {
+        Some(Starting::Pending) => ("Starting…", true),
+        Some(Starting::Failed(_)) => ("Retry start", false),
+        None => ("Start", false),
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn-icon btn-label",
+            "data-tip": "Move to My work. A linked to-do ticket moves to In progress in Jira.",
+            disabled: pending,
+            onclick: move |_| state.start(id.clone()),
+            Icon { glyph: Glyph::ArrowUp }
+            "{label}"
+        }
+    }
+}
+
+/// Why the last Start of an item failed, until it is tried again.
+#[component]
+fn StartFailure(id: ThreadId) -> Element {
+    let state = use_context::<AppState>();
+    let failure = use_memo(move || match state.starting.read().get(&id) {
+        Some(Starting::Failed(message)) => Some(message.clone()),
+        _ => None,
+    })();
+    let Some(message) = failure else {
+        return rsx! {};
+    };
+    rsx! {
+        p { class: "pt-2 text-xs text-pr-closed", role: "alert", "Could not start: {message}" }
+    }
+}
+
+/// Focuses the element whose id it receives, for arrow keys between tabs.
+const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
+
+/// One side tab. Arrow keys, Home, and End move between tabs and open them;
+/// Alt with an arrow key moves the tab itself, as does dragging it.
 #[component]
 fn TabButton(
     thread: ThreadId,
@@ -460,27 +529,77 @@ fn TabButton(
     selected: bool,
     index: usize,
     all: Vec<(String, String)>,
+    saved: Option<Vec<String>>,
+    dragging: Signal<Option<String>>,
 ) -> Element {
     let state = use_context::<AppState>();
     let click_thread = thread.clone();
     let click_key = tab.key.clone();
+    let drag_key = tab.key.clone();
+    let drop_key = tab.key.clone();
+    let drop_thread = thread.clone();
+    let drop_all = all.clone();
+    let drop_saved = saved.clone();
+    let mut dragging_now = dragging;
+    let is_dragged = dragging.read().as_deref() == Some(tab.key.as_str());
+    let hint = if tab.title == tab.label {
+        None
+    } else {
+        Some(tab.title.clone())
+    };
     rsx! {
         button {
             r#type: "button",
             role: "tab",
             id: "{dom_id}",
             class: "work-tab",
+            class: if is_dragged { "opacity-50" },
+            style: "--tab-tint: var(--color-{tab.icon.tint()})",
+            "data-tip": hint,
             aria_selected: selected,
             aria_controls: "{panel}",
+            aria_keyshortcuts: "Alt+ArrowUp Alt+ArrowDown",
             tabindex: if selected { "0" } else { "-1" },
+            draggable: "true",
+            ondragstart: move |_| dragging_now.set(Some(drag_key.clone())),
+            ondragend: move |_| dragging_now.set(None),
+            ondragover: move |event| event.prevent_default(),
+            ondrop: move |event| {
+                event.prevent_default();
+                let Some(moved) = dragging_now.take() else {
+                    return;
+                };
+                if moved == drop_key {
+                    return;
+                }
+                let shown: Vec<String> = drop_all.iter().map(|(key, _)| key.clone()).collect();
+                let order = view::move_tab(
+                    &shown,
+                    drop_saved.as_deref(),
+                    &moved,
+                    Some(&drop_key),
+                );
+                state.order_tabs(drop_thread.clone(), order);
+            },
             onclick: move |_| state.choose_tab(click_thread.clone(), click_key.clone()),
             onkeydown: move |event| {
+                let key = event.key();
+                let back = matches!(key, Key::ArrowUp | Key::ArrowLeft);
+                let forward = matches!(key, Key::ArrowDown | Key::ArrowRight);
+                if event.modifiers().contains(Modifiers::ALT) && (back || forward) {
+                    event.prevent_default();
+                    let shown: Vec<String> = all.iter().map(|(key, _)| key.clone()).collect();
+                    let order = view::step_tab(&shown, saved.as_deref(), &tab.key, back);
+                    state.order_tabs(thread.clone(), order);
+                    focus_after_render(dom_id.clone());
+                    return;
+                }
                 let last = all.len().saturating_sub(1);
-                let target = match event.key() {
-                    Key::ArrowRight if index >= last => 0,
-                    Key::ArrowRight => index.saturating_add(1),
-                    Key::ArrowLeft if index == 0 => last,
-                    Key::ArrowLeft => index.saturating_sub(1),
+                let target = match key {
+                    _ if forward && index >= last => 0,
+                    _ if forward => index.saturating_add(1),
+                    _ if back && index == 0 => last,
+                    _ if back => index.saturating_sub(1),
                     Key::Home => 0,
                     Key::End => last,
                     _ => return,
@@ -490,23 +609,31 @@ fn TabButton(
                     return;
                 };
                 state.choose_tab(thread.clone(), key);
-                spawn(async move {
-                    let eval = document::eval(FOCUS_SCRIPT);
-                    let _ = eval.send(dom_id);
-                    let _ = eval.join::<bool>().await;
-                });
+                focus_after_render(dom_id);
             },
             span { class: "{tab.icon.app_class()}",
                 Icon { glyph: tab.icon.into() }
             }
-            "{tab.label}"
-            if tab.done {
+            span { class: "work-tab-label", "{tab.label}" }
+            if tab.ask {
+                span { class: "new-dot work-tab-ask", "aria-hidden": "true" }
+                span { class: "sr-only", ", asks you" }
+            } else if tab.done {
                 span { class: "work-tab-done text-ok",
                     Icon { glyph: Glyph::Check }
                 }
+                span { class: "sr-only", ", done" }
             }
         }
     }
+}
+
+fn focus_after_render(dom_id: String) {
+    spawn(async move {
+        let eval = document::eval(FOCUS_AFTER_RENDER_SCRIPT);
+        let _ = eval.send(dom_id);
+        let _ = eval.join::<bool>().await;
+    });
 }
 
 /// Snooze and Settle for an unmarked item; Reopen for a snoozed or settled one.

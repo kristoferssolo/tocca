@@ -13,7 +13,7 @@ mod view;
 
 use crate::{
     api::{self, Inbox, StandupDraft},
-    domain::{Action, NoteId, Thread, ThreadId, ThreadState},
+    domain::{Action, ContextStatus, NoteId, Thread, ThreadId, ThreadState},
     ui::{
         outline::Outline,
         title_bar::TitleBar,
@@ -40,6 +40,12 @@ const LOAD_TODO_SEEN_SCRIPT: &str =
 const SAVE_TODO_SEEN_SCRIPT: &str =
     "localStorage.setItem('tocca.todo-seen', JSON.stringify(await dioxus.recv())); return true;";
 
+/// Where the webview keeps each item's tab order, by thread id.
+const LOAD_TAB_ORDER_SCRIPT: &str =
+    "return JSON.parse(localStorage.getItem('tocca.tab-order') ?? '{}');";
+const SAVE_TAB_ORDER_SCRIPT: &str =
+    "localStorage.setItem('tocca.tab-order', JSON.stringify(await dioxus.recv())); return true;";
+
 /// Waits as long as the Undo toast stays up. A webview timer works on every
 /// renderer, where a Rust timer would need a runtime per platform.
 const TOAST_TIMER_SCRIPT: &str =
@@ -65,6 +71,14 @@ pub fn App() -> Element {
     }
 }
 
+/// A Start request for one item
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Starting {
+    Pending,
+    /// Nothing changed; the message says why, and Start can be tried again.
+    Failed(String),
+}
+
 /// The standup draft above the outline
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Standup {
@@ -88,6 +102,13 @@ struct AppState {
     expanded: Signal<HashSet<ThreadId>>,
     /// The tab the user chose in each item, by [`view::Tab::key`]
     tabs: Signal<HashMap<ThreadId, String>>,
+    /// The order the user gave each item's tabs, by [`view::Tab::key`]. It
+    /// lasts across restarts.
+    tab_orders: Signal<HashMap<ThreadId, Vec<String>>>,
+    /// Start requests that are running or failed, by item
+    starting: Signal<HashMap<ThreadId, Starting>>,
+    /// The context whose status is being saved, by [`view::context_key`]
+    pending_status: Signal<Option<String>>,
     /// Long descriptions the user unfolded, by [`view::context_key`]
     unfolded: Signal<HashSet<String>>,
     section: Signal<Section>,
@@ -122,6 +143,9 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let inbox = use_signal(|| inbox);
     let mention_names = use_memo(move || inbox.read().mention_names.clone());
     let tabs = use_signal(HashMap::new);
+    let tab_orders = use_signal(HashMap::new);
+    let starting = use_signal(HashMap::new);
+    let pending_status = use_signal(|| None);
     let unfolded = use_signal(HashSet::new);
     let section = use_signal(Section::default);
     let query = use_signal(|| None);
@@ -137,6 +161,9 @@ fn use_app_state(inbox: Inbox) -> AppState {
         mention_names,
         expanded,
         tabs,
+        tab_orders,
+        starting,
+        pending_status,
         unfolded,
         section,
         query,
@@ -151,7 +178,8 @@ fn use_app_state(inbox: Inbox) -> AppState {
 }
 
 impl AppState {
-    /// Expands or collapses an item. Expanding a Todo item clears its dot.
+    /// Expands or collapses an item. Expanding an item that asks something
+    /// clears its dot.
     fn toggle(mut self, id: &ThreadId) {
         let opened = {
             let mut expanded = self.expanded.write();
@@ -165,7 +193,7 @@ impl AppState {
             .peek()
             .threads
             .iter()
-            .find(|thread| &thread.id == id && thread.state == ThreadState::Todo)
+            .find(|thread| &thread.id == id && view::asks(thread))
             .cloned();
         if let Some(thread) = thread {
             self.open_todo_thread(&thread);
@@ -174,6 +202,50 @@ impl AppState {
 
     fn choose_tab(mut self, id: ThreadId, tab: String) {
         self.tabs.write().insert(id, tab);
+    }
+
+    /// Saves `order` as the tab order of item `id`.
+    fn order_tabs(mut self, id: ThreadId, order: Vec<String>) {
+        self.tab_orders.write().insert(id, order);
+        let orders = self.tab_orders.peek().clone();
+        spawn_forever(async move {
+            let eval = document::eval(SAVE_TAB_ORDER_SCRIPT);
+            let _ = eval.send(orders);
+            let _ = eval.join::<bool>().await;
+        });
+    }
+
+    /// Sets whose move a context is, or hands it back to tocca with `None`.
+    fn set_status(mut self, context: String, status: Option<ContextStatus>) {
+        if self.pending_status.peek().is_some() {
+            return;
+        }
+        self.pending_status.set(Some(context.clone()));
+        spawn_forever(async move {
+            self.finish(api::set_context_status(context, status).await);
+            self.pending_status.set(None);
+        });
+    }
+
+    /// Takes up item `id`. A failure stays on the item until the next try.
+    fn start(mut self, id: ThreadId) {
+        if self.starting.peek().get(&id) == Some(&Starting::Pending) {
+            return;
+        }
+        self.starting.write().insert(id.clone(), Starting::Pending);
+        spawn_forever(async move {
+            match api::start(id.clone()).await {
+                Ok(inbox) => {
+                    self.starting.write().remove(&id);
+                    self.finish(Ok(inbox));
+                }
+                Err(error) => {
+                    self.starting
+                        .write()
+                        .insert(id, Starting::Failed(error_message(&error)));
+                }
+            }
+        });
     }
 
     /// Shows `section` and closes the search.
@@ -425,6 +497,14 @@ fn Shell(inbox: Inbox) -> Element {
         if first_launch {
             state.save_todo_seen();
         }
+    });
+    use_future(move || async move {
+        let stored = document::eval(LOAD_TAB_ORDER_SCRIPT)
+            .join::<HashMap<ThreadId, Vec<String>>>()
+            .await
+            .unwrap_or_default();
+        let mut tab_orders = state.tab_orders;
+        tab_orders.set(stored);
     });
     // Live updates: in-process desktop waits directly on the sync service
     // watch channel with no 25-second timeout; remote clients long-poll.

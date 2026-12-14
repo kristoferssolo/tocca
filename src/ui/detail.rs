@@ -3,7 +3,9 @@
 
 use crate::{
     api::StandupDraft,
-    domain::{Action, Context, Discussion, Message, Note, SlackThread, ThreadId, Turn},
+    domain::{
+        Action, Context, ContextStatus, Discussion, Message, Note, SlackThread, ThreadId, Turn,
+    },
     mrkdwn::{self, Block, Span},
     ui::{
         AppState, Standup,
@@ -21,6 +23,7 @@ use jiff::{Timestamp, tz::TimeZone};
 pub fn ContextPanel(
     context: Context,
     turn: Turn,
+    manual: Option<ContextStatus>,
     action: Option<Action>,
     show_icon: bool,
 ) -> Element {
@@ -35,7 +38,9 @@ pub fn ContextPanel(
             icon,
             place: view::place(&context),
             url: view::context_url(&context).map(ToOwned::to_owned),
+            context_key: view::context_key(&context),
             status: view::status(&context),
+            manual,
             done: turn == Turn::Done,
             action,
             show_icon,
@@ -135,13 +140,16 @@ fn NoteRow(icon: ContextIcon, note: Note, show_icon: bool) -> Element {
     }
 }
 
-/// Where a context lives, linked to it, then its status and one-click fix.
+/// Where a context lives, linked to it, then its status, which the user can
+/// set by hand, and its one-click fix.
 #[component]
 fn ContextHeader(
     icon: ContextIcon,
     place: String,
     url: Option<String>,
+    context_key: String,
     status: String,
+    manual: Option<ContextStatus>,
     done: bool,
     action: Option<Action>,
     show_icon: bool,
@@ -164,10 +172,11 @@ fn ContextHeader(
             } else {
                 span { class: "min-w-0 truncate", "{place}" }
             }
-            span {
-                class: "ml-auto whitespace-nowrap",
-                class: if done { "text-ok" },
-                "{status}"
+            StatusControl {
+                context_key,
+                status,
+                manual,
+                done,
             }
             if let Some(action) = action {
                 button {
@@ -181,6 +190,70 @@ fn ContextHeader(
                         "{view::action_label(&action)}"
                     }
                 }
+            }
+        }
+    }
+}
+
+const STATUS_CHOICES: [ContextStatus; 3] = [
+    ContextStatus::NeedsReply,
+    ContextStatus::Waiting,
+    ContextStatus::Done,
+];
+
+const fn status_value(status: ContextStatus) -> &'static str {
+    match status {
+        ContextStatus::NeedsReply => "needs_reply",
+        ContextStatus::Waiting => "waiting",
+        ContextStatus::Done => "done",
+    }
+}
+
+/// Whose move a context is: what tocca derives, labelled Auto, or what the
+/// user set. Choosing Auto hands a set status back.
+#[component]
+fn StatusControl(
+    context_key: String,
+    status: String,
+    manual: Option<ContextStatus>,
+    done: bool,
+) -> Element {
+    let state = use_context::<AppState>();
+    let pending_for = context_key.clone();
+    let pending =
+        use_memo(move || state.pending_status.read().as_deref() == Some(pending_for.as_str()))();
+    let tone = match manual {
+        Some(ContextStatus::NeedsReply) => "text-blue",
+        Some(ContextStatus::Waiting) => "text-slack",
+        Some(ContextStatus::Done) => "text-ok",
+        None if done => "text-ok",
+        None => "text-muted",
+    };
+    rsx! {
+        label { class: "status-control ml-auto {tone}",
+            span { class: "sr-only", "Status" }
+            select {
+                class: "status-select",
+                disabled: pending,
+                onchange: move |event| {
+                    let chosen = STATUS_CHOICES
+                        .into_iter()
+                        .find(|status| status_value(*status) == event.value());
+                    if chosen != manual {
+                        state.set_status(context_key.clone(), chosen);
+                    }
+                },
+                option { value: "", selected: manual.is_none(), "Auto: {status}" }
+                for choice in STATUS_CHOICES {
+                    option {
+                        value: status_value(choice),
+                        selected: manual == Some(choice),
+                        {view::status_label(choice)}
+                    }
+                }
+            }
+            span { class: "status-chevron", "aria-hidden": "true",
+                Icon { glyph: Glyph::ChevronRight }
             }
         }
     }

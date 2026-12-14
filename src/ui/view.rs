@@ -4,10 +4,11 @@
 use crate::{
     api::SourceStatus,
     domain::{
-        Action, ChannelKind, Checks, Context, Message, PrRole, PrState, PullRequest,
+        Action, ChannelKind, Checks, Context, ContextStatus, Message, PrRole, PrState, PullRequest,
         ReviewDecision, SlackThread, Thread, ThreadContext, ThreadId, ThreadState, Turn,
+        pull_request_url,
     },
-    mrkdwn::Block,
+    mrkdwn::{self, Block},
     ui::time,
 };
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
@@ -47,6 +48,23 @@ impl ContextIcon {
         }
     }
 
+    /// The theme color name behind [`Self::app_class`], such as `slack`.
+    #[must_use]
+    pub const fn tint(self) -> &'static str {
+        match self {
+            Self::Ticket => "jira",
+            Self::PullRequest(state) | Self::Review(state) => match state {
+                PrState::Draft => "pr-draft",
+                PrState::Open => "pr-open",
+                PrState::Merged => "pr-merged",
+                PrState::Closed => "pr-closed",
+            },
+            Self::Merged => "pr-merged",
+            Self::Slack => "slack",
+            Self::Note => "note",
+        }
+    }
+
     /// The text color of the app the context comes from, so rows show their
     /// sources at a glance. Pull requests take GitHub's color for their
     /// state instead: draft, open, merged, or closed.
@@ -81,23 +99,41 @@ pub struct RowIcon {
 #[must_use]
 pub fn row_icons(thread: &Thread) -> Vec<RowIcon> {
     let mut icons: Vec<(Discriminant<Context>, RowIcon)> = Vec::new();
-    for ThreadContext { context, turn, .. } in &thread.contexts {
-        let mine = *turn == Turn::Mine;
-        let kind = discriminant(context);
+    for thread_context in &thread.contexts {
+        let mine = thread_context.turn == Turn::Mine;
+        let kind = discriminant(&thread_context.context);
         match icons.iter_mut().find(|(seen, _)| *seen == kind) {
-            Some((_, icon)) if mine && !icon.mine => *icon = row_icon(context, mine),
+            Some((_, icon)) if mine && !icon.mine => *icon = row_icon(thread_context, mine),
             Some(_) => {}
-            None => icons.push((kind, row_icon(context, mine))),
+            None => icons.push((kind, row_icon(thread_context, mine))),
         }
     }
     icons.into_iter().map(|(_, icon)| icon).collect()
 }
 
-fn row_icon(context: &Context, mine: bool) -> RowIcon {
+fn row_icon(context: &ThreadContext, mine: bool) -> RowIcon {
     RowIcon {
-        icon: ContextIcon::for_context(context),
+        icon: ContextIcon::for_context(&context.context),
         mine,
-        label: status(context),
+        label: context_status(context),
+    }
+}
+
+/// A context's status: the one the user set, else [`status`].
+#[must_use]
+pub fn context_status(context: &ThreadContext) -> String {
+    context.manual.map_or_else(
+        || status(&context.context),
+        |manual| status_label(manual).to_owned(),
+    )
+}
+
+#[must_use]
+pub const fn status_label(status: ContextStatus) -> &'static str {
+    match status {
+        ContextStatus::NeedsReply => "Needs reply",
+        ContextStatus::Waiting => "Waiting",
+        ContextStatus::Done => "Done",
     }
 }
 
@@ -139,6 +175,21 @@ fn pull_request_status(pr: &PullRequest) -> String {
     format!("{state}, {detail}")
 }
 
+/// The latest message that mentions the user and that the user has not
+/// answered since, among `messages`.
+fn unanswered_mention(messages: &[Message]) -> Option<&Message> {
+    let start = messages
+        .iter()
+        .rposition(|message| message.from_me)
+        .map_or(0, |mine| mine.saturating_add(1));
+    messages
+        .get(start..)
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .find(|message| message.mentions_me && !message.from_me)
+}
+
 /// Messages after the user's last reply in a Slack thread.
 #[must_use]
 pub fn unanswered(slack: &SlackThread) -> &[Message] {
@@ -150,10 +201,34 @@ pub fn unanswered(slack: &SlackThread) -> &[Message] {
     slack.messages.get(start..).unwrap_or_default()
 }
 
+/// When `thread` last asked something of the user: its latest
+/// [`ThreadContext::ask`], else its latest update.
+#[must_use]
+pub fn asked_at(thread: &Thread) -> Timestamp {
+    thread
+        .contexts
+        .iter()
+        .filter_map(|context| context.ask)
+        .max()
+        .unwrap_or(thread.updated_at)
+}
+
+/// Whether `thread` waits for the user to take up an ask. Snoozed and
+/// settled threads do not.
+#[must_use]
+pub fn asks(thread: &Thread) -> bool {
+    matches!(
+        thread.state,
+        ThreadState::Inbox | ThreadState::Todo | ThreadState::Waiting
+    ) && (thread.state == ThreadState::Todo
+        || thread.contexts.iter().any(|context| context.ask.is_some()))
+}
+
 /// What the user has seen of the Todo section, so new arrivals stand out. A
-/// Todo thread that changed after the user last opened it is unopened and
-/// gets a dot; the section's count shows those that also changed after the
-/// user last opened the section.
+/// Todo thread that asked something after the user last opened it is
+/// unopened and gets a dot; the section's count shows those that also asked
+/// after the user last opened the section. Other changes, such as checks
+/// finishing, do not count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TodoSeen {
     /// Changes before this count as seen: the first launch
@@ -183,14 +258,14 @@ impl TodoSeen {
             .threads
             .get(&thread.id)
             .map_or(self.since, |&opened| opened.max(self.since));
-        thread.updated_at > opened
+        asked_at(thread) > opened
     }
 
     /// Whether `thread` is unopened and also changed after the user last
     /// opened the section.
     #[must_use]
     pub fn is_new(&self, thread: &Thread) -> bool {
-        self.is_unopened(thread) && thread.updated_at > self.section_opened
+        self.is_unopened(thread) && asked_at(thread) > self.section_opened
     }
 
     pub const fn open_section(&mut self, now: Timestamp) {
@@ -198,7 +273,7 @@ impl TodoSeen {
     }
 
     pub fn open_thread(&mut self, thread: &Thread) {
-        self.threads.insert(thread.id.clone(), thread.updated_at);
+        self.threads.insert(thread.id.clone(), asked_at(thread));
     }
 
     /// Forgets opened threads that are no longer in `todo`.
@@ -256,7 +331,8 @@ pub fn slack_history(slack: &SlackThread) -> SlackHistory<'_> {
 pub struct Groups {
     /// Most recently updated first.
     pub inbox: Vec<Arc<Thread>>,
-    /// Most recently updated first.
+    /// Threads with an ask the user has not taken up, including ones that
+    /// are also in `inbox`. Most recently asked first.
     pub todo: Vec<Arc<Thread>>,
     /// Most recently updated first.
     pub waiting: Vec<Arc<Thread>>,
@@ -279,11 +355,14 @@ impl Groups {
                 ThreadState::Settled { .. } => &mut groups.settled,
             };
             group.push(Arc::clone(thread));
+            if thread.state == ThreadState::Inbox && asks(thread) {
+                groups.todo.push(Arc::clone(thread));
+            }
         }
         groups
             .inbox
             .sort_by_key(|thread| Reverse(thread.updated_at));
-        groups.todo.sort_by_key(|thread| Reverse(thread.updated_at));
+        groups.todo.sort_by_key(|thread| Reverse(asked_at(thread)));
         groups
             .waiting
             .sort_by_key(|thread| Reverse(thread.updated_at));
@@ -319,12 +398,7 @@ const fn mark_time(state: ThreadState) -> Option<Timestamp> {
 /// Stable key for a context inside an expanded item.
 #[must_use]
 pub fn context_key(context: &Context) -> String {
-    match context {
-        Context::Ticket(ticket) => format!("ticket:{}", ticket.key),
-        Context::PullRequest(pr) => format!("pr:{}#{}", pr.repo, pr.number),
-        Context::Slack(slack) => format!("slack:{}/{}", slack.channel_id, slack.thread_ts),
-        Context::Note(note) => format!("note:{}", note.id.0),
-    }
+    context.key()
 }
 
 /// The one-click fix offered for `context`, if any.
@@ -404,25 +478,39 @@ pub struct Tab {
     pub key: String,
     pub label: String,
     pub icon: ContextIcon,
+    /// The label in full, for a tooltip when the label is shortened.
+    pub title: String,
     /// Nothing is left to do in it.
     pub done: bool,
+    /// It asks something the user has not taken up.
+    pub ask: bool,
     /// Indexes into the thread's contexts.
     pub contexts: Vec<usize>,
 }
 
 const NOTES_TAB: &str = "notes";
 
-/// The tabs of an expanded work item, in thread order. Tabs that would share
-/// a label name their repository, channel, or ticket instead.
+/// The tabs of an expanded work item: the ticket first, then thread order.
+/// Tabs that would share a label name their repository, channel, or ticket
+/// instead. Slack threads in one channel go by the pull requests they link
+/// to, or else by how they start, with the channel in their title, and get a
+/// number when that is shared too.
 #[must_use]
 pub fn tabs(thread: &Thread) -> Vec<Tab> {
     let mut tabs: Vec<Tab> = Vec::new();
-    for (index, ThreadContext { context, turn, .. }) in thread.contexts.iter().enumerate() {
+    for (
+        index,
+        ThreadContext {
+            context, turn, ask, ..
+        },
+    ) in thread.contexts.iter().enumerate()
+    {
         if matches!(context, Context::Note(_))
             && let Some(notes) = tabs.iter_mut().find(|tab| tab.key == NOTES_TAB)
         {
             notes.contexts.push(index);
             "Notes".clone_into(&mut notes.label);
+            "Notes".clone_into(&mut notes.title);
             continue;
         }
         let (key, label) = match context {
@@ -433,24 +521,198 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
         };
         tabs.push(Tab {
             key,
+            title: label.clone(),
             label,
             icon: ContextIcon::for_context(context),
             done: *turn == Turn::Done && !matches!(context, Context::Note(_)),
+            ask: ask.is_some(),
             contexts: vec![index],
         });
     }
-    let labels: Vec<String> = tabs.iter().map(|tab| tab.label.clone()).collect();
-    for tab in &mut tabs {
-        let shared = labels.iter().filter(|label| **label == tab.label).count() > 1;
-        let first = tab
-            .contexts
+    let first_context = |tab: &Tab| {
+        tab.contexts
             .first()
-            .and_then(|&index| thread.contexts.get(index));
-        if let (true, Some(first)) = (shared, first) {
-            tab.label = long_label(&first.context);
+            .and_then(|&index| thread.contexts.get(index))
+            .map(|context| &context.context)
+    };
+    relabel_shared(&mut tabs, |tab| {
+        let label = long_label(first_context(tab)?);
+        Some((label.clone(), label))
+    });
+    let linked = linked_pull_requests(thread);
+    relabel_shared(&mut tabs, |tab| match first_context(tab)? {
+        Context::Slack(slack) => {
+            let numbers = slack_pull_requests(slack, &linked);
+            let detail = if numbers.is_empty() {
+                opening(slack)?
+            } else {
+                format!("PR {numbers}")
+            };
+            Some((detail.clone(), format!("{} · {detail}", tab.label)))
+        }
+        _ => None,
+    });
+    number_shared(&mut tabs);
+    tabs.sort_by_key(|tab| tab.icon != ContextIcon::Ticket);
+    tabs
+}
+
+/// Numbers the second and later tabs of each label that is still shared,
+/// such as `Release notes (2)`.
+fn number_shared(tabs: &mut [Tab]) {
+    let labels: Vec<String> = tabs.iter().map(|tab| tab.label.clone()).collect();
+    for (index, tab) in tabs.iter_mut().enumerate() {
+        let before = labels
+            .iter()
+            .take(index)
+            .filter(|label| **label == tab.label)
+            .count();
+        if before > 0 {
+            let number = before.saturating_add(1);
+            tab.label = format!("{} ({number})", tab.label);
+            tab.title = format!("{} ({number})", tab.title);
         }
     }
+}
+
+/// Renames each tab whose label another tab shares to the `(label, title)`
+/// that `rename` gives.
+fn relabel_shared(tabs: &mut [Tab], rename: impl Fn(&Tab) -> Option<(String, String)>) {
+    let labels: Vec<String> = tabs.iter().map(|tab| tab.label.clone()).collect();
+    for tab in tabs.iter_mut() {
+        if labels.iter().filter(|label| **label == tab.label).count() < 2 {
+            continue;
+        }
+        if let Some((label, title)) = rename(tab) {
+            tab.label = label;
+            tab.title = title;
+        }
+    }
+}
+
+/// `(repo, number)` of the thread's pull requests
+fn linked_pull_requests(thread: &Thread) -> Vec<(&str, u64)> {
+    thread
+        .contexts
+        .iter()
+        .filter_map(|context| match &context.context {
+            Context::PullRequest(pr) => Some((pr.repo.as_str(), pr.number)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The numbers of the pull requests a Slack thread links to, those of
+/// `linked` first and only them when there are any, such as `515, 122`.
+fn slack_pull_requests(slack: &SlackThread, linked: &[(&str, u64)]) -> String {
+    let mut found: Vec<(String, u64)> = Vec::new();
+    for message in &slack.messages {
+        for word in message.text.split(['<', '>', '|', ' ', '\n', '(', ')']) {
+            if let Some((repo, number)) = pull_request_url(word)
+                && !found
+                    .iter()
+                    .any(|(known, seen)| known == repo && *seen == number)
+            {
+                found.push((repo.to_owned(), number));
+            }
+        }
+    }
+    let in_thread: Vec<u64> = found
+        .iter()
+        .filter(|(repo, number)| linked.contains(&(repo.as_str(), *number)))
+        .map(|(_, number)| *number)
+        .collect();
+    let numbers = if in_thread.is_empty() {
+        found.iter().map(|(_, number)| *number).collect()
+    } else {
+        in_thread
+    };
+    numbers
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// How a Slack thread starts, cut to a few words
+fn opening(slack: &SlackThread) -> Option<String> {
+    const OPENING_CHARS: usize = 24;
+    let text = mrkdwn::plain(&slack.messages.first()?.text);
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.chars().count() <= OPENING_CHARS {
+        return Some(text.to_owned());
+    }
+    let cut: String = text.chars().take(OPENING_CHARS).collect();
+    Some(format!("{}…", cut.trim_end()))
+}
+
+/// `tabs` in the user's saved order: tabs it names first, in its order, then
+/// the others as they come.
+#[must_use]
+pub fn order_tabs(mut tabs: Vec<Tab>, saved: Option<&[String]>) -> Vec<Tab> {
+    let Some(saved) = saved else {
+        return tabs;
+    };
+    tabs.sort_by_key(|tab| {
+        saved
+            .iter()
+            .position(|key| *key == tab.key)
+            .unwrap_or(usize::MAX)
+    });
     tabs
+}
+
+/// The order to save after moving the tab `key` of `shown` to just before
+/// `target`, or to the end for `None`. Saved keys of tabs not shown now stay
+/// after the shown ones, so a tab that comes back keeps its place among them.
+#[must_use]
+pub fn move_tab(
+    shown: &[String],
+    saved: Option<&[String]>,
+    key: &str,
+    target: Option<&str>,
+) -> Vec<String> {
+    let mut order: Vec<String> = shown
+        .iter()
+        .filter(|shown| *shown != key)
+        .cloned()
+        .collect();
+    let at = target
+        .and_then(|target| order.iter().position(|shown| shown == target))
+        .unwrap_or(order.len());
+    order.insert(at, key.to_owned());
+    for kept in saved.unwrap_or_default() {
+        if !order.contains(kept) {
+            order.push(kept.clone());
+        }
+    }
+    order
+}
+
+/// The order to save after moving the tab `key` of `shown` one place
+/// toward the start (`back`) or the end. It stays put at either end.
+#[must_use]
+pub fn step_tab(shown: &[String], saved: Option<&[String]>, key: &str, back: bool) -> Vec<String> {
+    let mut order = shown.to_vec();
+    if let Some(index) = order.iter().position(|shown| shown == key) {
+        let other = if back {
+            index.checked_sub(1)
+        } else {
+            index.checked_add(1).filter(|&after| after < order.len())
+        };
+        if let Some(other) = other {
+            order.swap(index, other);
+        }
+    }
+    for kept in saved.unwrap_or_default() {
+        if !order.contains(kept) {
+            order.push(kept.clone());
+        }
+    }
+    order
 }
 
 fn long_label(context: &Context) -> String {
@@ -657,12 +919,17 @@ pub fn next_step(thread: &Thread, now: Timestamp, zone: &TimeZone) -> Option<Nex
             mine: true,
         });
     }
-    with_turn(Turn::Theirs).and_then(|context| muted(status(&context.context)))
+    with_turn(Turn::Theirs).and_then(|context| muted(context_status(context)))
 }
 
 fn step(context: &Context, turn: Turn) -> String {
     match context {
         Context::Ticket(ticket) if turn == Turn::New => format!("Start {}", ticket.key),
+        Context::Ticket(ticket)
+            if let Some(mention) = unanswered_mention(&ticket.discussion.comments) =>
+        {
+            format!("Reply to {}", mention.author.name)
+        }
         Context::Ticket(ticket) => format!("Continue {}", ticket.key),
         Context::PullRequest(pr) => pull_request_step(pr),
         Context::Slack(slack) => unanswered(slack).last().map_or_else(
@@ -1031,6 +1298,203 @@ mod tests {
             ["Jira", "ledger-api#214", "Slack", "Notes", "portal-web#214"]
         );
         assert_eq!(assert_some!(all.get(3)).contexts, [3, 4]);
+    }
+
+    /// "Payment holds API" with its Slack thread first and two more threads
+    /// in its channel: one linking the item's pull request and another, and
+    /// one linking nothing.
+    fn crowded_channel() -> Thread {
+        let mut thread = fixture("Payment holds API");
+        let slack_at = assert_some!(
+            thread
+                .contexts
+                .iter()
+                .position(|context| { matches!(context.context, Context::Slack(_)) })
+        );
+        let original = thread.contexts.remove(slack_at);
+        let with_text = |thread_ts: &str, text: &str| {
+            let mut context = original.clone();
+            if let Context::Slack(slack) = &mut context.context {
+                thread_ts.clone_into(&mut slack.thread_ts);
+                if let Some(first) = slack.messages.first_mut() {
+                    text.clone_into(&mut first.text);
+                }
+            }
+            context
+        };
+        let linking = with_text(
+            "2.0",
+            "Please review <https://github.com/brightmoor/portal-web/pull/122|portal-web#122> \
+             and https://github.com/brightmoor/ledger-api/pull/214",
+        );
+        let unlinked = with_text("3.0", "Holds land with ORB-2108 later than planned");
+        thread.contexts.insert(0, original);
+        thread.contexts.extend([linking, unlinked]);
+        thread
+    }
+
+    #[test]
+    fn tabs_put_the_ticket_first_and_tell_threads_in_one_channel_apart() {
+        let all = tabs(&crowded_channel());
+        assert_eq!(
+            assert_some!(all.last()).title,
+            "#proj-payments · Holds land with ORB-2108… (2)"
+        );
+        let labels: Vec<String> = all.into_iter().map(|tab| tab.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "Jira",
+                "Holds land with ORB-2108…",
+                "#214",
+                "Note",
+                "PR 214",
+                "Holds land with ORB-2108… (2)",
+            ]
+        );
+    }
+
+    #[test]
+    fn linked_numbers_fall_back_to_every_pull_request_a_thread_names() {
+        let mut thread = crowded_channel();
+        thread
+            .contexts
+            .retain(|context| !matches!(context.context, Context::PullRequest(_)));
+        let labels: Vec<String> = tabs(&thread).into_iter().map(|tab| tab.label).collect();
+        assert!(labels.contains(&"PR 122, 214".to_owned()), "{labels:?}");
+    }
+
+    #[test]
+    fn a_thread_without_links_beside_one_with_them_names_how_it_starts() {
+        let mut thread = crowded_channel();
+        let first_slack = assert_some!(
+            thread
+                .contexts
+                .iter()
+                .position(|context| matches!(context.context, Context::Slack(_)))
+        );
+        thread.contexts.remove(first_slack);
+        let labels: Vec<String> = tabs(&thread).into_iter().map(|tab| tab.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "Jira",
+                "#214",
+                "Note",
+                "PR 214",
+                "Holds land with ORB-2108…",
+            ]
+        );
+    }
+
+    fn keys(tabs: &[Tab]) -> Vec<&str> {
+        tabs.iter().map(|tab| tab.key.as_str()).collect()
+    }
+
+    fn owned(keys: &[&str]) -> Vec<String> {
+        keys.iter().map(|&key| key.to_owned()).collect()
+    }
+
+    #[test]
+    fn a_saved_order_holds_while_tabs_come_and_go() {
+        let thread = fixture("Payment holds API");
+        let default = tabs(&thread);
+        let [jira, pr, slack, notes] = keys(&default)[..] else {
+            panic!("expected four tabs: {default:?}");
+        };
+
+        let saved = move_tab(&owned(&keys(&default)), None, slack, Some(jira));
+        assert_eq!(saved, [slack, jira, pr, notes]);
+        assert_eq!(
+            keys(&order_tabs(default.clone(), Some(&saved))),
+            [slack, jira, pr, notes]
+        );
+
+        // The pull request leaves: the others keep their order and its place
+        // is remembered for when it comes back.
+        let without_pr: Vec<Tab> = default
+            .iter()
+            .filter(|tab| tab.key != pr)
+            .cloned()
+            .collect();
+        let shown = order_tabs(without_pr, Some(&saved));
+        assert_eq!(keys(&shown), [slack, jira, notes]);
+        let saved = step_tab(&owned(&keys(&shown)), Some(&saved), notes, true);
+        assert_eq!(saved, [slack, notes, jira, pr]);
+
+        // A new tab goes after the ones the user placed
+        let mut added = default.clone();
+        let mut extra = assert_some!(added.first()).clone();
+        "slack:C9/9.0".clone_into(&mut extra.key);
+        added.push(extra);
+        assert_eq!(
+            keys(&order_tabs(added, Some(&saved))),
+            [slack, notes, jira, pr, "slack:C9/9.0"]
+        );
+    }
+
+    #[rstest]
+    #[case::first_back(0, true, [0, 1, 2])]
+    #[case::last_forward(2, false, [0, 1, 2])]
+    #[case::middle_back(1, true, [1, 0, 2])]
+    #[case::middle_forward(1, false, [0, 2, 1])]
+    fn keyboard_moves_step_one_place_and_stop_at_the_ends(
+        #[case] moved: usize,
+        #[case] back: bool,
+        #[case] expected: [usize; 3],
+    ) {
+        let shown = owned(&["a", "b", "c"]);
+        let key = assert_some!(shown.get(moved));
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|&index| assert_some!(shown.get(index)).clone())
+            .collect();
+        assert_eq!(step_tab(&shown, None, key, back), expected);
+    }
+
+    fn with_ask(mut thread: Thread, at: Timestamp) -> Thread {
+        thread.state = ThreadState::Inbox;
+        if let Some(context) = thread.contexts.get_mut(2) {
+            context.ask = Some(at);
+        }
+        thread
+    }
+
+    #[test]
+    fn active_work_with_a_new_ask_is_also_in_todo() {
+        let asked = with_ask(fixture("Payment holds API"), ts("2026-12-10T11:00:00Z"));
+        let calm = fixture("Invoice PDF footer");
+        let groups = Groups::of(&[Arc::new(asked.clone()), Arc::new(calm)]);
+        let titles = |group: &[Arc<Thread>]| -> Vec<String> {
+            group.iter().map(|thread| thread.title.clone()).collect()
+        };
+        assert_eq!(titles(&groups.todo), ["Payment holds API"]);
+        assert!(titles(&groups.inbox).contains(&"Payment holds API".to_owned()));
+        assert!(asks(&asked));
+
+        let mut snoozed = asked;
+        snoozed.state = ThreadState::Snoozed {
+            until: ts("2026-12-11T09:00:00Z"),
+        };
+        assert!(!asks(&snoozed), "snoozed work does not ask");
+    }
+
+    #[test]
+    fn only_a_new_ask_flags_a_thread_again() {
+        let mut thread = with_ask(fixture("Payment holds API"), ts("2026-12-10T11:00:00Z"));
+        let mut seen = TodoSeen::new(ts("2026-12-10T10:00:00Z"));
+        assert!(seen.is_unopened(&thread));
+        seen.open_section(ts("2026-12-10T11:30:00Z"));
+        seen.open_thread(&thread);
+
+        thread.updated_at = ts("2026-12-10T12:00:00Z");
+        assert!(
+            !seen.is_unopened(&thread),
+            "a bump without an ask stays seen"
+        );
+
+        let thread = with_ask(thread, ts("2026-12-10T12:00:00Z"));
+        assert!(seen.is_new(&thread) && seen.is_unopened(&thread));
     }
 
     #[test]

@@ -279,20 +279,29 @@
     padding: 0 0 6px 20px;
     border-left: 1px solid var(--color-line);
   }
+  /* Side tabs beside the open conversation; they wrap above it when narrow */
+  .work-inner {
+    display: grid;
+    grid-template-columns: 145px minmax(0, 1fr);
+    gap: 14px;
+  }
   .work-tabs {
     display: flex;
-    flex-wrap: wrap;
-    gap: 2px 21px;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 10px;
   }
   .work-tab {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 0 8px;
-    border-bottom: 2px solid transparent;
+    min-width: 0;
+    padding: 4px 8px;
+    border-radius: 4px;
     color: var(--color-muted);
     font-size: 12.5px;
     font-weight: 520;
+    text-align: left;
     cursor: pointer;
     transition: color 120ms ease-out;
   }
@@ -301,14 +310,84 @@
     color: var(--color-text);
   }
   .work-tab[aria-selected="true"] {
-    border-color: currentColor;
+    background: color-mix(in srgb, var(--tab-tint, var(--color-text)) 12%, transparent);
   }
-  .work-tab-done {
+  .work-tab:focus-visible {
+    outline: 1px solid var(--tab-tint, var(--color-text));
+    outline-offset: -1px;
+  }
+  .work-tab-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .work-tab-done,
+  .work-tab-ask {
     display: inline-flex;
-    margin-left: -3px;
+    flex: none;
+    margin: 0 0 0 auto;
   }
   .work-panel[role="tabpanel"] {
     min-height: 140px;
+  }
+
+  /* Whose move a conversation is, set by hand or derived */
+  .status-control {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+  }
+  .status-select {
+    appearance: none;
+    padding: 1px 16px 1px 4px;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: right;
+    cursor: pointer;
+  }
+  .status-select:hover,
+  .status-select:focus-visible {
+    background: var(--color-control);
+    outline: none;
+  }
+  .status-select:disabled {
+    cursor: progress;
+    opacity: 0.6;
+  }
+  .status-select option {
+    background: var(--color-control);
+    color: var(--color-text);
+  }
+  .status-chevron {
+    position: absolute;
+    right: 3px;
+    display: inline-flex;
+    transform: rotate(90deg) scale(0.8);
+    pointer-events: none;
+  }
+
+  @media (max-width: 570px) {
+    .work-inner {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 3px;
+    }
+    .work-tabs {
+      flex-direction: row;
+      flex-wrap: wrap;
+      gap: 3px;
+      padding-top: 6px;
+    }
+    .work-tab {
+      max-width: 100%;
+    }
+    .work-tab-done,
+    .work-tab-ask {
+      margin-left: 0;
+    }
   }
 
   @media (max-width: 550px) {
@@ -348,15 +427,9 @@
       margin-left: 9px;
       padding-left: 12px;
     }
-    .work-tabs {
-      gap: 3px 12px;
-    }
     .work-tab {
       gap: 4px;
       font-size: 12px;
-    }
-    .work-tab-done {
-      display: none;
     }
     .work-panel[role="tabpanel"] {
       min-height: 0;
