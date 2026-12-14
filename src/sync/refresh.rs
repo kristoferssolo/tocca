@@ -1,4 +1,5 @@
 use crate::{
+    domain::ContextMark,
     store::{Source, SourceSyncWrite, StoreError},
     sync::{
         RefreshReport, SourceOutcome, SyncServiceInner,
@@ -100,7 +101,11 @@ impl SyncServiceInner {
         }
 
         let fetched = fetch_sources_concurrently(adapters, self.source_timeout).await;
-        let (outcomes, updates) = self.plan_refresh_updates(fetched);
+        let RefreshPlan {
+            outcomes,
+            updates,
+            carried_marks,
+        } = self.plan_refresh_updates(fetched);
 
         let shared_pairs_per_update: Vec<Vec<(&str, u64)>> = updates
             .iter()
@@ -134,12 +139,23 @@ impl SyncServiceInner {
             })
             .collect();
 
+        // Saved first: once the batch replaces merged DM rows, nothing is left
+        // to carry their answers over from
+        for (key, mark) in &carried_marks {
+            self.store
+                .set_context_mark(key, *mark)
+                .await
+                .map_err(Arc::new)?;
+        }
         self.store
             .save_refresh_batch(&writes)
             .await
             .map_err(Arc::new)?;
 
         let snapshot = self.mutate_and_rebuild(|inputs| {
+            for (key, mark) in carried_marks {
+                inputs.set_context_mark(key, mark);
+            }
             inputs.apply_refresh_updates(updates);
         });
 
@@ -147,13 +163,16 @@ impl SyncServiceInner {
     }
 
     /// Compare incoming batches against the in-memory cache so unchanged
-    /// sources skip JSON serialization and `DELETE`+`INSERT` in `SQLite`.
+    /// sources skip JSON serialization and `DELETE`+`INSERT` in `SQLite`,
+    /// and find the statuses that merged DM rows about to be replaced carry
+    /// over.
     fn plan_refresh_updates(
         &self,
         fetched: Vec<(Source, std::result::Result<SourceFetch, SourceError>)>,
-    ) -> (BTreeMap<Source, SourceOutcome>, Vec<AppliedSourceUpdate>) {
+    ) -> RefreshPlan {
         let mut outcomes = BTreeMap::new();
         let mut updates = Vec::with_capacity(fetched.len());
+        let mut carried_marks = Vec::new();
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         for (source, result) in fetched {
             match result {
@@ -163,6 +182,11 @@ impl SyncServiceInner {
                     let shared_pr_count = fetch.shared_prs.len();
                     let changed_contexts =
                         (!state.contexts_match(source, &fetch.contexts)).then_some(fetch.contexts);
+                    if source == Source::Slack
+                        && let Some(contexts) = &changed_contexts
+                    {
+                        carried_marks.extend(state.merged_dm_marks(contexts));
+                    }
                     let new_shared_prs = fetch
                         .shared_prs
                         .into_iter()
@@ -200,8 +224,20 @@ impl SyncServiceInner {
             }
         }
         drop(state);
-        (outcomes, updates)
+        RefreshPlan {
+            outcomes,
+            updates,
+            carried_marks,
+        }
     }
+}
+
+/// What a refresh writes and applies
+struct RefreshPlan {
+    outcomes: BTreeMap<Source, SourceOutcome>,
+    updates: Vec<AppliedSourceUpdate>,
+    /// Statuses carried over from merged DM rows the refresh replaces
+    carried_marks: Vec<(String, ContextMark)>,
 }
 
 async fn fetch_sources_concurrently(

@@ -156,16 +156,21 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        Mock::given(path("/api/chat.getPermalink"))
-            .and(query_param("channel", "D0ADA"))
-            .and(query_param("message_ts", "1796988600.000800"))
-            .respond_with(ok_json(&json!({
-                "ok": true,
-                "permalink": "https://northwind.slack.com/archives/D0ADA/p1796988600000800",
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
+        for ts in ["1796985000.000900", "1796988600.000800"] {
+            Mock::given(path("/api/chat.getPermalink"))
+                .and(query_param("channel", "D0ADA"))
+                .and(query_param("message_ts", ts))
+                .respond_with(ok_json(&json!({
+                    "ok": true,
+                    "permalink": format!(
+                        "https://northwind.slack.com/archives/D0ADA/p{}",
+                        ts.replace('.', "")
+                    ),
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
         mount_review_posts(&server).await;
 
         let now: Timestamp = assert_ok!("2026-12-11T14:00:00Z".parse());
@@ -178,10 +183,15 @@ mod tests {
                 .await
         );
         let report = assert_ok!(service.refresh_source(Source::Slack).await);
-        let [thread] = report.snapshot.threads.as_ref() else {
-            panic!("expected one standalone DM");
-        };
-        assert_eq!(thread.id.as_str(), "slack:D0ADA/");
+        let id = ThreadId::for_slack_thread("D0ADA", "1796988600.000800");
+        let ids: Vec<&str> = report
+            .snapshot
+            .threads
+            .iter()
+            .map(|thread| thread.id.as_str())
+            .collect();
+        assert_eq!(ids, [id.as_str(), "slack:D0ADA/1796985000.000900"]);
+        let thread = assert_some!(report.snapshot.threads.first());
         let [context] = thread.contexts.as_slice() else {
             panic!("expected one DM context");
         };
@@ -189,13 +199,12 @@ mod tests {
             panic!("expected Slack context");
         };
         assert_eq!(dm.kind, ChannelKind::DirectMessage);
-        assert_eq!(dm.thread_ts, "");
         let texts: Vec<_> = dm
             .messages
             .iter()
             .map(|message| message.text.as_str())
             .collect();
-        assert_eq!(texts, ["Morning!", "Do you have a minute, @lin?"]);
+        assert_eq!(texts, ["Do you have a minute, @lin?"]);
 
         let shared = assert_ok!(store.load_shared_prs().await);
         assert_eq!(shared.len(), 3);
@@ -207,7 +216,6 @@ mod tests {
             assert_some_eq!(shared.get(&(repo.to_owned(), number)), &now);
         }
 
-        let id = ThreadId::for_slack_thread("D0ADA", "");
         let until = assert_ok!("2026-12-12T14:00:00Z".parse());
         let snoozed = assert_ok!(service.snooze(&id, until).await);
         let reloaded = assert_ok!(
@@ -217,8 +225,7 @@ mod tests {
                 .await
         );
         let snapshot = reloaded.snapshot();
-        let thread = assert_some!(snapshot.threads.first());
-        assert_eq!(thread.id, id);
+        let thread = assert_some!(snapshot.threads.iter().find(|thread| thread.id == id));
         assert_eq!(thread.state, ThreadState::Snoozed { until });
         assert_eq!(snapshot.threads, snoozed.threads);
     }

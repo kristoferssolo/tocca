@@ -1,5 +1,4 @@
-//! Threads and DM conversations from the lookback window that involve the
-//! user.
+//! Threads and DM messages from the lookback window that involve the user.
 //!
 //! Without `search:read`, the only way to find them is to read the history of
 //! every conversation the user is in. `conversations.history` returns
@@ -17,7 +16,7 @@
 //! - Mentions of a user group, `@here`, or `@channel`.
 
 use crate::{
-    domain::SlackThread,
+    domain::{SlackThread, TicketKey},
     sources::slack::{
         PAGE_SIZE, SlackClient, SlackError,
         conversations::{self, Conversation, ConversationPage},
@@ -35,9 +34,9 @@ const MAX_MESSAGES: usize = 20;
 /// What one conversation's history in the window asks for.
 #[derive(Debug, Default)]
 struct Plan {
-    /// Top-level messages of a DM or group DM, oldest first, which together
-    /// form one [`SlackThread`].
-    conversation: Vec<SlackMessage>,
+    /// Top-level messages of a DM or group DM without replies, oldest
+    /// first, for [`dm_roots`] to split into [`SlackThread`]s.
+    top_level: Vec<SlackMessage>,
     /// Channel messages without replies that involve the user, each a
     /// [`SlackThread`] of its own.
     single: Vec<SlackMessage>,
@@ -73,29 +72,77 @@ fn plan(direct: bool, history: Vec<SlackMessage>, me: &str) -> Plan {
         if !message.is_conversation() {
             continue;
         }
+        if broadcast_parent.is_some() || message.reply_count > 0 {
+            continue;
+        }
         if direct {
-            plan.conversation.push(message);
-        } else if broadcast_parent.is_none() && message.reply_count == 0 && message.involves(me) {
+            plan.top_level.push(message);
+        } else if message.involves(me) {
             plan.single.push(message);
         }
     }
     plan
 }
 
+/// Splits the top-level messages of a DM or group DM, oldest first, into
+/// conversations rooted at their first message. Each message starts its own,
+/// as each can be about different work. The one exception: a message of the
+/// user's that names no ticket or pull request answers the messages naming
+/// none that others sent since the user's previous such answer, and joins
+/// each of them. A message that names work is answered only in its own Slack
+/// thread or by hand, so a reply about one project never settles another's.
+fn dm_roots(top_level: Vec<SlackMessage>, me: &str, projects: &[&str]) -> Vec<Vec<SlackMessage>> {
+    let mut roots: Vec<Vec<SlackMessage>> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for message in top_level {
+        let mine = message.user.as_deref() == Some(me);
+        let unlinked = !names_work(&message, projects);
+        if mine && unlinked && !open.is_empty() {
+            for &index in &open {
+                if let Some(root) = roots.get_mut(index) {
+                    root.push(message.clone());
+                }
+            }
+            open.clear();
+            continue;
+        }
+        if !mine && unlinked {
+            open.push(roots.len());
+        }
+        roots.push(vec![message]);
+    }
+    roots
+}
+
+/// Whether `message` names a ticket or a pull request: a key of `projects`,
+/// a pull request link, or a `#` number. Erring toward yes keeps a reply from
+/// answering a message about other work.
+fn names_work(message: &SlackMessage, projects: &[&str]) -> bool {
+    let text = &message.text;
+    TicketKey::find_in(text, projects).is_some()
+        || text.contains("/pull/")
+        || text
+            .split('#')
+            .skip(1)
+            .any(|after| after.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 impl SlackClient {
-    /// Slack threads and DM conversations from the lookback window that
-    /// involve the user, in the order Slack lists the conversations.
+    /// Slack threads and DM messages from the lookback window that involve
+    /// the user, in the order Slack lists the conversations.
     ///
     /// - In a channel, a thread involves the user if the user wrote or was
     ///   mentioned in any of its messages. A message without replies is a
     ///   thread of its own.
-    /// - In a DM or group DM, the top-level messages form one thread with an
-    ///   empty `thread_ts`, and each thread inside it is a thread of its own.
+    /// - In a DM or group DM, every thread does, and each top-level message
+    ///   without replies is a thread of its own. The user's top-level
+    ///   messages that name no work join the messages naming none that they
+    ///   answer, and nothing else.
     ///
-    /// Each thread keeps its most recent messages, oldest first, and its
-    /// ticket is the first key found in any of its messages. The permalink
-    /// points at the thread's parent, or at the latest message for the top
-    /// level of a DM.
+    /// Each thread's `thread_ts` and permalink are those of its first
+    /// message, so it keeps its identity across syncs. It keeps its most
+    /// recent messages after the first, oldest first, and its ticket is the
+    /// first key found in its own messages.
     ///
     /// # Errors
     ///
@@ -140,7 +187,7 @@ impl SlackClient {
         history: Vec<SlackMessage>,
     ) -> Result<Vec<SlackThread>, SlackError> {
         let Plan {
-            conversation: top_level,
+            top_level,
             single,
             threads: parents,
         } = plan(conversation.is_direct(), history, &self.user_id);
@@ -150,14 +197,16 @@ impl SlackClient {
         };
         let channel_name = conversation.display_name(other_person);
         let mut threads = Vec::new();
-        threads.extend(
-            self.thread(conversation, &channel_name, String::new(), top_level)
-                .await?,
-        );
-        for message in single {
-            let thread_ts = message.ts.clone();
+        let roots = dm_roots(top_level, &self.user_id, &self.project_prefixes());
+        for messages in roots
+            .into_iter()
+            .chain(single.into_iter().map(|message| vec![message]))
+        {
+            let Some(thread_ts) = messages.first().map(|root| root.ts.clone()) else {
+                continue;
+            };
             threads.extend(
-                self.thread(conversation, &channel_name, thread_ts, vec![message])
+                self.thread(conversation, &channel_name, thread_ts, messages)
                     .await?,
             );
         }
@@ -182,8 +231,8 @@ impl SlackClient {
         Ok(threads)
     }
 
-    /// Maps `messages`, oldest first, to a thread. `thread_ts` is empty for
-    /// the top level of a DM. `None` when no message is one someone wrote.
+    /// Maps `messages`, oldest first, to the thread rooted at `thread_ts`.
+    /// `None` when no message is one someone wrote.
     async fn thread(
         &self,
         conversation: &Conversation,
@@ -195,18 +244,12 @@ impl SlackClient {
             .into_iter()
             .filter(SlackMessage::is_conversation)
             .collect();
-        let Some(latest) = messages.last() else {
+        if messages.is_empty() {
             return Ok(None);
-        };
-        let link_ts = if thread_ts.is_empty() {
-            &latest.ts
-        } else {
-            &thread_ts
-        };
-        let permalink = self.permalink(&conversation.id, link_ts).await?;
+        }
+        let permalink = self.permalink(&conversation.id, &thread_ts).await?;
         let ticket = messages::ticket(&messages, &self.project_prefixes());
-        let (messages, skipped) =
-            messages::most_recent(messages, MAX_MESSAGES, !thread_ts.is_empty());
+        let (messages, skipped) = messages::most_recent(messages, MAX_MESSAGES, true);
         let user_ids: Vec<_> = messages
             .iter()
             .flat_map(|message| {
@@ -288,18 +331,96 @@ mod tests {
         let plan = plan(false, history("history_channel.json"), ME);
         assert_eq!(timestamps(&plan.single), ["1796990400.000100"]);
         assert_eq!(plan.threads, ["1796979600.000400"]);
-        assert_eq!(timestamps(&plan.conversation), [""; 0]);
+        assert_eq!(timestamps(&plan.top_level), [""; 0]);
     }
 
     #[test]
-    fn dm_history_is_one_conversation_and_its_threads() {
-        let plan = plan(true, history("history_dm.json"), ME);
+    fn dm_history_keeps_threaded_messages_out_of_the_top_level() {
+        let mut history = history("history_dm.json");
+        history.insert(
+            0,
+            message(json!({
+                "user": "U0ADA",
+                "text": "And DEMO-57, in this thread?",
+                "ts": "1796990000.000100",
+                "thread_ts": "1796990000.000100",
+                "reply_count": 1,
+                "reply_users": ["U0ME"],
+                "reply_users_count": 1,
+            })),
+        );
+        let plan = plan(true, history, ME);
         assert_eq!(
-            timestamps(&plan.conversation),
+            timestamps(&plan.top_level),
             ["1796985000.000900", "1796988600.000800"]
         );
         assert_eq!(timestamps(&plan.single), [""; 0]);
-        assert_eq!(plan.threads, [""; 0]);
+        assert_eq!(plan.threads, ["1796990000.000100"]);
+    }
+
+    fn said(user: &str, text: &str, ts: &str) -> SlackMessage {
+        message(json!({ "user": user, "text": text, "ts": ts }))
+    }
+
+    fn roots(messages: Vec<SlackMessage>) -> Vec<Vec<String>> {
+        dm_roots(messages, ME, &["DEMO"])
+            .iter()
+            .map(|root| root.iter().map(|message| message.text.clone()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn each_dm_message_about_work_stands_alone_even_from_one_sender() {
+        let split = roots(vec![
+            said("U0ADA", "Can you check DEMO-42?", "1.1"),
+            said("U0ADA", "Also DEMO-57 fails on staging", "1.2"),
+            said(ME, "On it", "1.3"),
+        ]);
+        assert_eq!(
+            split,
+            [
+                vec!["Can you check DEMO-42?"],
+                vec!["Also DEMO-57 fails on staging"],
+                vec!["On it"],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plain_reply_answers_only_the_plain_messages_since_the_last_one() {
+        let split = roots(vec![
+            said("U0ADA", "Morning", "1.1"),
+            said(
+                "U0ADA",
+                "See https://github.com/northwind/web/pull/91",
+                "1.2",
+            ),
+            said("U0ADA", "Lunch?", "1.3"),
+            said(ME, "Sure", "1.4"),
+            said(ME, "DEMO-42 is merged", "1.5"),
+            said("U0ADA", "Thanks!", "1.6"),
+        ]);
+        assert_eq!(
+            split,
+            [
+                vec!["Morning", "Sure"],
+                vec!["See https://github.com/northwind/web/pull/91"],
+                vec!["Lunch?", "Sure"],
+                vec!["DEMO-42 is merged"],
+                vec!["Thanks!"],
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::ticket_key("Is DEMO-42 done?", true)]
+    #[case::other_project("Is OPS-42 done?", false)]
+    #[case::pull_request_link("<https://github.com/northwind/web/pull/91|web#91>", true)]
+    #[case::short_reference("web#91 is ready", true)]
+    #[case::channel_name("see #general", false)]
+    #[case::plain("Lunch?", false)]
+    fn messages_that_name_work_are_tied_to_it(#[case] text: &str, #[case] expected: bool) {
+        assert_eq!(names_work(&said("U0ADA", text, "1.1"), &["DEMO"]), expected);
     }
 
     #[rstest]
@@ -483,6 +604,7 @@ mod tests {
         mount_users(&server).await;
         mount_permalink(&server, "C0BILLING", "1796990400.000100").await;
         mount_permalink(&server, "C0BILLING", "1796979600.000400").await;
+        mount_permalink(&server, "D0ADA", "1796985000.000900").await;
         mount_permalink(&server, "D0ADA", "1796988600.000800").await;
 
         let oldest = OLDEST.parse::<i64>().unwrap();
@@ -536,16 +658,23 @@ mod tests {
                     channel_id: "D0ADA".to_owned(),
                     channel_name: "ada".to_owned(),
                     kind: ChannelKind::DirectMessage,
-                    thread_ts: String::new(),
+                    thread_ts: "1796985000.000900".to_owned(),
+                    permalink: permalink("D0ADA", "1796985000.000900"),
+                    messages: vec![sent(&me, "Morning!", "2026-12-11T10:30:00.0009Z")],
+                    ticket: None,
+                },
+                SlackThread {
+                    skipped: 0,
+                    channel_id: "D0ADA".to_owned(),
+                    channel_name: "ada".to_owned(),
+                    kind: ChannelKind::DirectMessage,
+                    thread_ts: "1796988600.000800".to_owned(),
                     permalink: permalink("D0ADA", "1796988600.000800"),
-                    messages: vec![
-                        sent(&me, "Morning!", "2026-12-11T10:30:00.0009Z"),
-                        sent(
-                            &ada,
-                            "Do you have a minute for DEMO-42?",
-                            "2026-12-11T11:30:00.0008Z"
-                        ),
-                    ],
+                    messages: vec![sent(
+                        &ada,
+                        "Do you have a minute for DEMO-42?",
+                        "2026-12-11T11:30:00.0008Z"
+                    )],
                     ticket: demo("DEMO-42"),
                 },
             ]

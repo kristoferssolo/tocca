@@ -64,8 +64,8 @@ mod presentation;
 use crate::{
     domain::{
         Action, ChannelKind, Checks, Context, ContextMark, ContextStatus, Mark, Message, PrRole,
-        PrState, PullRequest, ReviewDecision, Staging, StatusCategory, Thread, ThreadContext,
-        ThreadId, ThreadState, Ticket, TicketKey, Turn,
+        PrState, PullRequest, ReviewDecision, SlackThread, Staging, StatusCategory, Thread,
+        ThreadContext, ThreadId, ThreadState, Ticket, TicketKey, Turn,
     },
     engine::{
         grouping::group_contexts,
@@ -248,26 +248,32 @@ fn context_turn(context: &Context, id: &ThreadId, has_open_pr: bool, step: &Tick
             _ => Turn::Theirs,
         },
         Context::PullRequest(pr) => pr_turn(pr),
-        // Having the last word is not waiting on anyone; a reply makes it the
-        // user's move, unless it asks the user directly
-        Context::Slack(slack) => match slack.messages.last() {
-            Some(message) if message.from_me => Turn::Done,
-            None => Turn::Done,
-            Some(_) => {
-                let replied = slack.messages.iter().any(|message| message.from_me);
-                let direct = slack.kind == ChannelKind::DirectMessage
-                    || unanswered(&slack.messages)
-                        .iter()
-                        .any(|message| message.mentions_me);
-                if replied && !direct {
-                    Turn::Mine
-                } else {
-                    Turn::New
-                }
-            }
-        },
+        Context::Slack(slack) => slack_turn(slack),
         Context::Note(note) if *id == ThreadId::for_note(&note.id) => Turn::Mine,
         Context::Note(_) => Turn::Done,
+    }
+}
+
+/// The derived turn of a Slack conversation. Having the last word is not
+/// waiting on anyone; a reply makes it the user's move, unless it asks the
+/// user directly.
+#[must_use]
+pub fn slack_turn(slack: &SlackThread) -> Turn {
+    match slack.messages.last() {
+        Some(message) if message.from_me => Turn::Done,
+        None => Turn::Done,
+        Some(_) => {
+            let replied = slack.messages.iter().any(|message| message.from_me);
+            let direct = slack.kind == ChannelKind::DirectMessage
+                || unanswered(&slack.messages)
+                    .iter()
+                    .any(|message| message.mentions_me);
+            if replied && !direct {
+                Turn::Mine
+            } else {
+                Turn::New
+            }
+        }
     }
 }
 
@@ -907,6 +913,77 @@ mod tests {
         );
         assert_eq!(threads.len(), 1);
         assert_some!(threads.into_iter().next())
+    }
+
+    /// A top-level DM message from someone else, about `ticket` if any
+    fn dm(thread_ts: &str, second: i64, ticket: Option<&str>) -> Context {
+        Context::Slack(SlackThread {
+            skipped: 0,
+            channel_id: "D-ADA".to_owned(),
+            channel_name: "ada".to_owned(),
+            kind: ChannelKind::DirectMessage,
+            thread_ts: thread_ts.to_owned(),
+            permalink: format!("https://example.test/slack/ada/{thread_ts}"),
+            messages: vec![Message {
+                text: ticket.map_or_else(|| "Lunch?".to_owned(), |key| format!("Is {key} ready?")),
+                ..message(false, second)
+            }],
+            ticket: ticket.and_then(TicketKey::parse),
+        })
+    }
+
+    #[test]
+    fn dm_messages_about_different_work_stay_apart_and_answer_on_their_own() {
+        let first = dm("1.0", 10, Some("TWR-17"));
+        let other_project = dm("2.0", 11, Some("TWR-18"));
+        let unlinked = dm("3.0", 12, None);
+        let same_ticket = dm("4.0", 13, Some("TWR-17"));
+        let contexts = [
+            ticket(&tower_key(), "Building", StatusCategory::InProgress),
+            first.clone(),
+            other_project,
+            unlinked,
+            same_ticket.clone(),
+        ];
+        let context_marks =
+            HashMap::from([(first.key(), mark(ContextStatus::Done, Turn::New, 14))]);
+        let threads = build_threads(
+            &Input {
+                contexts: &contexts,
+                marks: &HashMap::new(),
+                context_marks: &context_marks,
+                shared_for_review: &HashSet::new(),
+                jira_projects: &["TWR"],
+                workflow: &WorkflowConfig::default(),
+                auto_transitions: &HashMap::new(),
+                auto_settle_on_merge: true,
+            },
+            time(20),
+        );
+        let mut ids: Vec<&str> = threads.iter().map(|thread| thread.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["slack:D-ADA/3.0", "ticket:TWR-17", "ticket:TWR-18"]);
+
+        let tower = assert_some!(
+            threads
+                .iter()
+                .find(|thread| thread.id == ThreadId::for_ticket(&tower_key()))
+        );
+        let dms: Vec<(String, Turn, Option<Timestamp>)> = tower
+            .contexts
+            .iter()
+            .filter(|context| matches!(context.context, Context::Slack(_)))
+            .map(|context| (context.context.key(), context.turn, context.ask))
+            .collect();
+        assert_eq!(
+            dms,
+            [
+                (first.key(), Turn::Done, None),
+                (same_ticket.key(), Turn::New, Some(time(13))),
+            ]
+        );
+        // Active work stays in the inbox; its open ask also lists it in Todo
+        assert_eq!(tower.state, ThreadState::Inbox);
     }
 
     fn mark(status: ContextStatus, auto: Turn, second: i64) -> ContextMark {

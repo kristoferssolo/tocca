@@ -527,4 +527,128 @@ mod tests {
         );
         assert_matches!(error, SyncError::UnknownContext(_));
     }
+    /// A DM conversation in `D1` with `ada`, rooted at `thread_ts`, or a
+    /// merged DM row for an empty one
+    fn dm(thread_ts: &str, said: &[(bool, &str, &str)], ticket: Option<&str>) -> Context {
+        Context::Slack(SlackThread {
+            channel_id: "D1".to_owned(),
+            channel_name: "ada".to_owned(),
+            kind: ChannelKind::DirectMessage,
+            thread_ts: thread_ts.to_owned(),
+            permalink: format!("https://slack.example.test/D1/{thread_ts}"),
+            messages: said
+                .iter()
+                .map(|&(from_me, text, at)| Message {
+                    author: Person {
+                        id: if from_me { "me" } else { "ada" }.to_owned(),
+                        name: "Ada".to_owned(),
+                    },
+                    from_me,
+                    text: text.to_owned(),
+                    at: ts(at),
+                    url: None,
+                    mentions_me: false,
+                })
+                .collect(),
+            ticket: ticket.and_then(TicketKey::parse),
+            skipped: 0,
+        })
+    }
+
+    #[tokio::test]
+    async fn splitting_a_merged_dm_keeps_old_answers_without_moving_statuses() {
+        const READY: (bool, &str, &str) = (false, "Is OPS-7 ready?", "2026-12-14T09:00:00Z");
+        const LUNCH: (bool, &str, &str) = (false, "Lunch?", "2026-12-14T09:05:00Z");
+        const SURE: (bool, &str, &str) = (true, "Sure", "2026-12-14T09:10:00Z");
+        const BROKE: (bool, &str, &str) = (false, "The export broke", "2026-12-14T09:20:00Z");
+        let dir = assert_ok!(tempfile::tempdir());
+        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let merged = dm("", &[READY, LUNCH, SURE, BROKE], Some(KEY));
+        let synced = ts("2026-12-14T09:30:00Z");
+        assert_ok!(
+            store
+                .save_sync_snapshot(Source::Slack, std::slice::from_ref(&merged), synced)
+                .await
+        );
+        let old_status = ContextMark {
+            status: ContextStatus::Waiting,
+            auto: Turn::New,
+            at: synced,
+        };
+        assert_ok!(store.set_context_mark(&merged.key(), old_status).await);
+
+        let ready = dm("1.0", &[READY], Some(KEY));
+        let lunch = dm("2.0", &[LUNCH, SURE], None);
+        let broke = dm("3.0", &[BROKE], None);
+        let split = vec![ready.clone(), lunch.clone(), broke.clone()];
+        let now = ts("2026-12-14T10:00:00Z");
+        let build = |store: Store| {
+            SyncService::builder(store)
+                .jira_projects(["OPS"])
+                .with_clock(move || now)
+                .with_source(FakeSlack {
+                    contexts: Arc::new(Mutex::new(split.clone())),
+                })
+                .build()
+        };
+        let service = assert_ok!(build(store.clone()).await);
+
+        let statuses =
+            |snapshot: &InboxSnapshot| -> Vec<(String, String, Turn, Option<ContextStatus>, bool)> {
+                let mut statuses: Vec<_> = snapshot
+                    .threads
+                    .iter()
+                    .flat_map(|thread| {
+                        thread.contexts.iter().map(|context| {
+                            (
+                                thread.id.as_str().to_owned(),
+                                context.context.key(),
+                                context.turn,
+                                context.manual,
+                                context.ask.is_some(),
+                            )
+                        })
+                    })
+                    .collect();
+                statuses.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+                statuses
+            };
+        let expected = vec![
+            (
+                "slack:D1/2.0".to_owned(),
+                lunch.key(),
+                Turn::Done,
+                None,
+                false,
+            ),
+            (
+                "slack:D1/3.0".to_owned(),
+                broke.key(),
+                Turn::New,
+                None,
+                true,
+            ),
+            (
+                format!("ticket:{KEY}"),
+                ready.key(),
+                Turn::Done,
+                Some(ContextStatus::Done),
+                false,
+            ),
+        ];
+        for _ in 0..2 {
+            let report = assert_ok!(service.refresh_source(Source::Slack).await);
+            assert_eq!(statuses(&report.snapshot), expected);
+        }
+        let marks = assert_ok!(store.load_context_marks().await);
+        let keys: Vec<&String> = marks.keys().collect();
+        assert_eq!(
+            keys,
+            [&ready.key()],
+            "the merged row's status is dropped, not moved"
+        );
+
+        let restarted = assert_ok!(build(store).await);
+        assert_eq!(statuses(&restarted.snapshot()), expected);
+    }
 }

@@ -1,9 +1,9 @@
 use crate::{
     domain::{
-        Context, ContextMark, Mark, Note, NoteId, PullRequest, StatusCategory, Thread, ThreadId,
-        TicketKey,
+        Context, ContextMark, ContextStatus, Mark, Note, NoteId, PullRequest, StatusCategory,
+        Thread, ThreadId, TicketKey, Turn,
     },
-    engine::{Input, WorkflowConfig, build_threads},
+    engine::{Input, WorkflowConfig, build_threads, incoming_at, slack_turn},
     store::{Source, Store, SyncState},
     sync::{error::Result, source::PullRequestRef},
 };
@@ -305,15 +305,95 @@ impl CachedInputs {
     }
 
     /// Context keys whose stored mark no longer holds in `threads`. Contexts
-    /// that are not present keep their marks, as their source may be down.
+    /// that are not present keep their marks, as their source may be down,
+    /// except a merged DM row from before each DM message stood alone, which
+    /// never comes back once a sync replaced it.
     pub(super) fn lapsed_context_marks(&self, threads: &[std::sync::Arc<Thread>]) -> Vec<String> {
-        threads
+        let present: HashSet<String> = threads
+            .iter()
+            .flat_map(|thread| &thread.contexts)
+            .map(|context| context.context.key())
+            .collect();
+        let lapsed = threads
             .iter()
             .flat_map(|thread| &thread.contexts)
             .filter(|context| context.manual.is_none())
             .map(|context| context.context.key())
-            .filter(|key| self.context_marks.contains_key(key))
-            .collect()
+            .filter(|key| self.context_marks.contains_key(key));
+        let merged_dms = self
+            .context_marks
+            .keys()
+            .filter(|key| is_merged_dm_key(key) && !present.contains(*key))
+            .cloned();
+        lapsed.chain(merged_dms).collect()
+    }
+
+    /// Done marks that keep what the user already answered in merged DM rows
+    /// answered once `incoming` Slack contexts replace them.
+    ///
+    /// Before each DM message stood alone, a DM's top-level messages were one
+    /// row with an empty `thread_ts`, answered by the user's latest message
+    /// or settled with its thread. Each message of the same DM that now
+    /// stands alone, has no status of its own, and saw nothing after that
+    /// answer or settle gets Done, so the split does not bring old asks back.
+    /// The marks lapse like any other once someone writes there again.
+    pub(super) fn merged_dm_marks(&self, incoming: &[Context]) -> Vec<(String, ContextMark)> {
+        let mut carried = Vec::new();
+        for context in &self.contexts {
+            let Context::Slack(merged) = context else {
+                continue;
+            };
+            if !merged.thread_ts.is_empty() {
+                continue;
+            }
+            let answered = merged
+                .messages
+                .iter()
+                .filter(|message| message.from_me)
+                .map(|message| message.at)
+                .max();
+            let settled = [
+                Some(ThreadId::for_slack_thread(&merged.channel_id, "")),
+                merged.ticket.as_ref().map(ThreadId::for_ticket),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| match self.marks.get(&id) {
+                Some(Mark::Settled { at }) => Some(*at),
+                _ => None,
+            })
+            .max();
+            let Some(cutoff) = answered.max(settled) else {
+                continue;
+            };
+            for split in incoming {
+                let Context::Slack(slack) = split else {
+                    continue;
+                };
+                let key = split.key();
+                let seen_since = slack.messages.iter().any(|message| message.at > cutoff);
+                let auto = slack_turn(slack);
+                if slack.channel_id != merged.channel_id
+                    || slack.thread_ts.is_empty()
+                    || seen_since
+                    || auto == Turn::Done
+                    || self.context_marks.contains_key(&key)
+                    || carried.iter().any(|(known, _)| *known == key)
+                {
+                    continue;
+                }
+                let at = incoming_at(split).map_or(cutoff, |incoming| incoming.max(cutoff));
+                carried.push((
+                    key,
+                    ContextMark {
+                        status: ContextStatus::Done,
+                        auto,
+                        at,
+                    },
+                ));
+            }
+        }
+        carried
     }
 
     /// Records that Jira moved `key` to `status`, ahead of the next fetch,
@@ -386,6 +466,13 @@ const fn context_source(context: &Context) -> Option<Source> {
         Context::Slack(_) => Some(Source::Slack),
         Context::Note(_) => None,
     }
+}
+
+/// Whether `key` is the [`Context::key`] of a merged DM row: a Slack
+/// conversation without a `thread_ts`.
+fn is_merged_dm_key(key: &str) -> bool {
+    key.strip_prefix("slack:")
+        .is_some_and(|rest| rest.ends_with('/'))
 }
 
 #[cfg(test)]
