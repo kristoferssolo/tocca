@@ -55,10 +55,11 @@ const LOAD_SHELVES_SCRIPT: &str =
 const SAVE_SHELVES_SCRIPT: &str =
     "localStorage.setItem('tocca.open-shelves', JSON.stringify(await dioxus.recv())); return true;";
 
-/// Scrolls the element whose id it receives into view once it renders.
+/// Scrolls the element whose id it receives to the top of its scroller once
+/// it renders, so a shelf taller than its area still shows its heading.
 const REVEAL_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); \
     const reveal = (tries) => { const element = document.getElementById(id); \
-    if (element) element.scrollIntoView({ block: 'nearest' }); \
+    if (element) element.scrollIntoView({ block: 'start' }); \
     else if (tries > 0) requestAnimationFrame(() => reveal(tries - 1)); }; \
     requestAnimationFrame(() => reveal(10)); return true;";
 
@@ -298,8 +299,12 @@ impl AppState {
     }
 
     /// Opens or closes shelf `which` and remembers which are open. An opened
-    /// shelf scrolls into view.
+    /// shelf scrolls into view. Does nothing until the open shelves load, so
+    /// an early click cannot drop the ones saved.
     fn set_shelf(mut self, which: Shelf, open: bool) {
+        if self.shelves.peek().is_none() {
+            return;
+        }
         let stored: Vec<Shelf> = {
             let mut shelves = self.shelves.write();
             let shelves = shelves.get_or_insert_default();
@@ -606,11 +611,8 @@ fn Shell(inbox: Inbox) -> Element {
             .join::<Vec<Shelf>>()
             .await
             .unwrap_or_default();
-        // A shelf the user opened or closed before this loaded wins.
         let mut shelves = state.shelves;
-        if shelves.peek().is_none() {
-            shelves.set(Some(stored.into_iter().collect()));
-        }
+        shelves.set(Some(stored.into_iter().collect()));
     });
     // Live updates: in-process desktop waits directly on the sync service
     // watch channel with no 25-second timeout; remote clients long-poll.
@@ -864,6 +866,10 @@ mod tests {
         );
         vdom.rebuild(&mut Mutations::default());
         let state = handle.borrow().expect("state initialized");
+        vdom.in_runtime(|| state.toggle_shelf(Shelf::Snoozed));
+        assert_eq!(*state.shelves.peek(), None, "inert until the shelves load");
+        let mut shelves = state.shelves;
+        vdom.in_runtime(|| shelves.set(Some(HashSet::new())));
 
         vdom.in_runtime(|| state.toggle_shelf(Shelf::Snoozed));
         let mut opened = Mutations::default();

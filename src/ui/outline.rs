@@ -814,7 +814,7 @@ pub fn Shelves() -> Element {
                         aria_expanded: expanded,
                         aria_controls: if expanded { "shelf-{shelf.key()}" },
                         onclick: move |_| {
-                            if searching {
+                            if state.query.peek().is_some() {
                                 state.toggle_search();
                                 state.set_shelf(shelf, true);
                                 return;
