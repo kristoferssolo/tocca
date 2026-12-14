@@ -6,18 +6,21 @@
 //! keeps the problem as a setup message for the UI to show, and a source
 //! without a token simply never syncs.
 
+mod attachments;
 mod connect;
 mod standup;
 
 pub use crate::backend::{
+    attachments::AttachmentImages,
     connect::{Tokens, connect},
     standup::StandupError,
 };
 use crate::{
     api::{Inbox, NoteAdded, SourceStatus, StandupDraft},
     config::StandupConfig,
-    domain::{Action, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
+    domain::{Action, Context, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
     fixtures,
+    sources::jira::JiraError,
     store::Source,
     sync::{InboxSnapshot, PollConfig, PollHandle, SyncError, SyncService},
 };
@@ -55,6 +58,8 @@ pub struct Live {
     setup: Vec<String>,
     standup: StandupConfig,
     mention_names: Vec<String>,
+    /// Jira attachment images, when Jira is set up
+    attachments: Option<Box<AttachmentImages>>,
     /// Keeps the background poller alive; dropping it stops polling
     polling: Option<PollHandle>,
 }
@@ -72,6 +77,12 @@ pub enum ApiError {
     NoteNotFound,
     #[error("{0:?} is not a ticket key")]
     InvalidTicketKey(String),
+    #[error("Jira is not set up")]
+    JiraNotConfigured,
+    #[error("no ticket in the inbox shows the image {0:?}")]
+    UnknownAttachment(String),
+    #[error("could not load the image from Jira: {0}")]
+    Attachment(#[source] JiraError),
     #[error(transparent)]
     Sync(#[from] SyncError),
     #[error(transparent)]
@@ -284,6 +295,37 @@ impl Backend {
         let live = self.live()?;
         let snapshot = live.service.start(thread).await?;
         Ok(live.inbox(&snapshot))
+    }
+
+    /// The image attachment `id` as a `data:` URL. Only an image that a
+    /// ticket in the inbox shows in place can be asked for.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend or Jira, for any other attachment, or
+    /// when Jira does not send it.
+    pub async fn jira_attachment(&self, id: &str) -> Result<String, ApiError> {
+        let live = self.live()?;
+        let images = live
+            .attachments
+            .as_ref()
+            .ok_or(ApiError::JiraNotConfigured)?;
+        let snapshot = live.service.snapshot();
+        let attachment = snapshot
+            .threads
+            .iter()
+            .flat_map(|thread| &thread.contexts)
+            .filter_map(|context| match &context.context {
+                Context::Ticket(ticket) => Some(&ticket.discussion.attachments),
+                _ => None,
+            })
+            .flatten()
+            .find(|attachment| attachment.id == id && attachment.shows_inline())
+            .ok_or_else(|| ApiError::UnknownAttachment(id.to_owned()))?;
+        images
+            .data_url(attachment)
+            .await
+            .map_err(ApiError::Attachment)
     }
 
     /// The Jira site's issue link types

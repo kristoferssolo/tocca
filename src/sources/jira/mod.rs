@@ -15,8 +15,11 @@
 //! - `POST /rest/api/3/issueLink` needs *Browse projects* for both issues and
 //!   *Link issues* in the project of the outward issue.
 //! - `PUT /rest/api/3/issue/{key}` needs *Browse projects* and *Edit issues*.
+//! - `GET /rest/api/3/attachment/content/{id}` needs *Browse projects* for
+//!   the attachment's issue.
 
 mod adf;
+mod attachments;
 mod error;
 mod links;
 mod search;
@@ -36,9 +39,15 @@ use jiff::Timestamp;
 use reqwest::{
     Client, RequestBuilder, Response, StatusCode, Url,
     header::{ACCEPT, RETRY_AFTER},
+    redirect::Policy,
 };
 use serde::de::DeserializeOwned;
-use std::{fmt, sync::OnceLock, time::Duration};
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 const MYSELF_PATH: &str = "/rest/api/3/myself";
 
@@ -58,6 +67,9 @@ pub struct JiraClient {
     api_token: String,
     /// The signed-in account's id, read once from `/myself`
     account_id: OnceLock<String>,
+    /// Media Services file id by attachment id, or `None` when Jira did not
+    /// tell. Attachments never change, so each is asked about once.
+    media_ids: Mutex<HashMap<String, Option<String>>>,
 }
 
 impl JiraClient {
@@ -73,12 +85,17 @@ impl JiraClient {
         email: impl Into<String>,
         api_token: impl Into<String>,
     ) -> Result<Self, JiraError> {
-        let http = Client::builder().timeout(REQUEST_TIMEOUT).build()?;
+        let http = Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(Policy::none())
+            .build()?;
         Ok(Self::with_http_client(http, site, email, api_token))
     }
 
     /// Creates a client reusing a caller-supplied `http` client so connection
-    /// pools and TLS configuration are shared across sources.
+    /// pools and TLS configuration are shared across sources. `http` must not
+    /// follow redirects: the client follows them itself, so that the account's
+    /// credentials go only to the site.
     #[must_use]
     pub fn with_http_client(
         http: Client,
@@ -92,6 +109,7 @@ impl JiraClient {
             email: email.into(),
             api_token: api_token.into(),
             account_id: OnceLock::new(),
+            media_ids: Mutex::default(),
         }
     }
 
@@ -139,16 +157,7 @@ impl JiraClient {
                             Err(JiraError::NotFound(_) | JiraError::Forbidden(_)) => continue,
                             Err(error) => return Err(error),
                         };
-                    match search::ticket(&self.site, issue, Some(me)) {
-                        Ok(ticket) => found.push(ticket),
-                        Err(error) => {
-                            warn!(
-                                issue_key = key.as_str(),
-                                ?error,
-                                "Skipping malformed Jira issue"
-                            );
-                        }
-                    }
+                    found.extend(self.ticket(issue, Some(me)).await);
                 }
                 found
             }
@@ -197,11 +206,24 @@ impl JiraClient {
                 .await?;
             next_page_token = page.next_page_token().map(str::to_owned);
             tickets.reserve(page.issue_count());
-            tickets.extend(page.into_tickets(&self.site, me));
+            for issue in page.into_issues() {
+                tickets.extend(self.ticket(issue, me).await);
+            }
             if next_page_token.is_none() {
                 return Ok(tickets);
             }
         }
+    }
+
+    /// `issue` as a ticket read as the account `me`, learning which
+    /// attachments its media shows first. Warns and gives `None` when the
+    /// issue is malformed.
+    async fn ticket(&self, issue: Issue, me: Option<&str>) -> Option<Ticket> {
+        let by_media_id = self.media_ids(&issue).await;
+        let issue_key = issue.key().to_owned();
+        search::ticket(&self.site, issue, me, by_media_id)
+            .inspect_err(|error| warn!(issue_key, ?error, "Skipping malformed Jira issue"))
+            .ok()
     }
 
     /// Moves `key` to the status named `to_status`, ignoring case, through
@@ -346,28 +368,35 @@ impl JiraClient {
 
     /// Signs and sends `request`, returning a successful response.
     async fn send(&self, request: RequestBuilder) -> Result<Response, JiraError> {
-        let response = request
-            .basic_auth(&self.email, Some(&self.api_token))
+        let response = self
+            .sign(request)
             .header(ACCEPT, "application/json")
             .send()
             .await?;
-        let status = response.status();
-        if status.is_success() {
+        if response.status().is_success() {
             return Ok(response);
         }
-        let retry_after = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let body = response.bytes().await?;
-        Err(error::from_response(
-            status,
-            retry_after.as_deref(),
-            &body,
-            Timestamp::now(),
-        ))
+        Err(failure(response).await)
     }
+
+    fn sign(&self, request: RequestBuilder) -> RequestBuilder {
+        request.basic_auth(&self.email, Some(&self.api_token))
+    }
+}
+
+/// The error an unsuccessful `response` stands for
+async fn failure(response: Response) -> JiraError {
+    let status = response.status();
+    let retry_after = response
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = match response.bytes().await {
+        Ok(body) => body,
+        Err(error) => return error.into(),
+    };
+    error::from_response(status, retry_after.as_deref(), &body, Timestamp::now())
 }
 
 /// Leaves out the API token.
@@ -430,6 +459,7 @@ mod tests {
             "parent",
             "subtasks",
             "issuelinks",
+            "attachment",
         ];
         Mock::given(method("POST"))
             .and(path("/rest/api/3/search/jql"))
@@ -465,6 +495,124 @@ mod tests {
         let keys: Vec<&str> = tickets.iter().map(|ticket| ticket.key.as_str()).collect();
         assert_eq!(keys, ["DEMO-42", "DEMO-57", "DEMO-31"]);
         assert_eq!(tickets[0].url, format!("{}/browse/DEMO-42", server.uri()));
+    }
+
+    /// An issue shaped like a real one: a screenshot that `alt` names, and a
+    /// file linked within text that only its Media Services id names
+    fn issue_with_attachments() -> Value {
+        let attachment = |id: &str, filename: &str, mime_type: &str| {
+            json!({
+                "id": id,
+                "filename": filename,
+                "mimeType": mime_type,
+                "size": 166_533,
+                "created": "2026-12-14T11:19:29.246+0200",
+                "content": format!("https://jira-prod.example.test/rest/api/3/attachment/content/{id}"),
+            })
+        };
+        json!({
+            "key": "DEMO-70",
+            "fields": {
+                "summary": "Show the purchase amount",
+                "status": { "name": "To Do", "statusCategory": { "key": "new" } },
+                "updated": "2026-12-14T09:23:44.000+0000",
+                "description": { "type": "doc", "version": 1, "content": [{ "type": "bulletList", "content": [
+                    { "type": "listItem", "content": [
+                        { "type": "paragraph", "content": [{ "type": "text", "text": "Screenshot:" }] },
+                        { "type": "mediaSingle", "attrs": { "layout": "align-start" }, "content": [
+                            { "type": "media", "attrs": {
+                                "type": "file", "id": "media-shot", "alt": "shot (6).png",
+                                "collection": "", "width": 1349, "height": 664,
+                            } },
+                        ] },
+                    ] },
+                    { "type": "listItem", "content": [
+                        { "type": "paragraph", "content": [
+                            { "type": "text", "text": "Docs: " },
+                            { "type": "mediaInline", "attrs": { "type": "file", "id": "media-json", "collection": "" } },
+                        ] },
+                    ] },
+                ] }] },
+                "attachment": [
+                    attachment("10001", "shot (6).png", "image/png"),
+                    attachment("10002", "api(1).json", "text/plain"),
+                    attachment("10003", "unused.txt", "text/plain"),
+                ],
+            },
+        })
+    }
+
+    /// The answer for the first attachment: its media redirect, or a refusal
+    /// that must neither repeat nor stop the lookup of the others
+    #[rstest]
+    #[case::redirect(Some("media-shot"))]
+    #[case::refused(None)]
+    #[tokio::test]
+    async fn media_refers_to_attachments_asking_jira_once_which_file_each_is(
+        #[future(awt)] server: MockServer,
+        #[case] first_media_id: Option<&str>,
+    ) {
+        Mock::given(method("POST"))
+            .and(path(SEARCH_PATH))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "isLast": true, "issues": [issue_with_attachments()] })),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        for (id, media_id) in [
+            ("10001", first_media_id),
+            ("10002", Some("media-json")),
+            ("10003", Some("media-old")),
+        ] {
+            let response = media_id.map_or_else(
+                || ResponseTemplate::new(403),
+                |media_id| {
+                    ResponseTemplate::new(303).insert_header(
+                        "Location",
+                        format!("https://api.media.atlassian.com/file/{media_id}/binary?token=t")
+                            .as_str(),
+                    )
+                },
+            );
+            Mock::given(method("GET"))
+                .and(path(format!("/rest/api/3/attachment/content/{id}")))
+                .and(header("authorization", BASIC_AUTH))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = client(&server);
+
+        let first = assert_ok!(client.assigned_tickets(14).await);
+        let second = assert_ok!(client.assigned_tickets(14).await);
+
+        assert_eq!(first, second);
+        let discussion = &assert_some!(first.first()).discussion;
+        assert_eq!(
+            discussion.description,
+            "• Screenshot:\n    <attachment:10001|shot (6).png>\n• Docs: <attachment:10002|api(1).json>"
+        );
+        let files: Vec<(&str, String)> = discussion
+            .attachments
+            .iter()
+            .map(|file| (file.filename.as_str(), file.url.clone()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                (
+                    "shot (6).png",
+                    format!("{}/rest/api/3/attachment/content/10001", server.uri())
+                ),
+                (
+                    "api(1).json",
+                    format!("{}/rest/api/3/attachment/content/10002", server.uri())
+                ),
+            ]
+        );
     }
 
     #[rstest]

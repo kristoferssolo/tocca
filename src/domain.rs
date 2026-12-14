@@ -370,12 +370,70 @@ pub struct Discussion {
     /// Older comments left out of `comments`
     #[serde(default, skip_serializing_if = "is_zero")]
     pub earlier: usize,
+    /// The ticket's files that the description and comments show, which
+    /// their text refers to as `<attachment:ID|name>`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 impl Discussion {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.description.is_empty() && self.comments.is_empty() && self.earlier == 0
+        self.description.is_empty()
+            && self.comments.is_empty()
+            && self.earlier == 0
+            && self.attachments.is_empty()
+    }
+}
+
+/// A file attached to a Jira ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// Jira's attachment id, a decimal number
+    pub id: String,
+    pub filename: String,
+    /// The media type Jira detected, such as `image/png`
+    pub mime_type: String,
+    /// Size in bytes
+    pub size: u64,
+    /// Where a browser signed in to Jira opens the file
+    pub url: String,
+}
+
+impl Attachment {
+    /// Largest image shown in place; a bigger one is listed like a file.
+    pub const INLINE_LIMIT: u64 = 10 * 1024 * 1024;
+
+    /// Image types the webview shows. Others, such as TIFF or PSD, are
+    /// listed like any file.
+    const INLINE_TYPES: [&str; 6] = [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/bmp",
+        "image/svg+xml",
+    ];
+
+    /// Whether the panel shows the file as an image in place
+    #[must_use]
+    pub fn shows_inline(&self) -> bool {
+        self.size <= Self::INLINE_LIMIT && Self::INLINE_TYPES.contains(&self.mime_type.as_str())
+    }
+
+    /// The size for people, such as `163 KB`
+    #[must_use]
+    pub fn size_label(&self) -> String {
+        const KB: u64 = 1024;
+        const MB: u64 = KB * KB;
+        match self.size {
+            bytes if bytes < KB => format!("{bytes} B"),
+            bytes if bytes < MB => format!("{} KB", bytes.div_ceil(KB)),
+            bytes => {
+                let tenths = bytes.saturating_mul(10).div_ceil(MB);
+                format!("{}.{} MB", tenths / 10, tenths % 10)
+            }
+        }
     }
 }
 
@@ -755,6 +813,37 @@ mod tests {
     use super::*;
     use claims::{assert_none, assert_some_eq};
     use rstest::rstest;
+
+    fn attachment(mime_type: &str, size: u64) -> Attachment {
+        Attachment {
+            id: "10001".to_owned(),
+            filename: "file".to_owned(),
+            mime_type: mime_type.to_owned(),
+            size,
+            url: String::new(),
+        }
+    }
+
+    #[rstest]
+    #[case::bytes(512, "512 B")]
+    #[case::kilobytes_round_up(166_533, "163 KB")]
+    #[case::megabytes_to_a_tenth(1_572_864, "1.5 MB")]
+    fn attachment_sizes_read_for_people(#[case] size: u64, #[case] expected: &str) {
+        assert_eq!(attachment("text/plain", size).size_label(), expected);
+    }
+
+    #[rstest]
+    #[case::png("image/png", 166_533, true)]
+    #[case::too_large("image/png", Attachment::INLINE_LIMIT + 1, false)]
+    #[case::image_the_webview_cannot_show("image/tiff", 1024, false)]
+    #[case::not_an_image("application/json", 1024, false)]
+    fn only_shown_image_types_within_the_limit_show_in_place(
+        #[case] mime_type: &str,
+        #[case] size: u64,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(attachment(mime_type, size).shows_inline(), expected);
+    }
 
     #[rstest]
     #[case::plain("OPS-4712")]

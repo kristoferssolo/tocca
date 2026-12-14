@@ -7,6 +7,7 @@ edition = "2024"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+base64 = { version = "0.22", optional = true }
 dioxus = "0.7"
 jiff = { version = "1.1", features = ["serde"] }
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }
@@ -56,7 +57,18 @@ desktop = ["dioxus/desktop", "server"]
 # The browser and mobile clients reach the server functions over HTTP.
 web = ["dioxus/fullstack", "dioxus/web"]
 mobile = ["dioxus/fullstack", "dioxus/mobile"]
-server = ["dioxus/fullstack", "dioxus/server", "store", "github", "jira", "standup", "config", "slack", "sync"]
+server = [
+  "dioxus/fullstack",
+  "dioxus/server",
+  "dep:base64",
+  "store",
+  "github",
+  "jira",
+  "standup",
+  "config",
+  "slack",
+  "sync",
+]
 # Server-only modules. Each one turns on its own optional dependencies.
 store = ["dep:serde_json", "dep:sqlx", "dep:thiserror", "dep:tokio"]
 github = ["dep:pulldown-cmark", "dep:reqwest", "dep:serde_json", "dep:thiserror"]

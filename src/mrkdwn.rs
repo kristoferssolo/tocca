@@ -6,6 +6,9 @@
 //! lines, `<url|label>` links, channel, group, and broadcast references, and
 //! the `&amp;`, `&lt;`, `&gt;` escapes. User mentions arrive already rendered
 //! as `@Name`. Anything unrecognized stays as written.
+//!
+//! tocca adds one reference of its own, `<attachment:ID|name>`, for a Jira
+//! attachment. Alone on a line, it is a block the panel can show an image in.
 
 /// One line or code block of a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +23,11 @@ pub enum Block {
         nested: bool,
     },
     Code(String),
+    /// A line holding only an attachment reference
+    Attachment {
+        id: String,
+        label: String,
+    },
     /// An empty line between paragraphs.
     Gap,
 }
@@ -33,9 +41,20 @@ pub struct Style {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Span {
-    Text { text: String, style: Style },
+    Text {
+        text: String,
+        style: Style,
+    },
     Code(String),
-    Link { label: String, url: String },
+    Link {
+        label: String,
+        url: String,
+    },
+    /// A Jira attachment by its id, with the file name to show for it
+    Attachment {
+        id: String,
+        label: String,
+    },
 }
 
 /// Parses a Slack message. Code fences split the text first, so markup inside
@@ -83,6 +102,7 @@ pub fn plain(text: &str) -> String {
                 line.push(' ');
                 push_spans_text(&mut line, &spans);
             }
+            Block::Attachment { label, .. } => line.push_str(&label),
             Block::Code(code) => {
                 for word in code.split_whitespace() {
                     if !line.is_empty() {
@@ -108,7 +128,7 @@ fn push_spans_text(out: &mut String, spans: &[Span]) {
     for span in spans {
         match span {
             Span::Text { text, .. } | Span::Code(text) => out.push_str(text),
-            Span::Link { label, .. } => out.push_str(label),
+            Span::Link { label, .. } | Span::Attachment { label, .. } => out.push_str(label),
         }
     }
 }
@@ -132,7 +152,7 @@ fn push_code_part(blocks: &mut Vec<Block>, part: &str) {
 fn push_block(blocks: &mut Vec<Block>, block: Block) {
     let after_content = matches!(
         blocks.last(),
-        Some(Block::Line(_) | Block::Quote(_) | Block::Item { .. })
+        Some(Block::Line(_) | Block::Quote(_) | Block::Item { .. } | Block::Attachment { .. })
     );
     if block == Block::Gap && !after_content {
         return;
@@ -155,6 +175,12 @@ fn line_block(line: &str) -> Block {
     }
     if let Some(quoted) = line.strip_prefix("&gt;") {
         return Block::Quote(spans(quoted.trim_start()));
+    }
+    if let [Span::Attachment { id, label }] = spans(line.trim()).as_slice() {
+        return Block::Attachment {
+            id: id.clone(),
+            label: label.clone(),
+        };
     }
     let unindented = line.trim_start();
     if let Some((marker, rest, nested)) = list_item(unindented, unindented.len() < line.len()) {
@@ -345,6 +371,15 @@ fn reference(inner: &str) -> Option<Span> {
         let label = label.unwrap_or_else(|| url.trim_start_matches("mailto:").to_owned());
         return Some(Span::Link { label, url });
     }
+    if let Some(id) = target.strip_prefix("attachment:")
+        && !id.is_empty()
+        && id.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Some(Span::Attachment {
+            id: id.to_owned(),
+            label: label.unwrap_or_else(|| "attachment".to_owned()),
+        });
+    }
     if let Some(channel) = target.strip_prefix('#') {
         return Some(text(format!("#{}", label.as_deref().unwrap_or(channel))));
     }
@@ -489,6 +524,42 @@ mod tests {
     #[case::capital("A. Capital letters stay text")]
     fn keeps_lookalike_lines_as_text(#[case] line: &str) {
         assert!(matches!(parse(line).as_slice(), [Block::Line(_)]));
+    }
+
+    #[rstest]
+    #[case::own_line("<attachment:10001|shot &amp; more.png>")]
+    #[case::indented_under_an_item("    <attachment:10001|shot &amp; more.png>")]
+    fn an_attachment_alone_on_a_line_is_a_block(#[case] line: &str) {
+        assert_eq!(
+            parse(line),
+            [Block::Attachment {
+                id: "10001".to_owned(),
+                label: "shot & more.png".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn an_attachment_in_a_sentence_is_a_span() {
+        assert_eq!(
+            spans("Docs: <attachment:10002|api.json> here"),
+            [
+                text("Docs: "),
+                Span::Attachment {
+                    id: "10002".to_owned(),
+                    label: "api.json".to_owned(),
+                },
+                text(" here"),
+            ]
+        );
+        assert_eq!(plain("Docs: <attachment:10002|api.json>"), "Docs: api.json");
+    }
+
+    #[rstest]
+    #[case::not_a_number("<attachment:../etc|x>")]
+    #[case::no_id("<attachment:|x>")]
+    fn malformed_attachment_references_stay_text(#[case] line: &str) {
+        assert_eq!(parse(line), [Block::Line(vec![text(line)])]);
     }
 
     #[test]

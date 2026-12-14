@@ -249,6 +249,22 @@ pub async fn start(thread: ThreadId) -> Result<Inbox, ServerFnError> {
         .map_err(ServerFnError::new)
 }
 
+/// The image attachment `id` of a ticket in the inbox as a `data:` URL, so
+/// the panel can show it without the Jira token
+///
+/// # Errors
+///
+/// Fails when Jira is not set up, no ticket shows that image, or Jira does
+/// not send it.
+#[post("/api/jira/attachment")]
+pub async fn jira_attachment(id: String) -> Result<String, ServerFnError> {
+    backend::shared()
+        .await
+        .jira_attachment(&id)
+        .await
+        .map_err(ServerFnError::new)
+}
+
 /// The issue link types the Jira site has, such as `Blocks`
 ///
 /// # Errors

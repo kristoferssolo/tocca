@@ -3,18 +3,114 @@
 //! comments like Slack messages.
 //!
 //! Paragraphs, headings, lists, quotes, code, tables, mentions, and the text
-//! marks carry over. Media becomes `[attachment]`, and unknown nodes keep
-//! their text. Text is escaped, so `&`, `<`, and `>` read as written.
+//! marks carry over, and unknown nodes keep their text. Text is escaped, so
+//! `&`, `<`, and `>` read as written.
+//!
+//! Media nodes (`media` inside `mediaSingle` or `mediaGroup`, and
+//! `mediaInline` within text) name a file by its Media Services id, not by
+//! the REST attachment id. [`Files`] matches them to the ticket's attachments,
+//! and a match becomes `<attachment:ID|name>`, on its own line for block
+//! media. Media that matches nothing shows its `alt` text, usually the file
+//! name, as `[name]`, or `[attachment]` without one.
 
+use crate::domain::Attachment;
 use jiff::Timestamp;
 use serde_json::Value;
-use std::{fmt::Write, slice};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    fmt::Write,
+    slice,
+};
 
-/// The document `doc` as mrkdwn, with an empty line between blocks.
+/// A ticket's attachments, for the media nodes in its description and
+/// comments, and which of them the converted text refers to
+#[derive(Debug, Default)]
+pub struct Files {
+    attachments: Vec<Attachment>,
+    /// Attachment id by Media Services file id, for the attachments whose
+    /// media id is known
+    by_media_id: HashMap<String, String>,
+    /// Indexes into `attachments` that the text refers to
+    used: RefCell<BTreeSet<usize>>,
+}
+
+impl Files {
+    #[must_use]
+    pub fn new(attachments: Vec<Attachment>, by_media_id: HashMap<String, String>) -> Self {
+        Self {
+            attachments,
+            by_media_id,
+            used: RefCell::default(),
+        }
+    }
+
+    /// The attachments the converted text refers to, in the ticket's order
+    #[must_use]
+    pub fn into_used(self) -> Vec<Attachment> {
+        let used = self.used.into_inner();
+        self.attachments
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, attachment)| used.contains(&index).then_some(attachment))
+            .collect()
+    }
+
+    /// The attachment a `media` or `mediaInline` node shows. The Media
+    /// Services id is exact when known. Otherwise `alt`, which Jira sets to
+    /// the file name, picks the newest attachment of that name.
+    fn find(&self, node: &Value) -> Option<&Attachment> {
+        if attr(node, "type").is_some_and(|kind| kind != "file") {
+            return None;
+        }
+        let by_id = attr(node, "id")
+            .and_then(|media_id| self.by_media_id.get(media_id))
+            .and_then(|id| self.attachments.iter().position(|file| file.id == *id));
+        let index = by_id.or_else(|| {
+            let alt = attr(node, "alt")?;
+            self.attachments
+                .iter()
+                .enumerate()
+                .filter(|(_, file)| file.filename == alt)
+                .max_by_key(|(_, file)| file.id.parse::<u64>().unwrap_or_default())
+                .map(|(index, _)| index)
+        })?;
+        self.used.borrow_mut().insert(index);
+        self.attachments.get(index)
+    }
+
+    /// Whether a `file` media node in `doc` matches no attachment, or
+    /// several, by `alt`, so only its Media Services id could tell which one
+    /// it shows
+    #[must_use]
+    pub fn needs_media_ids(&self, doc: &Value) -> bool {
+        let is_media = matches!(kind(doc), "media" | "mediaInline");
+        let named_once = |alt: &str| {
+            self.attachments
+                .iter()
+                .filter(|file| file.filename == alt)
+                .count()
+                == 1
+        };
+        if is_media
+            && attr(doc, "type").is_none_or(|kind| kind == "file")
+            && !attr(doc, "id").is_some_and(|id| self.by_media_id.contains_key(id))
+            && !attr(doc, "alt").is_some_and(named_once)
+        {
+            return true;
+        }
+        children(doc)
+            .iter()
+            .any(|child| self.needs_media_ids(child))
+    }
+}
+
+/// The document `doc` as mrkdwn, with an empty line between blocks. Media
+/// refers to the attachments in `files`.
 #[must_use]
-pub fn to_mrkdwn(doc: &Value) -> String {
+pub fn to_mrkdwn(doc: &Value, files: &Files) -> String {
     let mut lines = Vec::new();
-    blocks(children(doc), &mut lines);
+    blocks(children(doc), files, &mut lines);
     let mut kept: Vec<String> = Vec::with_capacity(lines.len());
     for line in lines {
         let blank = line.trim().is_empty();
@@ -52,17 +148,17 @@ fn attr<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
 }
 
 /// Appends `nodes` as lines, each block followed by an empty line.
-fn blocks(nodes: &[Value], out: &mut Vec<String>) {
+fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
     for node in nodes {
         match kind(node) {
-            "paragraph" => out.push(inline(children(node))),
+            "paragraph" => out.push(inline(children(node), files)),
             "heading" => {
-                let text = inline(children(node));
+                let text = inline(children(node), files);
                 if !text.trim().is_empty() {
                     out.push(format!("*{}*", text.trim()));
                 }
             }
-            "bulletList" | "orderedList" => list(node, 0, out),
+            "bulletList" | "orderedList" => list(node, 0, files, out),
             "codeBlock" => {
                 out.push("```".to_owned());
                 let mut raw = String::new();
@@ -74,7 +170,7 @@ fn blocks(nodes: &[Value], out: &mut Vec<String>) {
             }
             "blockquote" => {
                 let mut quoted = Vec::new();
-                blocks(children(node), &mut quoted);
+                blocks(children(node), files, &mut quoted);
                 for line in quoted.iter().filter(|line| !line.trim().is_empty()) {
                     out.push(format!("&gt; {line}"));
                 }
@@ -85,7 +181,7 @@ fn blocks(nodes: &[Value], out: &mut Vec<String>) {
                         .iter()
                         .map(|cell| {
                             let mut lines = Vec::new();
-                            blocks(children(cell), &mut lines);
+                            blocks(children(cell), files, &mut lines);
                             lines
                                 .iter()
                                 .map(|line| line.trim())
@@ -98,12 +194,27 @@ fn blocks(nodes: &[Value], out: &mut Vec<String>) {
                 }
             }
             "rule" => {}
-            "mediaSingle" | "mediaGroup" | "media" => out.push("[attachment]".to_owned()),
+            "mediaSingle" | "mediaGroup" => {
+                for child in children(node) {
+                    let mut line = String::new();
+                    if kind(child) == "media" {
+                        push_media(child, files, &mut line);
+                    } else {
+                        push_inline(children(child), files, &mut line);
+                    }
+                    out.push(line);
+                }
+            }
+            "media" => {
+                let mut line = String::new();
+                push_media(node, files, &mut line);
+                out.push(line);
+            }
             _ if node.get("content").is_some() => {
-                blocks(children(node), out);
+                blocks(children(node), files, out);
                 continue;
             }
-            _ => out.push(inline(slice::from_ref(node))),
+            _ => out.push(inline(slice::from_ref(node), files)),
         }
         out.push(String::new());
     }
@@ -111,7 +222,7 @@ fn blocks(nodes: &[Value], out: &mut Vec<String>) {
 
 /// Appends a list's items, `depth` levels in. Slack's parser reads indented
 /// items as nested, so each level adds four spaces.
-fn list(node: &Value, depth: usize, out: &mut Vec<String>) {
+fn list(node: &Value, depth: usize, files: &Files, out: &mut Vec<String>) {
     let ordered = kind(node) == "orderedList";
     let start = node
         .pointer("/attrs/order")
@@ -127,11 +238,11 @@ fn list(node: &Value, depth: usize, out: &mut Vec<String>) {
         let mut first = true;
         for child in children(item) {
             if matches!(kind(child), "bulletList" | "orderedList") {
-                list(child, depth.saturating_add(1), out);
+                list(child, depth.saturating_add(1), files, out);
                 continue;
             }
             let mut lines = Vec::new();
-            blocks(slice::from_ref(child), &mut lines);
+            blocks(slice::from_ref(child), files, &mut lines);
             for line in lines.iter().filter(|line| !line.trim().is_empty()) {
                 if first {
                     out.push(format!("{indent}{marker} {line}"));
@@ -144,19 +255,19 @@ fn list(node: &Value, depth: usize, out: &mut Vec<String>) {
     }
 }
 
-fn inline(nodes: &[Value]) -> String {
+fn inline(nodes: &[Value], files: &Files) -> String {
     let mut out = String::new();
-    push_inline(nodes, &mut out);
+    push_inline(nodes, files, &mut out);
     out
 }
 
-fn push_inline(nodes: &[Value], out: &mut String) {
+fn push_inline(nodes: &[Value], files: &Files, out: &mut String) {
     for node in nodes {
-        push_inline_node(node, out);
+        push_inline_node(node, files, out);
     }
 }
 
-fn push_inline_node(node: &Value, out: &mut String) {
+fn push_inline_node(node: &Value, files: &Files, out: &mut String) {
     match kind(node) {
         "text" => push_marked(node, out),
         "hardBreak" => out.push('\n'),
@@ -187,8 +298,30 @@ fn push_inline_node(node: &Value, out: &mut String) {
                 let _ = write!(out, "{}", at.strftime("%Y-%m-%d"));
             }
         }
-        _ => push_inline(children(node), out),
+        "mediaInline" => push_media(node, files, out),
+        _ => push_inline(children(node), files, out),
     }
+}
+
+/// A media node as an attachment reference, or as its `alt` text when it
+/// matches no attachment
+fn push_media(node: &Value, files: &Files, out: &mut String) {
+    if let Some(file) = files.find(node) {
+        out.push_str("<attachment:");
+        out.push_str(&file.id);
+        out.push('|');
+        push_escaped(out, &file.filename);
+        out.push('>');
+        return;
+    }
+    out.push('[');
+    push_escaped(
+        out,
+        attr(node, "alt")
+            .filter(|alt| !alt.trim().is_empty())
+            .unwrap_or("attachment"),
+    );
+    out.push(']');
 }
 
 /// A text node with its marks as mrkdwn markers. Spaces stay outside the
@@ -315,8 +448,12 @@ mod tests {
 
     fn inline_node(node: &Value) -> String {
         let mut out = String::new();
-        push_inline_node(node, &mut out);
+        push_inline_node(node, &Files::default(), &mut out);
         out
+    }
+
+    fn render(doc: &Value) -> String {
+        to_mrkdwn(doc, &Files::default())
     }
 
     /// A node of `kind` holding `content`.
@@ -373,7 +510,7 @@ mod tests {
             { "type": "mediaSingle", "content": [{ "type": "media", "attrs": { "id": "x" } }] },
         ]));
         assert_eq!(
-            to_mrkdwn(&description),
+            render(&description),
             "*Acceptance criteria*\n\n\
              Store *every* contact in `user_contacts`, see <https://example.test/spec?a=1&amp;b=2|the spec>.\n\n\
              1. Normalize phones\n    • LV: +371\n2. Keep the newest email\n\n\
@@ -392,7 +529,7 @@ mod tests {
             ]))]},
             paragraph(json!([text("a < b & c")])),
         ]));
-        let blocks = mrkdwn::parse(&to_mrkdwn(&description));
+        let blocks = mrkdwn::parse(&render(&description));
         assert!(matches!(
             blocks.as_slice(),
             [
@@ -403,7 +540,7 @@ mod tests {
             ]
         ));
         assert_eq!(
-            mrkdwn::plain(&to_mrkdwn(&description)),
+            mrkdwn::plain(&render(&description)),
             "1. Question ◦ Answer a < b & c"
         );
     }
@@ -433,13 +570,157 @@ mod tests {
             { "type": "tableRow", "content": [cell("Country"), cell("Prefix")] },
             { "type": "tableRow", "content": [cell("LV"), cell("+371")] },
         ]}]));
-        assert_eq!(to_mrkdwn(&table), "Country | Prefix\nLV | +371");
+        assert_eq!(render(&table), "Country | Prefix\nLV | +371");
     }
 
     #[test]
     fn an_empty_document_is_empty() {
-        assert_eq!(to_mrkdwn(&doc(json!([paragraph(json!([]))]))), "");
-        assert_eq!(to_mrkdwn(&Value::Null), "");
+        assert_eq!(render(&doc(json!([paragraph(json!([]))]))), "");
+        assert_eq!(render(&Value::Null), "");
+    }
+
+    fn attachment(id: &str, filename: &str, mime_type: &str) -> Attachment {
+        Attachment {
+            id: id.to_owned(),
+            filename: filename.to_owned(),
+            mime_type: mime_type.to_owned(),
+            size: 2048,
+            url: format!("https://example.test/rest/api/3/attachment/content/{id}"),
+        }
+    }
+
+    /// `shot.png` twice, the newer as 10003, and `api.json`, whose Media
+    /// Services id is known
+    fn files() -> Files {
+        Files::new(
+            vec![
+                attachment("10001", "shot.png", "image/png"),
+                attachment("10002", "api.json", "application/json"),
+                attachment("10003", "shot.png", "image/png"),
+                attachment("10004", "unused & old.txt", "text/plain"),
+            ],
+            HashMap::from([("media-json".to_owned(), "10002".to_owned())]),
+        )
+    }
+
+    fn media(attrs: Value) -> Value {
+        let mut node = json!({ "type": "media" });
+        node["attrs"] = attrs;
+        node
+    }
+
+    #[rstest]
+    #[case::newest_file_named_by_alt(
+        json!({ "type": "file", "id": "media-shot", "alt": "shot.png", "collection": "" }),
+        "<attachment:10003|shot.png>"
+    )]
+    #[case::known_media_id_without_alt(
+        json!({ "type": "file", "id": "media-json", "collection": "" }),
+        "<attachment:10002|api.json>"
+    )]
+    #[case::media_id_wins_over_alt(
+        json!({ "type": "file", "id": "media-json", "alt": "shot.png" }),
+        "<attachment:10002|api.json>"
+    )]
+    #[case::unmatched_keeps_alt(
+        json!({ "type": "file", "id": "media-gone", "alt": "gone <1>.png" }),
+        "[gone &lt;1&gt;.png]"
+    )]
+    #[case::unmatched_without_alt(json!({ "type": "file", "id": "media-gone" }), "[attachment]")]
+    #[case::external_is_not_an_attachment(
+        json!({ "type": "external", "url": "https://example.test/shot.png", "alt": "shot.png" }),
+        "[shot.png]"
+    )]
+    fn media_single_refers_to_its_attachment(#[case] attrs: Value, #[case] expected: &str) {
+        let description = doc(json!([node("mediaSingle", json!([media(attrs)]))]));
+        assert_eq!(to_mrkdwn(&description, &files()), expected);
+    }
+
+    #[test]
+    fn a_caption_keeps_its_text_below_the_image() {
+        let description = doc(json!([node(
+            "mediaSingle",
+            json!([
+                media(json!({ "type": "file", "id": "media-json" })),
+                node("caption", json!([text("Before the fix")])),
+            ])
+        )]));
+        assert_eq!(
+            to_mrkdwn(&description, &files()),
+            "<attachment:10002|api.json>\nBefore the fix"
+        );
+    }
+
+    #[test]
+    fn media_group_puts_each_file_on_its_own_line() {
+        let description = doc(json!([node(
+            "mediaGroup",
+            json!([
+                media(json!({ "type": "file", "id": "a", "alt": "shot.png" })),
+                media(json!({ "type": "file", "id": "b" })),
+            ])
+        )]));
+        let blocks = mrkdwn::parse(&to_mrkdwn(&description, &files()));
+        assert_eq!(
+            blocks,
+            [
+                mrkdwn::Block::Attachment {
+                    id: "10003".to_owned(),
+                    label: "shot.png".to_owned(),
+                },
+                mrkdwn::Block::Line(vec![mrkdwn::Span::Text {
+                    text: "[attachment]".to_owned(),
+                    style: mrkdwn::Style::default(),
+                }]),
+            ]
+        );
+    }
+
+    #[test]
+    fn media_in_a_list_item_stays_a_block_and_inline_media_a_link() {
+        let description = doc(json!([{ "type": "bulletList", "content": [
+            item(json!([
+                paragraph(json!([text("Screenshot:")])),
+                node("mediaSingle", json!([media(json!({ "type": "file", "id": "x", "alt": "shot.png" }))])),
+            ])),
+            item(json!([paragraph(json!([
+                text("Docs: "),
+                { "type": "mediaInline", "attrs": { "type": "file", "id": "media-json", "collection": "" } },
+            ]))])),
+        ]}]));
+        let files = files();
+        let text = to_mrkdwn(&description, &files);
+        assert_eq!(
+            text,
+            "• Screenshot:\n    <attachment:10003|shot.png>\n• Docs: <attachment:10002|api.json>"
+        );
+        assert!(matches!(
+            mrkdwn::parse(&text).as_slice(),
+            [
+                mrkdwn::Block::Item { .. },
+                mrkdwn::Block::Attachment { .. },
+                mrkdwn::Block::Item { .. },
+            ]
+        ));
+        let used: Vec<String> = files.into_used().into_iter().map(|file| file.id).collect();
+        assert_eq!(used, ["10002", "10003"]);
+    }
+
+    #[rstest]
+    #[case::named_by_alt(json!({ "type": "file", "id": "m", "alt": "api.json" }), false)]
+    #[case::known_media_id(json!({ "type": "file", "id": "media-json" }), false)]
+    #[case::inline_without_alt(json!({ "type": "file", "id": "m" }), true)]
+    #[case::alt_names_no_attachment(json!({ "type": "file", "id": "m", "alt": "x.png" }), true)]
+    #[case::alt_names_two_attachments(json!({ "type": "file", "id": "m", "alt": "shot.png" }), true)]
+    #[case::external(json!({ "type": "external", "url": "https://example.test/x.png" }), false)]
+    fn media_ids_are_needed_only_for_files_alt_cannot_name(
+        #[case] attrs: Value,
+        #[case] expected: bool,
+    ) {
+        let comment = doc(json!([paragraph(json!([
+            { "type": "mediaInline", "attrs": attrs },
+        ]))]));
+        assert_eq!(files().needs_media_ids(&comment), expected);
     }
 
     #[rstest]
