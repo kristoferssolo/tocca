@@ -11,6 +11,8 @@ mod time;
 mod title_bar;
 mod view;
 
+#[cfg(feature = "server")]
+use crate::backend;
 use crate::{
     api::{self, Inbox, StandupDraft},
     domain::{Action, ContextStatus, NoteId, Thread, ThreadId, ThreadState},
@@ -250,8 +252,12 @@ impl AppState {
 
     /// Shows `section` and closes the search.
     fn show(mut self, section: Section) {
-        self.section.set(section);
-        self.query.set(None);
+        if *self.section.peek() != section {
+            self.section.set(section);
+        }
+        if self.query.peek().is_some() {
+            self.query.set(None);
+        }
     }
 
     fn toggle_search(mut self) {
@@ -309,7 +315,9 @@ impl AppState {
     fn finish(mut self, result: Result<Inbox, ServerFnError>) -> bool {
         match result {
             Ok(inbox) => {
-                self.notice.set(None);
+                if self.notice.peek().is_some() {
+                    self.notice.set(None);
+                }
                 self.receive(inbox);
                 true
             }
@@ -511,7 +519,7 @@ fn Shell(inbox: Inbox) -> Element {
     use_future(move || async move {
         #[cfg(feature = "server")]
         {
-            let backend = crate::backend::shared().await;
+            let backend = backend::shared().await;
             loop {
                 let since = state.inbox.peek().revision;
                 let Some(inbox) = backend.wait_for_next_change(since).await else {
@@ -555,15 +563,13 @@ mod tests {
     use crate::{
         api::SourceStatus,
         domain::{
-            Checks, Context, Message, Person, PrRole, PrState, PullRequest, ReviewDecision,
-            Staging, StatusCategory, ThreadContext, Ticket, TicketKey, Turn,
+            Checks, Context, Discussion, Message, Person, PrRole, PrState, PullRequest, Relations,
+            ReviewDecision, Staging, StatusCategory, ThreadContext, Ticket, TicketKey, Turn,
         },
     };
     use claims::assert_ok;
     use dioxus::core::Mutations;
     use std::{
-        cell::RefCell,
-        rc::Rc,
         sync::Arc,
         time::{Duration, Instant},
     };
@@ -606,8 +612,8 @@ mod tests {
                                 category: StatusCategory::InProgress,
                                 url: format!("https://jira.example.test/browse/OPS-{idx}"),
                                 updated_at: at,
-                                discussion: crate::domain::Discussion::default(),
-                                relations: crate::domain::Relations::default(),
+                                discussion: Discussion::default(),
+                                relations: Relations::default(),
                             }),
                             turn: Turn::Mine,
                             manual: None,

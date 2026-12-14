@@ -9,12 +9,12 @@ use crate::{
         detail::{Composer, ContextPanel, StandupPanel},
         icons::{Glyph, Icon},
         time, use_replay,
-        view::{self, Groups, Section, Tab},
+        view::{self, Groups, SearchQuery, Section, Tab},
     },
 };
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
-use std::{cmp::Reverse, sync::Arc};
+use std::{cmp::Reverse, iter, sync::Arc};
 
 #[component]
 pub fn Outline() -> Element {
@@ -23,42 +23,30 @@ pub fn Outline() -> Element {
     // Arc<[Arc<Thread>]> pointer, skipping Groups::of and the re-render.
     let threads = use_memo(move || Arc::clone(&state.inbox.read().threads));
     let groups = use_memo(move || Groups::of(&threads.read()));
+    let active_query = use_memo(move || state.query.read().as_deref().and_then(SearchQuery::new));
     let groups = groups.read();
     let section = (state.section)();
-    let query = state
-        .query
-        .read()
-        .clone()
-        .filter(|query| !query.trim().is_empty());
-    let shown: Vec<Arc<Thread>> = query.as_deref().map_or_else(
+    let query = active_query.read();
+    let shown: Vec<Arc<Thread>> = query.as_ref().map_or_else(
         || groups.section(section).to_vec(),
         |query| {
             let mut found: Vec<Arc<Thread>> = threads
                 .read()
                 .iter()
-                .filter(|thread| view::matches(thread, query))
+                .filter(|thread| query.matches(thread))
                 .cloned()
                 .collect();
             found.sort_by_key(|thread| Reverse(thread.updated_at));
             found
         },
     );
-    let fresh: Vec<bool> = {
-        let seen = state.todo_seen.read();
-        shown
-            .iter()
-            .map(|thread| {
-                view::asks(thread) && seen.as_ref().is_some_and(|seen| seen.is_unopened(thread))
-            })
-            .collect()
-    };
-    let (title, list_id) = match &query {
+    let (title, list_id) = match &*query {
         Some(_) => ("Results", "results"),
         None => (section.title(), section.title()),
     };
     let count = shown.len();
     let pop = use_replay(count).class("pop-a", "pop-b");
-    let empty = match (&query, section) {
+    let empty = match (&*query, section) {
         (Some(_), _) => "No matching work",
         (None, Section::Inbox) => "Nothing needs you.",
         (None, _) => "Nothing here.",
@@ -74,28 +62,18 @@ pub fn Outline() -> Element {
             }
             SearchBar {}
             Notices {}
-            if *state.standup.read() != Standup::Closed {
-                StandupPanel { standup: state.standup.read().clone() }
-            }
-            if (state.composing)() {
-                div { class: "mb-3 flex px-1",
-                    Composer { target: None }
-                }
-            }
+            StandupSlot {}
+            ComposerSlot {}
             // A one-item keyed list, so switching sections mounts a new list
             // that the row motion treats as fresh instead of animating every
             // row out and in.
-            for id in std::iter::once(list_id) {
+            for id in iter::once(list_id) {
                 ul {
                     key: "{id}",
                     class: "relative",
                     "data-motion-list": "{id}",
-                    for (thread, fresh) in shown.iter().zip(fresh.iter()) {
-                        WorkItem {
-                            key: "{thread.id}",
-                            thread: Arc::clone(thread),
-                            fresh: *fresh,
-                        }
+                    for thread in &shown {
+                        WorkItem { key: "{thread.id}", thread: Arc::clone(thread) }
                     }
                 }
             }
@@ -112,6 +90,31 @@ pub fn Outline() -> Element {
     }
 }
 
+#[component]
+fn StandupSlot() -> Element {
+    let state = use_context::<AppState>();
+    let standup = state.standup.read();
+    if *standup == Standup::Closed {
+        return rsx! {};
+    }
+    rsx! {
+        StandupPanel { standup: standup.clone() }
+    }
+}
+
+#[component]
+fn ComposerSlot() -> Element {
+    let state = use_context::<AppState>();
+    if !(state.composing)() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "mb-3 flex px-1",
+            Composer { target: None }
+        }
+    }
+}
+
 /// The section's title and count, the switch to Todo or back, and the tools.
 #[component]
 fn Header(
@@ -123,14 +126,15 @@ fn Header(
 ) -> Element {
     let state = use_context::<AppState>();
     let section = (state.section)();
+    let search_open = use_memo(move || state.query.read().is_some())();
+    let drafting = use_memo(move || *state.standup.read() == Standup::Drafting)();
     let new_count = {
         let seen = state.todo_seen.read();
         todo.iter()
             .filter(|thread| seen.as_ref().is_some_and(|seen| seen.is_new(thread)))
             .count()
     };
-    let todo_ids: Vec<ThreadId> = todo.iter().map(|thread| thread.id.clone()).collect();
-    let drafting = *state.standup.read() == Standup::Drafting;
+    let todo_count = todo.len();
     let standup_label = if drafting {
         "Drafting standup…"
     } else {
@@ -149,19 +153,16 @@ fn Header(
                         onclick: move |_| state.show(Section::Inbox),
                         "My work"
                     }
-                } else if !todo_ids.is_empty() {
+                } else if todo_count > 0 {
                     button {
                         r#type: "button",
                         class: "btn-text",
                         class: if new_count > 0 { "new-count text-blue hover:text-blue" },
-                        onclick: move |_| {
-                            state.show(Section::Todo);
-                            state.open_todo(&todo_ids);
-                        },
+                        onclick: move |_| open_todo_section(&state, &todo),
                         if new_count > 0 {
                             "{new_count} new"
                         } else {
-                            "Todo {todo_ids.len()}"
+                            "Todo {todo_count}"
                         }
                     }
                 }
@@ -194,13 +195,19 @@ fn Header(
                     "data-tip": "Search",
                     "data-tip-side": "bottom",
                     aria_label: "Search work",
-                    aria_pressed: state.query.read().is_some(),
+                    aria_pressed: search_open,
                     onclick: move |_| state.toggle_search(),
                     Icon { glyph: Glyph::Search }
                 }
             }
         }
     }
+}
+
+fn open_todo_section(state: &AppState, todo: &[Arc<Thread>]) {
+    let todo_ids: Vec<ThreadId> = todo.iter().map(|thread| thread.id.clone()).collect();
+    state.show(Section::Todo);
+    state.open_todo(&todo_ids);
 }
 
 /// Filters every section by title, key, person, or text. Escape closes it.
@@ -269,14 +276,19 @@ fn Notices() -> Element {
 
 /// A work item: one dense line that expands in place into its contexts.
 #[component]
-fn WorkItem(thread: Arc<Thread>, fresh: bool) -> Element {
+fn WorkItem(thread: Arc<Thread>) -> Element {
     let state = use_context::<AppState>();
     let expanded_id = thread.id.clone();
     // Rows are keyed by thread id, so a memo per row means expanding one item
     // re-renders only that row.
     let expanded = use_memo(move || state.expanded.read().contains(&expanded_id))();
+    let has_ask = view::asks(&thread);
     let now = Timestamp::now();
-    let next = view::next_step(&thread, now, &TimeZone::system());
+    let next = if is_marked(thread.state) {
+        view::next_step(&thread, now, &TimeZone::system())
+    } else {
+        view::next_step(&thread, now, &TimeZone::UTC)
+    };
     let age = time::age(thread.updated_at, now);
     let key = view::key(&thread);
     let icons = view::row_icons(&thread);
@@ -296,9 +308,8 @@ fn WorkItem(thread: Arc<Thread>, fresh: bool) -> Element {
                         Icon { glyph: Glyph::ChevronRight }
                     }
                     span { class: "work-title",
-                        if fresh {
-                            span { class: "new-dot", "aria-hidden": "true" }
-                            span { class: "sr-only", "New: " }
+                        if has_ask {
+                            FreshDot { thread: Arc::clone(&thread) }
                         }
                         "{thread.title}"
                     }
@@ -402,6 +413,25 @@ const fn is_marked(state: ThreadState) -> bool {
     )
 }
 
+/// Unopened indicator for a work item with an active ask, isolated from
+/// `Outline` and `WorkItem` so clearing a Todo dot never re-renders the list.
+#[component]
+fn FreshDot(thread: Arc<Thread>) -> Element {
+    let state = use_context::<AppState>();
+    let unopened = state
+        .todo_seen
+        .read()
+        .as_ref()
+        .is_some_and(|seen| seen.is_unopened(&thread));
+    if !unopened {
+        return rsx! {};
+    }
+    rsx! {
+        span { class: "new-dot", "aria-hidden": "true" }
+        span { class: "sr-only", "New: " }
+    }
+}
+
 /// An expanded item: side tabs when it has more than one source, the open
 /// tab's conversation, and a note composer with Start, Snooze, and Settle.
 #[component]
@@ -418,11 +448,22 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
     let tab_id = |tab: &Tab| format!("tab-{}-{}", thread.id, tab.key);
     let active_tab = tabs.get(active);
     let labelled_by = active_tab.filter(|_| multi).map(tab_id);
-    let contexts: Vec<usize> = active_tab.map_or_else(Vec::new, |tab| tab.contexts.clone());
-    let tab_ids: Vec<(String, String)> = tabs
+    let contexts: Vec<(usize, String)> = active_tab.map_or_default(|tab| {
+        tab.contexts
+            .iter()
+            .filter_map(|&index| {
+                thread
+                    .contexts
+                    .get(index)
+                    .map(|context| (index, view::context_key(&context.context)))
+            })
+            .collect()
+    });
+    let tab_ids: Arc<[(String, String)]> = tabs
         .iter()
         .map(|tab| (tab.key.clone(), tab_id(tab)))
         .collect();
+    let saved_order: Option<Arc<[String]>> = saved.map(Arc::from);
     let asks = view::asks(&thread);
     rsx! {
         div { id: "{id}", class: "work-detail",
@@ -442,8 +483,8 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                                 panel: format!("{id}-panel"),
                                 selected: index == active,
                                 index,
-                                all: tab_ids.clone(),
-                                saved: saved.clone(),
+                                all: Arc::clone(&tab_ids),
+                                saved: saved_order.clone(),
                                 dragging,
                             }
                         }
@@ -455,16 +496,13 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                         class: "work-panel",
                         role: if multi { "tabpanel" },
                         aria_labelledby: labelled_by,
-                        for index in contexts {
-                            if let Some(context) = thread.contexts.get(index) {
-                                ContextPanel {
-                                    key: "{view::context_key(&context.context)}",
-                                    context: context.context.clone(),
-                                    turn: context.turn,
-                                    manual: context.manual,
-                                    action: view::context_action(&context.context, &thread.actions).cloned(),
-                                    show_icon: !multi,
-                                }
+                        for (index, context_key) in contexts {
+                            ContextPanel {
+                                key: "{context_key}",
+                                thread: Arc::clone(&thread),
+                                index,
+                                context_key,
+                                show_icon: !multi,
                             }
                         }
                     }
@@ -542,8 +580,8 @@ fn TabButton(
     panel: String,
     selected: bool,
     index: usize,
-    all: Vec<(String, String)>,
-    saved: Option<Vec<String>>,
+    all: Arc<[(String, String)]>,
+    saved: Option<Arc<[String]>>,
     dragging: Signal<Option<String>>,
 ) -> Element {
     let state = use_context::<AppState>();
@@ -552,7 +590,7 @@ fn TabButton(
     let drag_key = tab.key.clone();
     let drop_key = tab.key.clone();
     let drop_thread = thread.clone();
-    let drop_all = all.clone();
+    let drop_all = Arc::clone(&all);
     let drop_saved = saved.clone();
     let mut dragging_now = dragging;
     let is_dragged = dragging.read().as_deref() == Some(tab.key.as_str());
@@ -695,7 +733,7 @@ fn Footer(waiting: usize, snoozed: usize, settled: usize) -> Element {
     let state = use_context::<AppState>();
     let sources = use_memo(move || state.inbox.read().sources.clone());
     let section = (state.section)();
-    let searching = state.query.read().is_some();
+    let searching = use_memo(move || state.query.read().is_some())();
     let sources = sources.read();
     let sync = view::sync_label(&sources, (state.syncing)(), Timestamp::now());
     let sync_errors = view::sync_errors(&sources);

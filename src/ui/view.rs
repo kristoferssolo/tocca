@@ -15,7 +15,8 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    fmt::Write,
     mem::{Discriminant, discriminant},
     sync::Arc,
 };
@@ -98,17 +99,27 @@ pub struct RowIcon {
 /// one icon, which is lit when any of them is the user's move.
 #[must_use]
 pub fn row_icons(thread: &Thread) -> Vec<RowIcon> {
-    let mut icons: Vec<(Discriminant<Context>, RowIcon)> = Vec::new();
+    let mut kinds: [Option<Discriminant<Context>>; 4] = [None; 4];
+    let mut icons: Vec<RowIcon> = Vec::with_capacity(thread.contexts.len().min(4));
     for thread_context in &thread.contexts {
         let mine = thread_context.turn == Turn::Mine;
         let kind = discriminant(&thread_context.context);
-        match icons.iter_mut().find(|(seen, _)| *seen == kind) {
-            Some((_, icon)) if mine && !icon.mine => *icon = row_icon(thread_context, mine),
+        let existing = kinds
+            .iter()
+            .take(icons.len())
+            .position(|seen| *seen == Some(kind));
+        match existing.and_then(|index| icons.get_mut(index)) {
+            Some(icon) if mine && !icon.mine => *icon = row_icon(thread_context, mine),
             Some(_) => {}
-            None => icons.push((kind, row_icon(thread_context, mine))),
+            None => {
+                if let Some(slot) = kinds.get_mut(icons.len()) {
+                    *slot = Some(kind);
+                }
+                icons.push(row_icon(thread_context, mine));
+            }
         }
     }
-    icons.into_iter().map(|(_, icon)| icon).collect()
+    icons
 }
 
 fn row_icon(context: &ThreadContext, mine: bool) -> RowIcon {
@@ -278,7 +289,10 @@ impl TodoSeen {
 
     /// Forgets opened threads that are no longer in `todo`.
     pub fn keep_only<'a>(&mut self, todo: impl IntoIterator<Item = &'a ThreadId>) {
-        let todo: std::collections::HashSet<&ThreadId> = todo.into_iter().collect();
+        if self.threads.is_empty() {
+            return;
+        }
+        let todo: HashSet<&ThreadId> = todo.into_iter().collect();
         self.threads.retain(|id, _| todo.contains(id));
     }
 }
@@ -362,7 +376,9 @@ impl Groups {
         groups
             .inbox
             .sort_by_key(|thread| Reverse(thread.updated_at));
-        groups.todo.sort_by_key(|thread| Reverse(asked_at(thread)));
+        groups
+            .todo
+            .sort_by_cached_key(|thread| Reverse(asked_at(thread)));
         groups
             .waiting
             .sort_by_key(|thread| Reverse(thread.updated_at));
@@ -504,7 +520,21 @@ pub fn blocked_by<'a>(tickets: impl IntoIterator<Item = &'a Ticket>) -> Option<S
         }
     }
     let wording = wording?;
-    Some(format!("{} {}", sentence_case(wording), keys.join(", ")))
+    let mut out = String::with_capacity(
+        wording
+            .len()
+            .saturating_add(1)
+            .saturating_add(keys.len().saturating_mul(10)),
+    );
+    push_sentence_case(&mut out, wording);
+    out.push(' ');
+    for (index, key) in keys.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(key);
+    }
+    Some(out)
 }
 
 /// The tickets of `thread` that wait on a ticket that is not done
@@ -523,10 +553,19 @@ pub fn thread_blocked_by(thread: &Thread) -> Option<String> {
 
 /// `is blocked by` becomes `Is blocked by`.
 fn sentence_case(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    push_sentence_case(&mut out, text);
+    out
+}
+
+fn push_sentence_case(out: &mut String, text: &str) {
     let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
+    if let Some(first) = chars.next() {
+        for upper in first.to_uppercase() {
+            out.push(upper);
+        }
+        out.push_str(chars.as_str());
+    }
 }
 
 /// One line of a ticket's relations: how they relate, then the tickets.
@@ -621,6 +660,9 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
             contexts: vec![index],
         });
     }
+    if tabs.len() <= 1 {
+        return tabs;
+    }
     let first_context = |tab: &Tab| {
         tab.contexts
             .first()
@@ -631,10 +673,11 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
         let label = long_label(first_context(tab)?);
         Some((label.clone(), label))
     });
-    let linked = linked_pull_requests(thread);
+    let mut linked: Option<Vec<(&str, u64)>> = None;
     relabel_shared(&mut tabs, |tab| match first_context(tab)? {
         Context::Slack(slack) => {
-            let numbers = slack_pull_requests(slack, &linked);
+            let linked = linked.get_or_insert_with(|| linked_pull_requests(thread));
+            let numbers = slack_pull_requests(slack, linked);
             let detail = if numbers.is_empty() {
                 opening(slack)?
             } else {
@@ -649,9 +692,24 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
     tabs
 }
 
+fn has_duplicate_labels(tabs: &[Tab]) -> bool {
+    for (index, tab) in tabs.iter().enumerate() {
+        if tabs
+            .get(index.saturating_add(1)..)
+            .is_some_and(|rest| rest.iter().any(|other| other.label == tab.label))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Numbers the second and later tabs of each label that is still shared,
 /// such as `Release notes (2)`.
 fn number_shared(tabs: &mut [Tab]) {
+    if !has_duplicate_labels(tabs) {
+        return;
+    }
     let labels: Vec<String> = tabs.iter().map(|tab| tab.label.clone()).collect();
     for (index, tab) in tabs.iter_mut().enumerate() {
         let before = labels
@@ -669,7 +727,10 @@ fn number_shared(tabs: &mut [Tab]) {
 
 /// Renames each tab whose label another tab shares to the `(label, title)`
 /// that `rename` gives.
-fn relabel_shared(tabs: &mut [Tab], rename: impl Fn(&Tab) -> Option<(String, String)>) {
+fn relabel_shared(tabs: &mut [Tab], mut rename: impl FnMut(&Tab) -> Option<(String, String)>) {
+    if !has_duplicate_labels(tabs) {
+        return;
+    }
     let labels: Vec<String> = tabs.iter().map(|tab| tab.label.clone()).collect();
     for tab in tabs.iter_mut() {
         if labels.iter().filter(|label| **label == tab.label).count() < 2 {
@@ -697,33 +758,28 @@ fn linked_pull_requests(thread: &Thread) -> Vec<(&str, u64)> {
 /// The numbers of the pull requests a Slack thread links to, those of
 /// `linked` first and only them when there are any, such as `515, 122`.
 fn slack_pull_requests(slack: &SlackThread, linked: &[(&str, u64)]) -> String {
-    let mut found: Vec<(String, u64)> = Vec::new();
+    let mut found: Vec<(&str, u64)> = Vec::new();
     for message in &slack.messages {
         for word in message.text.split(['<', '>', '|', ' ', '\n', '(', ')']) {
             if let Some((repo, number)) = pull_request_url(word)
-                && !found
-                    .iter()
-                    .any(|(known, seen)| known == repo && *seen == number)
+                && !found.contains(&(repo, number))
             {
-                found.push((repo.to_owned(), number));
+                found.push((repo, number));
             }
         }
     }
-    let in_thread: Vec<u64> = found
-        .iter()
-        .filter(|(repo, number)| linked.contains(&(repo.as_str(), *number)))
-        .map(|(_, number)| *number)
-        .collect();
-    let numbers = if in_thread.is_empty() {
-        found.iter().map(|(_, number)| *number).collect()
-    } else {
-        in_thread
-    };
-    numbers
-        .iter()
-        .map(u64::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
+    let any_linked = found.iter().any(|entry| linked.contains(entry));
+    let mut out = String::new();
+    for (repo, number) in found {
+        if any_linked && !linked.contains(&(repo, number)) {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        let _ = write!(out, "{number}");
+    }
+    out
 }
 
 /// How a Slack thread starts, cut to a few words
@@ -734,11 +790,11 @@ fn opening(slack: &SlackThread) -> Option<String> {
     if text.is_empty() {
         return None;
     }
-    if text.chars().count() <= OPENING_CHARS {
+    let Some((cut, _)) = text.char_indices().nth(OPENING_CHARS) else {
         return Some(text.to_owned());
-    }
-    let cut: String = text.chars().take(OPENING_CHARS).collect();
-    Some(format!("{}…", cut.trim_end()))
+    };
+    let prefix = text.get(..cut).unwrap_or(text).trim_end();
+    Some(format!("{prefix}…"))
 }
 
 /// `tabs` in the user's saved order: tabs it names first, in its order, then
@@ -899,6 +955,12 @@ pub fn folded_len(blocks: &[Block]) -> Option<usize> {
 /// mention.
 #[must_use]
 pub fn mention_parts<'a>(text: &'a str, names: &[String]) -> Vec<(&'a str, bool)> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if names.is_empty() || !text.contains('@') {
+        return vec![(text, false)];
+    }
     let mut parts = Vec::new();
     let mut consumed = 0_usize;
     for (at, _) in text.match_indices('@') {
@@ -937,6 +999,9 @@ pub fn mention_parts<'a>(text: &'a str, names: &[String]) -> Vec<(&'a str, bool)
 
 /// Whether `rest` starts with the whole of `name`, in any case
 fn mentions(rest: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
     let (Some(candidate), Some(after)) = (rest.get(..name.len()), rest.get(name.len()..)) else {
         return false;
     };
@@ -944,7 +1009,14 @@ fn mentions(rest: &str, name: &str) -> bool {
         .chars()
         .next()
         .is_some_and(|next| next.is_alphanumeric() || matches!(next, '_' | '-'));
-    !name.is_empty() && !continues && candidate.to_lowercase() == name.to_lowercase()
+    if continues {
+        return false;
+    }
+    if name.is_ascii() {
+        candidate.eq_ignore_ascii_case(name)
+    } else {
+        candidate.to_lowercase() == name.to_lowercase()
+    }
 }
 
 /// Where a context lives, for the line above its conversation.
@@ -1048,43 +1120,91 @@ fn pull_request_step(pr: &PullRequest) -> String {
     }
 }
 
+/// A normalized search query that can be matched against many threads without
+/// re-lowercasing the query or allocating per field for ASCII searches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchQuery {
+    needle: String,
+    ascii: bool,
+    may_match_pr_number: bool,
+}
+
+impl SearchQuery {
+    /// Returns `None` when `query` is blank.
+    #[must_use]
+    pub fn new(query: &str) -> Option<Self> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let needle = trimmed.to_lowercase();
+        let ascii = needle.is_ascii();
+        let may_match_pr_number = needle
+            .as_bytes()
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || *byte == b'#');
+        Some(Self {
+            needle,
+            ascii,
+            may_match_pr_number,
+        })
+    }
+
+    fn contains(&self, text: &str) -> bool {
+        if self.ascii {
+            let needle = self.needle.as_bytes();
+            text.as_bytes()
+                .windows(needle.len())
+                .any(|window| window.eq_ignore_ascii_case(needle))
+        } else {
+            text.to_lowercase().contains(&self.needle)
+        }
+    }
+
+    /// Whether `thread` mentions this query, ignoring case, in its title,
+    /// project, keys, people, or text.
+    #[must_use]
+    pub fn matches(&self, thread: &Thread) -> bool {
+        let found = |text: &str| self.contains(text);
+        let in_messages = |messages: &[Message]| {
+            messages
+                .iter()
+                .any(|message| found(&message.author.name) || found(&message.text))
+        };
+        found(&thread.title)
+            || thread.project.as_deref().is_some_and(found)
+            || thread
+                .contexts
+                .iter()
+                .any(|context| match &context.context {
+                    Context::Ticket(ticket) => {
+                        found(ticket.key.as_str())
+                            || found(&ticket.summary)
+                            || found(&ticket.discussion.description)
+                            || in_messages(&ticket.discussion.comments)
+                    }
+                    Context::PullRequest(pr) => {
+                        (self.may_match_pr_number && found(&format!("#{}", pr.number)))
+                            || found(&pr.repo)
+                            || found(&pr.title)
+                            || found(&pr.description)
+                            || found(&pr.author.name)
+                            || in_messages(&pr.unanswered)
+                    }
+                    Context::Slack(slack) => {
+                        found(&slack.channel_name) || in_messages(&slack.messages)
+                    }
+                    Context::Note(note) => found(&note.text),
+                })
+    }
+}
+
 /// Whether `thread` mentions `query`, ignoring case, in its title, project,
 /// keys, people, or text.
+#[cfg(test)]
 #[must_use]
 pub fn matches(thread: &Thread, query: &str) -> bool {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return true;
-    }
-    let found = |text: &str| text.to_lowercase().contains(&query);
-    let in_messages = |messages: &[Message]| {
-        messages
-            .iter()
-            .any(|message| found(&message.author.name) || found(&message.text))
-    };
-    found(&thread.title)
-        || thread.project.as_deref().is_some_and(found)
-        || thread
-            .contexts
-            .iter()
-            .any(|context| match &context.context {
-                Context::Ticket(ticket) => {
-                    found(ticket.key.as_str())
-                        || found(&ticket.summary)
-                        || found(&ticket.discussion.description)
-                        || in_messages(&ticket.discussion.comments)
-                }
-                Context::PullRequest(pr) => {
-                    found(&format!("#{}", pr.number))
-                        || found(&pr.repo)
-                        || found(&pr.title)
-                        || found(&pr.description)
-                        || found(&pr.author.name)
-                        || in_messages(&pr.unanswered)
-                }
-                Context::Slack(slack) => found(&slack.channel_name) || in_messages(&slack.messages),
-                Context::Note(note) => found(&note.text),
-            })
+    SearchQuery::new(query).is_none_or(|parsed| parsed.matches(thread))
 }
 
 /// The outline's sync status: `Syncing…` while a refresh runs or a source
@@ -1236,11 +1356,15 @@ impl Toast {
 mod tests {
     use super::*;
     use crate::{
-        domain::{NoteId, Person},
+        domain::{Discussion, NoteId, Person, Staging, TicketKey},
         fixtures,
     };
     use claims::{assert_ok, assert_some};
     use rstest::rstest;
+    use std::{
+        hint::black_box,
+        time::{Duration, Instant},
+    };
 
     fn ts(text: &str) -> Timestamp {
         assert_ok!(text.parse())
@@ -1711,7 +1835,7 @@ mod tests {
         #[case] text: &str,
         #[case] expected: Option<usize>,
     ) {
-        assert_eq!(folded_len(&crate::mrkdwn::parse(text)), expected);
+        assert_eq!(folded_len(&mrkdwn::parse(text)), expected);
     }
 
     #[rstest]
@@ -1886,7 +2010,7 @@ mod tests {
             .iter()
             .map(|context| context_key(&context.context))
             .collect();
-        let unique: std::collections::HashSet<&str> = keys.iter().map(String::as_str).collect();
+        let unique: HashSet<&str> = keys.iter().map(String::as_str).collect();
         assert_eq!(unique.len(), keys.len());
         assert!(keys.iter().any(|key| key.starts_with("ticket:")));
         assert!(keys.iter().any(|key| key.starts_with("pr:")));
@@ -1951,8 +2075,6 @@ mod tests {
     }
 
     fn bench_threads_200() -> Vec<Arc<Thread>> {
-        use crate::domain::{Person, Staging, StatusCategory, ThreadId, Ticket, TicketKey, Turn};
-
         let now = ts("2026-12-11T10:00:00Z");
         (1_u32..=200)
             .map(|idx| {
@@ -1985,8 +2107,8 @@ mod tests {
                                 category: StatusCategory::InProgress,
                                 url: format!("https://jira.example.test/browse/OPS-{idx}"),
                                 updated_at: at,
-                                discussion: crate::domain::Discussion::default(),
-                                relations: crate::domain::Relations::default(),
+                                discussion: Discussion::default(),
+                                relations: Relations::default(),
                             }),
                             turn: Turn::Mine,
                             manual: None,
@@ -2045,14 +2167,12 @@ mod tests {
     #[test]
     #[ignore = "manual performance benchmark"]
     fn benchmark_ui_view_200_threads() {
-        use std::time::{Duration, Instant};
-
         const ITERATIONS: usize = 500;
         let threads = bench_threads_200();
         let now = ts("2026-12-11T10:00:00Z");
 
         for _ in 0..20 {
-            std::hint::black_box(Groups::of(&threads));
+            black_box(Groups::of(&threads));
         }
 
         let mut groups_of = Vec::with_capacity(ITERATIONS);
@@ -2061,17 +2181,17 @@ mod tests {
             let g = Groups::of(&threads);
             groups_of.push(start.elapsed());
             assert_eq!(g.inbox.len(), 50);
-            std::hint::black_box(g);
+            black_box(g);
         }
 
         let mut row_prep_50 = Vec::with_capacity(ITERATIONS);
         for _ in 0..ITERATIONS {
             let start = Instant::now();
             for thread in threads.iter().take(50) {
-                std::hint::black_box(key(thread));
-                std::hint::black_box(row_icons(thread));
-                std::hint::black_box(next_step(thread, now, &TimeZone::UTC));
-                std::hint::black_box(tabs(thread));
+                black_box(key(thread));
+                black_box(row_icons(thread));
+                black_box(next_step(thread, now, &TimeZone::UTC));
+                black_box(tabs(thread));
             }
             row_prep_50.push(start.elapsed());
         }

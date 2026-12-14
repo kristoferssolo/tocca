@@ -5,7 +5,7 @@ use crate::{
     api::StandupDraft,
     domain::{
         Action, Context, ContextStatus, Discussion, Message, Note, SlackThread, StatusCategory,
-        ThreadId, Turn,
+        Thread, ThreadId, Turn,
     },
     mrkdwn::{self, Block, Span},
     ui::{
@@ -17,46 +17,49 @@ use crate::{
 };
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
+use std::sync::Arc;
 
 /// One context of an expanded item: where it lives and its status, then its
 /// conversation. `show_icon` marks the source when no tab names it.
 #[component]
 pub fn ContextPanel(
-    context: Context,
-    turn: Turn,
-    manual: Option<ContextStatus>,
-    action: Option<Action>,
+    thread: Arc<Thread>,
+    index: usize,
+    context_key: String,
     show_icon: bool,
 ) -> Element {
-    let icon = ContextIcon::for_context(&context);
+    let Some(thread_context) = thread.contexts.get(index) else {
+        return rsx! {};
+    };
+    let context = &thread_context.context;
+    let icon = ContextIcon::for_context(context);
     if let Context::Note(note) = context {
         return rsx! {
-            NoteRow { icon, note, show_icon }
+            NoteRow { icon, note: note.clone(), show_icon }
         };
     }
     let header = rsx! {
         ContextHeader {
             icon,
-            place: view::place(&context),
-            url: view::context_url(&context).map(ToOwned::to_owned),
-            context_key: view::context_key(&context),
-            status: view::status(&context),
-            manual,
-            done: turn == Turn::Done,
-            action,
+            place: view::place(context),
+            url: view::context_url(context).map(ToOwned::to_owned),
+            context_key: context_key.clone(),
+            status: view::status(context),
+            manual: thread_context.manual,
+            done: thread_context.turn == Turn::Done,
+            action: view::context_action(context, &thread.actions).cloned(),
             show_icon,
         }
     };
-    let fold_key = view::context_key(&context);
     match context {
         Context::Ticket(ticket) => rsx! {
             div {
                 {header}
                 TicketRelations { rows: view::relation_rows(&ticket.relations) }
                 TicketDiscussion {
-                    discussion: ticket.discussion,
-                    url: ticket.url,
-                    fold_key,
+                    discussion: ticket.discussion.clone(),
+                    url: ticket.url.clone(),
+                    fold_key: context_key,
                 }
             }
         },
@@ -65,9 +68,9 @@ pub fn ContextPanel(
             rsx! {
                 div {
                     {header}
-                    Description { text: pr.description, fold_key }
+                    Description { text: pr.description.clone(), fold_key: context_key }
                     Messages {
-                        messages: pr.unanswered,
+                        messages: pr.unanswered.clone(),
                         ruled: described,
                         fold_key: None,
                     }
@@ -77,7 +80,7 @@ pub fn ContextPanel(
         Context::Slack(slack) => rsx! {
             div {
                 {header}
-                SlackConversation { slack }
+                SlackConversation { slack: slack.clone() }
             }
         },
         Context::Note(_) => rsx! {},
@@ -380,9 +383,8 @@ fn Messages(messages: Vec<Message>, ruled: bool, fold_key: Option<String>) -> El
                             message.url.as_deref().unwrap_or(&message.at.to_string()),
                         )
                     }),
+                age: header.then(|| time::age(message.at, now)),
                 message,
-                now,
-                header,
                 rule: header && (index > 0 || ruled),
             }
         }
@@ -415,19 +417,24 @@ fn SlackConversation(slack: SlackThread) -> Element {
     let follows_break = |index: usize| {
         index == first_visible || divider_at == Some(index) || (slack.skipped > 0 && index == 1)
     };
-    let visible = slack
-        .messages
-        .iter()
-        .cloned()
-        .enumerate()
-        .skip(first_visible)
-        .map(|(index, message)| {
+    let row_meta: Vec<(bool, bool)> = (first_visible..slack.messages.len())
+        .map(|index| {
             let starts = view::starts_group(&slack.messages, index);
             let rule = starts && !follows_break(index);
-            (index, message, starts || follows_break(index), rule)
-        });
+            (starts || follows_break(index), rule)
+        })
+        .collect();
+    let fold = history.fold;
+    let skipped = slack.skipped;
+    let permalink = slack.permalink;
+    let visible = slack
+        .messages
+        .into_iter()
+        .enumerate()
+        .skip(first_visible)
+        .zip(row_meta);
     rsx! {
-        if history.fold {
+        if fold {
             button {
                 r#type: "button",
                 class: "flex cursor-pointer items-center gap-1.5 pt-3 text-muted hover:text-text",
@@ -439,7 +446,7 @@ fn SlackConversation(slack: SlackThread) -> Element {
                 "{fold_label}"
             }
         }
-        for (index, message, header, rule) in visible {
+        for ((index, message), (header, rule)) in visible {
             div { key: "{index}",
                 if divider_at == Some(index) {
                     div { class: "flex items-center gap-2.5 pt-4 text-xs text-link",
@@ -449,17 +456,16 @@ fn SlackConversation(slack: SlackThread) -> Element {
                     }
                 }
                 MessageRow {
+                    age: header.then(|| time::age(message.at, now)),
                     message,
-                    now,
-                    header,
                     rule,
                     fold_key: None,
                 }
-                if index == 0 && slack.skipped > 0 {
+                if index == 0 && skipped > 0 {
                     a {
                         class: "block pt-3 text-xs text-muted hover:text-text",
-                        href: "{slack.permalink}",
-                        "{slack.skipped} more in Slack"
+                        href: "{permalink}",
+                        "{skipped} more in Slack"
                     }
                 }
             }
@@ -474,15 +480,14 @@ fn SlackConversation(slack: SlackThread) -> Element {
 #[component]
 fn MessageRow(
     message: Message,
-    now: Timestamp,
-    header: bool,
+    age: Option<String>,
     rule: bool,
-    fold_key: Option<String>,
+    fold_key: ReadSignal<Option<String>>,
 ) -> Element {
     let state = use_context::<AppState>();
-    let unfolded_key = fold_key.clone();
     let unfolded = use_memo(move || {
-        unfolded_key
+        fold_key
+            .read()
             .as_ref()
             .is_none_or(|key| state.unfolded.read().contains(key))
     })();
@@ -492,11 +497,12 @@ fn MessageRow(
         &message.author.name
     };
     let mut blocks = mrkdwn::parse(&message.text);
+    let fold_key = fold_key.read().clone();
     let folds = fold_key.as_ref().and_then(|_| view::folded_len(&blocks));
     if let (Some(len), false) = (folds, unfolded) {
         blocks.truncate(len);
     }
-    let spacing = match (header, rule) {
+    let spacing = match (age.is_some(), rule) {
         (true, true) => "mt-4 border-t border-border-strong pt-4",
         (true, false) => "pt-3",
         (false, _) => "pt-1.5",
@@ -506,14 +512,14 @@ fn MessageRow(
             class: "flex flex-col gap-1.5 text-[14px] leading-[1.6] [overflow-wrap:anywhere]",
             class: "{spacing}",
             class: if message.from_me { "text-text/80" },
-            if header {
+            if let Some(age) = age {
                 div { class: "flex items-baseline gap-2",
                     span {
                         class: "font-semibold",
                         class: if message.from_me { "text-sidebar-muted" } else { "text-title" },
                         "{author}"
                     }
-                    span { class: "text-xs text-muted", {time::age(message.at, now)} }
+                    span { class: "text-xs text-muted", "{age}" }
                 }
             }
             for (index, block) in blocks.into_iter().enumerate() {
@@ -616,11 +622,15 @@ fn Spans(spans: Vec<Span>) -> Element {
                         class: if style.bold { "font-semibold" },
                         class: if style.italic { "italic" },
                         class: if style.strike { "line-through" },
-                        for (part, mention) in view::mention_parts(&text, &names) {
-                            if mention {
-                                mark { class: "mention-me", "{part}" }
-                            } else {
-                                "{part}"
+                        if names.is_empty() || !text.contains('@') {
+                            "{text}"
+                        } else {
+                            for (part, mention) in view::mention_parts(&text, &names) {
+                                if mention {
+                                    mark { class: "mention-me", "{part}" }
+                                } else {
+                                    "{part}"
+                                }
                             }
                         }
                     }
