@@ -1,0 +1,937 @@
+//! Snoozing an item: the menu of presets off each snooze button, the custom
+//! snooze dialog, and the editor for the presets. Behavior and copy follow
+//! t3code's snooze menu, `CustomSnoozeDialog`, and snooze options setting;
+//! [`presets`] holds the ported time logic and its license.
+
+pub mod presets;
+
+use crate::{
+    domain::ThreadId,
+    ui::{
+        AppState,
+        icons::{Glyph, Icon},
+    },
+};
+use dioxus::{core::spawn_forever, prelude::*};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime, tz::TimeZone};
+use presets::{
+    CustomSnooze, DEFAULT_PRESETS, DurationUnit, MAX_PRESET_MINUTES, MAX_PRESETS, PresetDay,
+    RowPreview, SnoozeOption, SnoozePreset, TimeOfDay,
+};
+use std::{iter, rc::Rc};
+
+/// Where the webview keeps the snooze presets, so they last across restarts.
+pub const LOAD_PRESETS_SCRIPT: &str =
+    "return JSON.parse(localStorage.getItem('tocca.snooze-presets') ?? 'null');";
+const SAVE_PRESETS_SCRIPT: &str = "localStorage.setItem('tocca.snooze-presets', JSON.stringify(await dioxus.recv())); return true;";
+
+/// The custom snooze dialog's first field, focused when it opens
+const CUSTOM_FIRST_FIELD: &str = "custom-snooze-date";
+/// The snooze options editor, focused when the dialog opens it
+const OPTIONS_ID: &str = "snooze-options";
+
+const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
+
+fn local_now() -> ZonedDateTime {
+    Timestamp::now().to_zoned_datetime(TimeZone::system())
+}
+
+/// Focuses the element `dom_id` after the next render. It runs on the root
+/// scope, because the element that asks, such as a menu row, is often gone
+/// by then.
+fn focus_after_render(dom_id: String) {
+    spawn_forever(async move {
+        let eval = document::eval(FOCUS_AFTER_RENDER_SCRIPT);
+        let _ = eval.send(dom_id);
+        let _ = eval.join::<bool>().await;
+    });
+}
+
+impl AppState {
+    /// Hides item `id` until `until` and offers Undo.
+    fn snooze(self, id: ThreadId, until: Timestamp) {
+        let text = presets::snoozed_text(until, &local_now());
+        self.mark(crate::api::snooze(id.clone(), until), id, text);
+    }
+
+    /// Snoozes item `id` with the option `picked` from the menu `shown`.
+    fn snooze_with(mut self, id: ThreadId, shown: &[SnoozeOption], picked: &str) {
+        self.close_snooze_menu();
+        let presets = self.snooze_presets.peek().clone();
+        match presets::pick(shown, picked, &presets, &local_now()) {
+            Some(option) => self.snooze(id, option.until),
+            None => self.notice.set(Some(
+                "That snooze time has passed. Choose another time.".to_owned(),
+            )),
+        }
+    }
+
+    /// Opens the snooze menu `menu` with its first preset focused, or closes
+    /// it when it is open. Only one menu is open at a time.
+    fn toggle_snooze_menu(mut self, menu: String) {
+        if self.snooze_menu.peek().as_deref() == Some(menu.as_str()) {
+            self.snooze_menu.set(None);
+            return;
+        }
+        let first = format!("{menu}-0");
+        self.snooze_menu.set(Some(menu));
+        focus_after_render(first);
+    }
+
+    fn close_snooze_menu(mut self) {
+        if self.snooze_menu.peek().is_some() {
+            self.snooze_menu.set(None);
+        }
+    }
+
+    fn open_custom_snooze(mut self, id: ThreadId) {
+        self.close_snooze_menu();
+        self.custom_snooze.set(Some(id));
+        focus_after_render(CUSTOM_FIRST_FIELD.to_owned());
+    }
+
+    /// Replaces the snooze presets and saves them in the webview.
+    fn set_snooze_presets(mut self, presets: Vec<SnoozePreset>) {
+        self.snooze_presets.set(presets.clone());
+        spawn_forever(async move {
+            let eval = document::eval(SAVE_PRESETS_SCRIPT);
+            let _ = eval.send(presets);
+            let _ = eval.join::<bool>().await;
+        });
+    }
+}
+
+/// A snooze button that opens the menu of presets, soonest first, then
+/// Custom…. Opening it focuses the first preset, so Enter or one more click
+/// snoozes with it. `labelled` shows `Snooze` beside the icon.
+#[component]
+pub fn SnoozeMenu(id: ThreadId, menu_id: String, labelled: bool) -> Element {
+    let app = use_context::<AppState>();
+    let open_for = menu_id.clone();
+    let open = use_memo(move || app.snooze_menu.read().as_deref() == Some(open_for.as_str()))();
+    let toggle_for = menu_id.clone();
+    rsx! {
+        span { class: "snooze-anchor",
+            button {
+                r#type: "button",
+                id: "{menu_id}-trigger",
+                class: if labelled { "btn-icon btn-label" } else { "btn-icon" },
+                "data-tip": (!labelled).then_some("Snooze"),
+                "data-open": if open { "" },
+                aria_label: (!labelled).then_some("Snooze"),
+                aria_haspopup: "menu",
+                aria_expanded: open,
+                onclick: move |_| app.toggle_snooze_menu(toggle_for.clone()),
+                Icon { glyph: Glyph::Clock }
+                if labelled {
+                    "Snooze"
+                }
+            }
+            if open {
+                SnoozeMenuPopup { id, menu_id: menu_id.clone() }
+            }
+        }
+    }
+}
+
+/// The open menu. It resolves the presets when it opens, so each opening
+/// reads the clock afresh. Arrow keys, Home, and End move between rows;
+/// Escape closes it and returns to the button; a click outside closes it.
+#[component]
+fn SnoozeMenuPopup(id: ThreadId, menu_id: String) -> Element {
+    let app = use_context::<AppState>();
+    let shown: Rc<[SnoozeOption]> =
+        use_hook(|| presets::resolve_all(&app.snooze_presets.peek(), &local_now()).into());
+    // A row that leaves while its menu is open, as after a live update moves
+    // the item, must not leave the menu open for when the row comes back.
+    let open_menu = menu_id.clone();
+    use_drop(move || {
+        if app.snooze_menu.peek().as_deref() == Some(open_menu.as_str()) {
+            app.close_snooze_menu();
+        }
+    });
+    let custom_index = shown.len();
+    let rows = custom_index.saturating_add(1);
+    let custom_id = id.clone();
+    let custom_menu = menu_id.clone();
+    rsx! {
+        div {
+            class: "snooze-backdrop",
+            "aria-hidden": "true",
+            onclick: move |_| app.close_snooze_menu(),
+        }
+        div {
+            id: "{menu_id}",
+            role: "menu",
+            aria_labelledby: "{menu_id}-trigger",
+            class: "snooze-menu",
+            for (index, option) in shown.iter().enumerate() {
+                button {
+                    key: "{option.id}",
+                    r#type: "button",
+                    role: "menuitem",
+                    id: "{menu_id}-{index}",
+                    class: "snooze-item",
+                    tabindex: "-1",
+                    onclick: {
+                        let (id, shown, picked) = (id.clone(), Rc::clone(&shown), option.id.clone());
+                        move |_| app.snooze_with(id.clone(), &shown, &picked)
+                    },
+                    onkeydown: {
+                        let menu_id = menu_id.clone();
+                        move |event: KeyboardEvent| step_focus(&app, &event, index, rows, &menu_id)
+                    },
+                    span { class: "truncate", "{option.label}" }
+                    span { class: "snooze-when", "{option.when}" }
+                }
+            }
+            div { role: "separator", class: "snooze-separator" }
+            button {
+                r#type: "button",
+                role: "menuitem",
+                id: "{menu_id}-{custom_index}",
+                class: "snooze-item",
+                tabindex: "-1",
+                onclick: move |_| app.open_custom_snooze(custom_id.clone()),
+                onkeydown: move |event| step_focus(&app, &event, custom_index, rows, &custom_menu),
+                "Custom…"
+            }
+        }
+    }
+}
+
+/// Moves focus between the `rows` of menu `menu_id` from row `index`.
+fn step_focus(app: &AppState, event: &KeyboardEvent, index: usize, rows: usize, menu_id: &str) {
+    let last = rows.saturating_sub(1);
+    let target = match event.key() {
+        Key::ArrowDown if index >= last => 0,
+        Key::ArrowDown => index.saturating_add(1),
+        Key::ArrowUp if index == 0 => last,
+        Key::ArrowUp => index.saturating_sub(1),
+        Key::Home => 0,
+        Key::End => last,
+        Key::Escape => {
+            event.prevent_default();
+            app.close_snooze_menu();
+            focus_after_render(format!("{menu_id}-trigger"));
+            return;
+        }
+        Key::Tab => {
+            app.close_snooze_menu();
+            return;
+        }
+        _ => return,
+    };
+    event.prevent_default();
+    focus_after_render(format!("{menu_id}-{target}"));
+}
+
+/// Which half of the custom snooze dialog shows
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CustomMode {
+    Date,
+    Duration,
+}
+
+/// The custom snooze dialog, while one is open.
+#[component]
+pub fn CustomSnoozeSlot() -> Element {
+    let app = use_context::<AppState>();
+    let Some(thread) = app.custom_snooze.read().clone() else {
+        return rsx! {};
+    };
+    rsx! {
+        for key in iter::once(thread.to_string()) {
+            CustomSnoozeDialog { key: "{key}", thread: thread.clone() }
+        }
+    }
+}
+
+/// Snoozes one item until a date and time, or for a duration. It starts an
+/// hour from now. Escape or a click outside cancels it.
+#[component]
+fn CustomSnoozeDialog(thread: ThreadId) -> Element {
+    let mut app = use_context::<AppState>();
+    let initial = use_hook(|| {
+        let now = local_now();
+        now.checked_add(SignedDuration::from_hours(1))
+            .unwrap_or(now)
+    });
+    let mut mode = use_signal(|| CustomMode::Date);
+    let mut date = use_signal(|| initial.date().to_string());
+    let mut time = use_signal(|| initial.strftime("%H:%M").to_string());
+    let mut amount = use_signal(|| "2".to_owned());
+    let mut unit = use_signal(|| DurationUnit::Hours);
+    let mut error = use_signal(|| None::<&'static str>);
+    // Read on each render, so a dialog redrawn after midnight stops offering yesterday.
+    let today = local_now().date().to_string();
+    let mut close = move || app.custom_snooze.set(None);
+    let mut submit = move || {
+        let (date, time, amount) = (date(), time(), amount());
+        let input = match mode() {
+            CustomMode::Date => CustomSnooze::Date {
+                date: &date,
+                time: &time,
+            },
+            CustomMode::Duration => CustomSnooze::Duration {
+                amount: &amount,
+                unit: unit(),
+            },
+        };
+        let Some(until) = presets::resolve_custom(input, &local_now()) else {
+            error.set(Some(match mode() {
+                CustomMode::Date => "Choose a valid date and time in the future.",
+                CustomMode::Duration => "Enter a positive duration.",
+            }));
+            return;
+        };
+        close();
+        app.snooze(thread.clone(), until);
+    };
+    let mut choose = move |next: CustomMode| {
+        mode.set(next);
+        error.set(None);
+    };
+    rsx! {
+        div {
+            class: "dialog-backdrop",
+            "aria-hidden": "true",
+            onclick: move |_| close(),
+        }
+        div {
+            class: "dialog",
+            role: "dialog",
+            aria_modal: "true",
+            aria_labelledby: "custom-snooze-title",
+            onkeydown: move |event| {
+                if event.key() == Key::Escape {
+                    close();
+                }
+            },
+            form {
+                class: "flex flex-col gap-4",
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    submit();
+                },
+                h2 {
+                    id: "custom-snooze-title",
+                    class: "text-[15px] font-semibold text-text",
+                    "Custom snooze"
+                }
+                div {
+                    class: "segmented",
+                    role: "group",
+                    aria_label: "Schedule type",
+                    button {
+                        r#type: "button",
+                        aria_pressed: mode() == CustomMode::Date,
+                        onclick: move |_| choose(CustomMode::Date),
+                        "Date and time"
+                    }
+                    button {
+                        r#type: "button",
+                        aria_pressed: mode() == CustomMode::Duration,
+                        onclick: move |_| choose(CustomMode::Duration),
+                        "Duration"
+                    }
+                }
+                if mode() == CustomMode::Date {
+                    div { class: "dialog-fields",
+                        label { class: "dialog-field",
+                            "Date"
+                            input {
+                                id: CUSTOM_FIRST_FIELD,
+                                class: "dialog-input",
+                                r#type: "date",
+                                required: true,
+                                min: "{today}",
+                                initial_value: "{date}",
+                                oninput: move |event| {
+                                    date.set(event.value());
+                                    error.set(None);
+                                },
+                            }
+                        }
+                        label { class: "dialog-field",
+                            "Time"
+                            input {
+                                class: "dialog-input",
+                                r#type: "time",
+                                required: true,
+                                initial_value: "{time}",
+                                oninput: move |event| {
+                                    time.set(event.value());
+                                    error.set(None);
+                                },
+                            }
+                        }
+                    }
+                } else {
+                    div { class: "dialog-fields",
+                        label { class: "dialog-field",
+                            "Snooze for"
+                            input {
+                                class: "dialog-input",
+                                r#type: "number",
+                                min: "0",
+                                step: "any",
+                                required: true,
+                                initial_value: "{amount}",
+                                oninput: move |event| {
+                                    amount.set(event.value());
+                                    error.set(None);
+                                },
+                            }
+                        }
+                        label { class: "dialog-field",
+                            "Unit"
+                            select {
+                                class: "dialog-input",
+                                onchange: move |event| {
+                                    if let Some(chosen) = DurationUnit::from_key(&event.value()) {
+                                        unit.set(chosen);
+                                    }
+                                    error.set(None);
+                                },
+                                for choice in DurationUnit::ALL {
+                                    option {
+                                        value: choice.key(),
+                                        selected: unit() == choice,
+                                        {capitalized(choice.name(2))}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(error) = error() {
+                    p { class: "text-pr-closed", role: "alert", "{error}" }
+                }
+                div { class: "flex flex-wrap items-center gap-2",
+                    button {
+                        r#type: "button",
+                        class: "btn-text mr-auto",
+                        onclick: move |_| {
+                            close();
+                            app.snooze_options.set(true);
+                            focus_after_render(OPTIONS_ID.to_owned());
+                        },
+                        "Edit snooze options"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        onclick: move |_| close(),
+                        "Cancel"
+                    }
+                    button { r#type: "submit", class: "btn btn-primary", "Snooze" }
+                }
+            }
+        }
+    }
+}
+
+fn capitalized(word: &str) -> String {
+    let mut characters = word.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
+}
+
+/// The snooze options editor, while it is open.
+#[component]
+pub fn SnoozeOptionsSlot() -> Element {
+    let app = use_context::<AppState>();
+    if !(app.snooze_options)() {
+        return rsx! {};
+    }
+    rsx! {
+        SnoozeOptions {}
+    }
+}
+
+/// Edits the snooze menu's presets; every change saves at once. Rows sort
+/// like the menu when the editor opens and then stay put, so a row never
+/// moves under the pointer. Each row keeps a key, so its field state stays
+/// with it when another row goes.
+#[component]
+fn SnoozeOptions() -> Element {
+    let mut app = use_context::<AppState>();
+    let mut rows = use_signal(|| {
+        let mut rows: Vec<(usize, SnoozePreset)> = app
+            .snooze_presets
+            .peek()
+            .iter()
+            .copied()
+            .enumerate()
+            .collect();
+        presets::sort_rows(&mut rows, &local_now());
+        rows
+    });
+    let mut next_key = use_signal(|| rows.peek().len());
+    let mut fresh_key = move || {
+        let key = next_key();
+        next_key.set(key.saturating_add(1));
+        key
+    };
+    let mut save = move |next: Vec<(usize, SnoozePreset)>| {
+        app.set_snooze_presets(next.iter().map(|&(_, preset)| preset).collect());
+        rows.set(next);
+    };
+    let now = local_now();
+    let shown = rows();
+    let list: Vec<SnoozePreset> = shown.iter().map(|&(_, preset)| preset).collect();
+    let previews = presets::previews(&list, &now);
+    let summary = presets::menu_summary(&list, &now);
+    let full = list.len() >= MAX_PRESETS;
+    let changed = !presets::same_presets(&list, &DEFAULT_PRESETS);
+    rsx! {
+        section {
+            id: OPTIONS_ID,
+            class: "fade-in work-detail mb-4 ml-1.5 outline-none",
+            tabindex: "-1",
+            aria_label: "Snooze options",
+            div { class: "flex items-center gap-2.5 pb-1",
+                h2 { class: "font-semibold text-text", "Snooze options" }
+                span { class: "ml-auto flex items-center gap-1.5",
+                    if changed {
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            onclick: move |_| {
+                                let mut defaults: Vec<(usize, SnoozePreset)> = DEFAULT_PRESETS
+                                    .into_iter()
+                                    .map(|preset| (fresh_key(), preset))
+                                    .collect();
+                                presets::sort_rows(&mut defaults, &local_now());
+                                save(defaults);
+                            },
+                            "Reset"
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        onclick: move |_| app.snooze_options.set(false),
+                        "Done"
+                    }
+                }
+            }
+            ul { class: "snooze-rows",
+                for (index, (key, preset)) in shown.iter().copied().enumerate() {
+                    PresetRow {
+                        key: "{key}",
+                        number: index.saturating_add(1),
+                        preset,
+                        preview: previews.get(index).cloned().unwrap_or(RowPreview::Passed),
+                        onchange: move |next: SnoozePreset| {
+                            let mut edited = rows();
+                            if let Some(row) = edited.get_mut(index) {
+                                row.1 = next;
+                            }
+                            save(edited);
+                        },
+                        onremove: move |()| {
+                            let mut edited = rows();
+                            if index < edited.len() {
+                                edited.remove(index);
+                            }
+                            save(edited);
+                        },
+                    }
+                }
+            }
+            p { class: "pt-1 text-xs text-muted", "Menu now: {summary}" }
+            div { class: "flex items-center gap-2 pt-1 text-xs text-muted",
+                button {
+                    r#type: "button",
+                    class: "btn-text",
+                    disabled: full,
+                    onclick: move |_| {
+                        let mut edited = rows();
+                        let presets: Vec<SnoozePreset> = edited
+                            .iter()
+                            .map(|&(_, preset)| preset)
+                            .collect();
+                        edited.push((fresh_key(), presets::next_candidate(&presets)));
+                        save(edited);
+                    },
+                    Icon { glyph: Glyph::Plus }
+                    "Add option"
+                }
+                if full {
+                    span { "Up to {MAX_PRESETS} options" }
+                }
+            }
+        }
+    }
+}
+
+/// One preset's fields: when it wakes, then a duration or a time, its
+/// preview as the menu lists it, and Remove.
+#[component]
+fn PresetRow(
+    number: usize,
+    preset: SnoozePreset,
+    preview: RowPreview,
+    onchange: EventHandler<SnoozePreset>,
+    onremove: EventHandler<()>,
+) -> Element {
+    // Switching between a duration and a set time keeps the other kind's
+    // last value, so a misclick on When can be undone without retyping it.
+    let mut memory = use_signal(|| (60_u32, TimeOfDay::default()));
+    let when = match preset {
+        SnoozePreset::After { .. } => "after",
+        SnoozePreset::At { day, .. } => day.key(),
+    };
+    rsx! {
+        li {
+            class: "snooze-row",
+            role: "group",
+            aria_label: "Snooze option {number}",
+            select {
+                class: "link-select",
+                aria_label: "When",
+                onchange: move |event| {
+                    let (minutes, time) = memory();
+                    let value = event.value();
+                    let next = match (preset, PresetDay::from_key(&value)) {
+                        (SnoozePreset::After { .. }, None) => return,
+                        (SnoozePreset::At { time, .. }, None) => {
+                            memory.set((minutes, time));
+                            SnoozePreset::After { minutes }
+                        }
+                        (SnoozePreset::After { minutes }, Some(day)) => {
+                            memory.set((minutes, time));
+                            SnoozePreset::At { day, time }
+                        }
+                        (SnoozePreset::At { time, .. }, Some(day)) => SnoozePreset::At { day, time },
+                    };
+                    onchange.call(next);
+                },
+                option { value: "after", selected: when == "after", "In" }
+                for day in PresetDay::ALL {
+                    option { value: day.key(), selected: when == day.key(), {day.label()} }
+                }
+            }
+            match preset {
+                SnoozePreset::After { minutes } => rsx! {
+                    DurationFields {
+                        minutes,
+                        onchange: move |minutes| onchange.call(SnoozePreset::After { minutes }),
+                    }
+                },
+                SnoozePreset::At { day, time } => rsx! {
+                    span { class: "text-xs text-muted", "at" }
+                    input {
+                        class: "link-select",
+                        r#type: "time",
+                        aria_label: "Time",
+                        value: "{time}",
+                        onchange: move |event| {
+                            if let Some(time) = TimeOfDay::parse(&event.value()) {
+                                onchange.call(SnoozePreset::At { day, time });
+                            }
+                        },
+                    }
+                },
+            }
+            span { class: "snooze-preview",
+                match &preview {
+                    RowPreview::Menu { label, when } => rsx! {
+                        span { class: "text-text", "{label}" }
+                        span { class: "ps-2 tabular-nums", "{when}" }
+                    },
+                    other => rsx! {
+                        {other.note().unwrap_or_default()}
+                    },
+                }
+            }
+            button {
+                r#type: "button",
+                class: "btn-icon",
+                aria_label: "Remove snooze option {number}",
+                onclick: move |_| onremove.call(()),
+                Icon { glyph: Glyph::X }
+            }
+        }
+    }
+}
+
+/// A duration's amount and unit. The amount saves when the field commits
+/// (blur, Enter, or a step), so half-typed values never save, and an
+/// unreadable one puts the saved amount back.
+#[component]
+fn DurationFields(minutes: u32, onchange: EventHandler<u32>) -> Element {
+    // The chosen unit stays while stepping, so 59 → 60 minutes does not jump to hours.
+    let mut chosen = use_signal(|| presets::split_minutes(minutes).1);
+    let mut resets = use_signal(|| 0_u32);
+    let unit = if minutes.is_multiple_of(chosen().minutes()) {
+        chosen()
+    } else {
+        presets::split_minutes(minutes).1
+    };
+    let amount = minutes.checked_div(unit.minutes()).unwrap_or_default();
+    let max_amount = MAX_PRESET_MINUTES
+        .checked_div(unit.minutes())
+        .unwrap_or_default();
+    // Keyed by unit and resets only: a commit leaves the typed amount in
+    // place, so the field keeps focus while stepping.
+    let field = format!("{}-{}", unit.key(), resets());
+    rsx! {
+        for key in iter::once(field) {
+            input {
+                key: "{key}",
+                class: "link-select w-16",
+                r#type: "number",
+                aria_label: "Amount",
+                min: "1",
+                max: "{max_amount}",
+                step: "1",
+                initial_value: "{amount}",
+                onchange: move |event| {
+                    let typed = event.value().trim().parse::<u32>().ok();
+                    let next = typed.map(|typed| typed.clamp(1, max_amount));
+                    if let Some(next) = next
+                        && next != amount
+                    {
+                        onchange.call(next.saturating_mul(unit.minutes()));
+                    }
+                    // An unreadable or out-of-range entry shows what was saved.
+                    if next.is_none() || next != typed {
+                        resets.set(resets().wrapping_add(1));
+                    }
+                },
+            }
+        }
+        select {
+            class: "link-select",
+            aria_label: "Unit",
+            onchange: move |event| {
+                if let Some(next) = DurationUnit::from_key(&event.value()) {
+                    chosen.set(next);
+                    onchange.call(amount.saturating_mul(next.minutes()).min(MAX_PRESET_MINUTES));
+                }
+            },
+            for choice in DurationUnit::ALL {
+                option { value: choice.key(), selected: unit == choice, {choice.name(amount)} }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{api::Inbox, ui::use_app_state};
+    use dioxus::core::NoOpMutations;
+    use std::{cell::RefCell, sync::Arc};
+
+    /// Renders `view` with app state that the test can change between renders
+    #[derive(Clone)]
+    struct HarnessProps {
+        view: fn() -> Element,
+        handle: Rc<RefCell<Option<AppState>>>,
+    }
+
+    impl PartialEq for HarnessProps {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.handle, &other.handle)
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn Harness(props: HarnessProps) -> Element {
+        let HarnessProps { view, handle } = props;
+        let state = use_app_state(Inbox {
+            revision: 1,
+            threads: Arc::from(Vec::new()),
+            sources: Vec::new(),
+            setup: Vec::new(),
+            fixtures: false,
+            mention_names: Vec::new(),
+        });
+        *handle.borrow_mut() = Some(state);
+        view()
+    }
+
+    struct Screen {
+        vdom: VirtualDom,
+        state: AppState,
+    }
+
+    impl Screen {
+        fn new(view: fn() -> Element) -> Self {
+            let handle = Rc::new(RefCell::new(None));
+            let mut vdom = VirtualDom::new_with_props(
+                Harness,
+                HarnessProps {
+                    view,
+                    handle: Rc::clone(&handle),
+                },
+            );
+            vdom.rebuild_in_place();
+            let state = handle.borrow().expect("state initialized");
+            Self { vdom, state }
+        }
+
+        /// Changes the state, then renders as the webview would show it
+        fn after(&mut self, change: impl FnOnce(AppState)) -> String {
+            let state = self.state;
+            self.vdom.in_runtime(|| change(state));
+            self.vdom.render_immediate(&mut NoOpMutations);
+            dioxus::ssr::render(&self.vdom)
+        }
+    }
+
+    fn row_menu() -> Element {
+        rsx! {
+            SnoozeMenu {
+                id: ThreadId::from_stored("ticket:OPS-1".to_owned()),
+                menu_id: "menu".to_owned(),
+                labelled: false,
+            }
+        }
+    }
+
+    fn durations(mut state: AppState) {
+        state.snooze_presets.set(vec![
+            SnoozePreset::After { minutes: 180 },
+            SnoozePreset::After { minutes: 60 },
+        ]);
+    }
+
+    #[test]
+    fn the_menu_opens_with_presets_soonest_first_then_custom() {
+        let mut screen = Screen::new(row_menu);
+        let closed = screen.after(durations);
+        assert!(closed.contains("aria-expanded=false"), "{closed}");
+        assert!(!closed.contains(r#"role="menu""#), "{closed}");
+
+        let open = screen.after(|mut state| state.snooze_menu.set(Some("menu".to_owned())));
+        assert!(open.contains("aria-expanded=true"), "{open}");
+        let rows = ["In 1 hour", "In 3 hours", "Indefinitely", "Custom…"];
+        let positions: Vec<usize> = rows
+            .iter()
+            .map(|row| open.find(row).unwrap_or_else(|| panic!("{row} in {open}")))
+            .collect();
+        assert!(positions.is_sorted(), "{open}");
+        // The first preset carries the id the button focuses on opening.
+        let first = open.find(r#"id="menu-0""#).expect("first row");
+        assert!(first < positions[0], "{open}");
+
+        let closed = screen.after(AppState::close_snooze_menu);
+        assert!(!closed.contains(r#"role="menu""#), "{closed}");
+    }
+
+    #[test]
+    fn opening_another_menu_closes_this_one() {
+        let mut screen = Screen::new(row_menu);
+        screen.after(|mut state| state.snooze_menu.set(Some("menu".to_owned())));
+        let html = screen.after(|mut state| state.snooze_menu.set(Some("other".to_owned())));
+        assert!(!html.contains(r#"role="menu""#), "{html}");
+    }
+
+    /// The row menu, shown while the editor flag is off, to stand in for a
+    /// row that leaves and comes back
+    fn leaving_row() -> Element {
+        let state = use_context::<AppState>();
+        if (state.snooze_options)() {
+            return rsx! {};
+        }
+        row_menu()
+    }
+
+    #[test]
+    fn a_menu_whose_row_leaves_stays_closed_when_the_row_returns() {
+        let mut screen = Screen::new(leaving_row);
+        let open = screen.after(|mut state| state.snooze_menu.set(Some("menu".to_owned())));
+        assert!(open.contains(r#"role="menu""#), "{open}");
+        screen.after(|mut state| state.snooze_options.set(true));
+        let back = screen.after(|mut state| state.snooze_options.set(false));
+        assert!(back.contains("aria-expanded=false"), "{back}");
+        assert!(!back.contains(r#"role="menu""#), "{back}");
+    }
+
+    fn editor() -> Element {
+        rsx! {
+            SnoozeOptionsSlot {}
+        }
+    }
+
+    #[test]
+    fn the_editor_offers_reset_only_for_changed_presets_and_stops_at_the_limit() {
+        let mut screen = Screen::new(editor);
+        let defaults = screen.after(|mut state| state.snooze_options.set(true));
+        assert!(defaults.contains("Snooze options"), "{defaults}");
+        assert!(!defaults.contains(">Reset<"), "{defaults}");
+        assert!(defaults.contains("Menu now: "), "{defaults}");
+        assert!(!defaults.contains("Up to 8 options"), "{defaults}");
+
+        let full = screen.after(|mut state| {
+            state.snooze_options.set(false);
+            state.snooze_presets.set(
+                (1..=8)
+                    .map(|hours| SnoozePreset::After {
+                        minutes: hours * 60,
+                    })
+                    .collect(),
+            );
+        });
+        assert!(!full.contains("Snooze options"), "{full}");
+        let full = screen.after(|mut state| state.snooze_options.set(true));
+        assert!(full.contains(">Reset<"), "{full}");
+        assert!(full.contains("Up to 8 options"), "{full}");
+        assert!(full.contains("disabled"), "{full}");
+        assert_eq!(full.matches(r#"role="group""#).count(), 8, "{full}");
+    }
+
+    #[test]
+    fn the_editor_says_why_the_menu_leaves_a_row_out() {
+        let mut screen = Screen::new(editor);
+        let html = screen.after(|mut state| {
+            state.snooze_presets.set(vec![
+                SnoozePreset::After { minutes: 60 },
+                SnoozePreset::After { minutes: 60 },
+            ]);
+            state.snooze_options.set(true);
+        });
+        assert!(html.contains("Duplicate of an option above"), "{html}");
+        assert!(
+            html.contains("Menu now: In 1 hour · Indefinitely"),
+            "{html}"
+        );
+    }
+
+    fn dialog() -> Element {
+        rsx! {
+            CustomSnoozeSlot {}
+        }
+    }
+
+    #[test]
+    fn the_custom_dialog_opens_on_a_date_an_hour_ahead_and_closes() {
+        let mut screen = Screen::new(dialog);
+        let html = screen.after(|mut state| {
+            state
+                .custom_snooze
+                .set(Some(ThreadId::from_stored("ticket:OPS-1".to_owned())));
+        });
+        assert!(html.contains(r#"role="dialog""#), "{html}");
+        assert!(html.contains("aria-pressed=true>Date and time"), "{html}");
+        assert!(
+            html.contains(&format!(r#"id="{CUSTOM_FIRST_FIELD}""#)),
+            "{html}"
+        );
+        let hour_ahead = local_now()
+            .checked_add(SignedDuration::from_hours(1))
+            .expect("in range");
+        let today = local_now().date().to_string();
+        assert!(html.contains(&format!(r#"min="{today}""#)), "{html}");
+        assert!(html.contains(&hour_ahead.date().to_string()), "{html}");
+
+        let closed = screen.after(|mut state| state.custom_snooze.set(None));
+        assert!(!closed.contains(r#"role="dialog""#), "{closed}");
+    }
+}

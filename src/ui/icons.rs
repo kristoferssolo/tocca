@@ -21,6 +21,7 @@ pub enum Glyph {
     Plus,
     ArrowUp,
     Standup,
+    X,
 }
 
 impl From<ContextIcon> for Glyph {
@@ -130,6 +131,10 @@ fn shape(glyph: Glyph) -> Element {
             path { d: "M12 16h4" }
             path { d: "M8 11h.01" }
             path { d: "M8 16h.01" }
+        },
+        Glyph::X => rsx! {
+            path { d: "M18 6 6 18" }
+            path { d: "m6 6 12 12" }
         },
         Glyph::Plus => rsx! {
             path { d: "M5 12h14" }

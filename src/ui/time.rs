@@ -1,4 +1,4 @@
-//! Short time labels for work items and messages, and the snooze deadline.
+//! Short time labels for work items and messages.
 
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
@@ -30,29 +30,10 @@ pub fn day(at: Timestamp, now: Timestamp, zone: &TimeZone, with_time: bool) -> S
     local.strftime(format).to_string()
 }
 
-/// Snoozing hides a thread until 09:00 on the next day in `zone`.
-///
-/// # Errors
-///
-/// Fails only when the next morning is outside the supported time range.
-pub fn snooze_until(now: Timestamp, zone: &TimeZone) -> Result<Timestamp, jiff::Error> {
-    let morning = now
-        .to_zoned_datetime(zone.clone())
-        .tomorrow()?
-        .with()
-        .hour(9)
-        .minute(0)
-        .second(0)
-        .subsec_nanosecond(0)
-        .build()?;
-    Ok(morning.timestamp())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claims::{assert_ok, assert_ok_eq};
-    use jiff::tz::offset;
+    use claims::assert_ok;
     use rstest::rstest;
 
     fn ts(text: &str) -> Timestamp {
@@ -80,13 +61,5 @@ mod tests {
     ) {
         let now = ts("2026-12-10T12:00:00Z");
         assert_eq!(day(ts(at), now, &TimeZone::UTC, with_time), expected);
-    }
-
-    #[test]
-    fn snooze_lasts_until_the_next_local_morning() {
-        // 00:30 on Dec 11 in UTC+2, so the next morning is Dec 12
-        let zone = TimeZone::fixed(offset(2));
-        let until = snooze_until(ts("2026-12-10T22:30:00Z"), &zone);
-        assert_ok_eq!(until, ts("2026-12-12T07:00:00Z"));
     }
 }
