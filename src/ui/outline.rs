@@ -15,7 +15,13 @@ use crate::{
 };
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
-use std::{cell::RefCell, cmp::Reverse, iter, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    cmp::Reverse,
+    iter,
+    rc::Rc,
+    sync::Arc,
+};
 
 #[component]
 pub fn Outline() -> Element {
@@ -505,7 +511,12 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
     let shown_contexts = active_tab.map_or_default(|tab| tab.contexts.clone());
     let shown_keys = view::readable_keys(&thread, shown_contexts.iter().copied());
     let activity = view::latest_activity(&thread, &shown_contexts);
-    use_read_after_dwell(thread.id.clone(), shown_keys, activity);
+    use_read_after_dwell(
+        thread.id.clone(),
+        format!("{id}-panel"),
+        shown_keys,
+        activity,
+    );
     let add_ticket = rsx! {
         button {
             r#type: "button",
@@ -846,24 +857,67 @@ fn is_unread_key(event: &KeyboardEvent) -> bool {
     event.modifiers().is_empty() && event.key() == Key::Character("u".to_owned())
 }
 
-/// Waits for the shown contexts `keys` of item `id` to stay in view for a
-/// moment, then marks the unread ones read, so clicking through tabs does
-/// not read them all. New activity from others starts the wait again, and a
-/// tab marked unread by hand during the wait stays unread.
-fn use_read_after_dwell(id: ThreadId, keys: Vec<String>, activity: Option<Timestamp>) {
+/// Resolves `true` once the element whose id it receives has been on screen
+/// in a visible window for the milliseconds it receives next, without a
+/// break, or `false` when it receives anything after that.
+const READ_AFTER_DWELL_SCRIPT: &str = r#"
+const [id, ms] = await dioxus.recv();
+const panel = document.getElementById(id);
+if (!panel) return false;
+return await new Promise((done) => {
+  let inView = false;
+  let timer;
+  const arm = () => {
+    clearTimeout(timer);
+    if (inView && document.visibilityState === "visible") {
+      timer = setTimeout(() => finish(true), ms);
+    }
+  };
+  const observer = new IntersectionObserver((entries) => {
+    inView = entries.some((entry) => entry.isIntersecting);
+    arm();
+  }, { rootMargin: "-24px 0px" });
+  const finish = (read) => {
+    clearTimeout(timer);
+    observer.disconnect();
+    document.removeEventListener("visibilitychange", arm);
+    done(read);
+  };
+  observer.observe(panel);
+  document.addEventListener("visibilitychange", arm);
+  dioxus.recv().then(() => finish(false));
+});
+"#;
+
+/// Waits for the shown contexts `keys` of item `id` to stay on screen in
+/// `panel` for a moment, then marks the unread ones read, so clicking
+/// through tabs, or an item left open while scrolled away or in a hidden
+/// window, does not read them. New activity from others starts the wait
+/// again, and a tab marked unread by hand during the wait stays unread.
+fn use_read_after_dwell(
+    id: ThreadId,
+    panel: String,
+    keys: Vec<String>,
+    activity: Option<Timestamp>,
+) {
     let state = use_context::<AppState>();
     let dwell = use_hook(|| Rc::new(RefCell::new(Dwell::default())));
+    let waiting = use_hook(|| Rc::new(Cell::new(None::<document::Eval>)));
+    let dropped = Rc::clone(&waiting);
+    use_drop(move || stop_waiting(&dropped));
     use_effect(use_reactive!(|(keys, activity)| {
         let _ = activity;
         let serial = dwell.borrow_mut().show(keys, &state.hand_unread.peek());
+        stop_waiting(&waiting);
+        let wait = document::eval(READ_AFTER_DWELL_SCRIPT);
+        let _ = wait.send((&panel, READ_DWELL_MS));
+        waiting.set(Some(wait));
         let dwell = Rc::clone(&dwell);
         let id = id.clone();
         spawn(async move {
-            let _ = document::eval(&format!(
-                "await new Promise((done) => setTimeout(done, {READ_DWELL_MS})); return true;"
-            ))
-            .join::<bool>()
-            .await;
+            if !matches!(wait.join::<bool>().await, Ok(true)) {
+                return;
+            }
             let Some(due) = dwell.borrow().due(serial, &state.hand_unread.peek()) else {
                 return;
             };
@@ -880,6 +934,13 @@ fn use_read_after_dwell(id: ThreadId, keys: Vec<String>, activity: Option<Timest
             state.mark_read(seen);
         });
     }));
+}
+
+/// Ends the pending wait in `waiting`, if any, so its page observers go away
+fn stop_waiting(waiting: &Cell<Option<document::Eval>>) {
+    if let Some(wait) = waiting.take() {
+        let _ = wait.send(());
+    }
 }
 
 /// Mark read or Mark unread for a work item or a tab, at the pointer.
