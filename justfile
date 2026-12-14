@@ -141,6 +141,11 @@ migrate:
 prepare: migrate
     DATABASE_URL={{ quote(database_url) }} cargo sqlx prepare -- --all-targets --no-default-features --features server
 
+# Fail if a query is missing from the offline SQLx query cache (.sqlx) or differs from it; unused entries only warn
+[group("db")]
+prepare-check: migrate
+    DATABASE_URL={{ quote(database_url) }} cargo sqlx prepare --check -- --all-targets --no-default-features --features server
+
 # Drop, recreate, and re-migrate the database
 [group("db")]
 db-reset:
