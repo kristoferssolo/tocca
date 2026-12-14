@@ -46,28 +46,38 @@ impl ContextSource for SlackSource {
 }
 
 impl ReviewSharer for SlackSource {
-    async fn share_for_review(&self, pr: &SharePullRequest) -> Result<(), SourceError> {
-        let SharePullRequest {
-            repo,
-            number,
-            title,
-            url,
-        } = pr;
-        let title = title
-            .as_deref()
-            .map_or_else(|| Cow::Owned(format!("{repo}#{number}")), Cow::Borrowed);
-        let url = url.as_deref().map_or_else(
-            || Cow::Owned(format!("https://github.com/{repo}/pull/{number}")),
-            Cow::Borrowed,
-        );
-        let post = ReviewPost {
-            repo,
-            number: *number,
-            title: &title,
-            url: &url,
-        };
+    async fn share_for_review(&self, prs: &[SharePullRequest]) -> Result<(), SourceError> {
+        let labels: Vec<(Cow<'_, str>, Cow<'_, str>)> = prs
+            .iter()
+            .map(|pr| {
+                let SharePullRequest {
+                    repo,
+                    number,
+                    title,
+                    url,
+                } = pr;
+                let title = title
+                    .as_deref()
+                    .map_or_else(|| Cow::Owned(format!("{repo}#{number}")), Cow::Borrowed);
+                let url = url.as_deref().map_or_else(
+                    || Cow::Owned(format!("https://github.com/{repo}/pull/{number}")),
+                    Cow::Borrowed,
+                );
+                (title, url)
+            })
+            .collect();
+        let posts: Vec<ReviewPost<'_>> = prs
+            .iter()
+            .zip(&labels)
+            .map(|(pr, (title, url))| ReviewPost {
+                repo: &pr.repo,
+                number: pr.number,
+                title,
+                url,
+            })
+            .collect();
         self.client
-            .share_since(&self.review_channel_id, post, self.client.oldest())
+            .share_since(&self.review_channel_id, &posts, self.client.oldest())
             .await?;
         Ok(())
     }
@@ -96,7 +106,7 @@ mod tests {
     use jiff::Timestamp;
     use rstest::rstest;
     use serde_json::json;
-    use std::{assert_matches, error::Error as _, time::Duration};
+    use std::{assert_matches, error::Error as _, slice, time::Duration};
     use wiremock::{
         Mock, MockBuilder, MockServer, ResponseTemplate,
         matchers::{body_json, header, method, path, query_param, query_param_is_missing},
@@ -265,7 +275,7 @@ mod tests {
             title: title.map(str::to_owned),
             url: url.map(str::to_owned),
         };
-        assert_ok!(ReviewSharer::share_for_review(&source, &pr).await);
+        assert_ok!(ReviewSharer::share_for_review(&source, slice::from_ref(&pr)).await);
     }
 
     #[rstest]
@@ -287,7 +297,8 @@ mod tests {
             title: None,
             url: None,
         };
-        let error = assert_err!(ReviewSharer::share_for_review(&source, &pr).await);
+        let error =
+            assert_err!(ReviewSharer::share_for_review(&source, slice::from_ref(&pr)).await);
         assert_matches!(
             error.source().and_then(|source| source.downcast_ref::<SlackError>()),
             Some(SlackError::AlreadyShared { repo, number: 365, .. }) if repo == "Northwind/Billing-API"

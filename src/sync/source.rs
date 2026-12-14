@@ -129,12 +129,13 @@ pub trait TicketLinker: Send + Sync {
     ) -> impl Future<Output = Result<(), SourceError>> + Send;
 }
 
-/// External target that can post a pull request to the review channel
+/// External target that can post pull requests to the review channel
 pub trait ReviewSharer: Send + Sync {
-    /// Post `pr` to the review channel
+    /// Post `prs` to the review channel in one message. Several pull requests
+    /// form a stack, to review in the given order.
     fn share_for_review(
         &self,
-        pr: &SharePullRequest,
+        prs: &[SharePullRequest],
     ) -> impl Future<Output = Result<(), SourceError>> + Send;
 }
 
@@ -214,16 +215,16 @@ impl<T: TicketLinker> ErasedTicketLinker for T {
 pub(super) trait ErasedReviewSharer: Send + Sync {
     fn share_for_review<'a>(
         &'a self,
-        pr: &'a SharePullRequest,
+        prs: &'a [SharePullRequest],
     ) -> BoxFuture<'a, Result<(), SourceError>>;
 }
 
 impl<T: ReviewSharer> ErasedReviewSharer for T {
     fn share_for_review<'a>(
         &'a self,
-        pr: &'a SharePullRequest,
+        prs: &'a [SharePullRequest],
     ) -> BoxFuture<'a, Result<(), SourceError>> {
-        Box::pin(Self::share_for_review(self, pr))
+        Box::pin(Self::share_for_review(self, prs))
     }
 }
 

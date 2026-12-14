@@ -8,7 +8,10 @@ use crate::{
         state::InboxSnapshot,
     },
 };
-use std::sync::{Arc, PoisonError};
+use std::{
+    slice,
+    sync::{Arc, PoisonError},
+};
 use tokio::time;
 
 /// Result of executing a remote [`Action`] and refreshing its source
@@ -73,80 +76,91 @@ impl SyncService {
                 self.finish_action_refresh(Source::Jira).await
             }
             Action::ShareForReview { repo, number } => {
-                let sharer = self
-                    .inner
-                    .review_sharer
-                    .as_ref()
-                    .map(Arc::clone)
-                    .ok_or(SyncError::SourceNotConfigured(Source::Slack))?;
-
-                let pr = self.build_share_payload(repo, *number);
-                let timeout = self.inner.source_timeout;
-                match time::timeout(timeout, sharer.share_for_review(&pr)).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        return Err(SyncError::ActionFailed {
-                            source: Source::Slack,
-                            error,
-                        });
-                    }
-                    Err(_) => {
-                        return Err(SyncError::ActionFailed {
-                            source: Source::Slack,
-                            error: SourceError::timeout(Source::Slack, timeout),
-                        });
-                    }
-                }
-
-                let shared_at = (self.inner.clock)();
-                self.inner
-                    .store
-                    .mark_pr_shared(repo, *number, shared_at)
-                    .await?;
-
-                if self.inner.sources.contains_key(&Source::Slack) {
-                    {
-                        let mut state = self
-                            .inner
-                            .state
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner);
-                        state.mark_pr_shared(repo, *number);
-                    }
-                    self.finish_action_refresh(Source::Slack).await
-                } else {
-                    let snapshot = self.inner.mutate_and_rebuild(|inputs| {
-                        inputs.mark_pr_shared(repo, *number);
-                    });
-                    Ok(ActionOutcome {
-                        source: Source::Slack,
-                        refresh: None,
-                        snapshot,
-                    })
-                }
+                self.share_for_review(repo, slice::from_ref(number)).await
             }
         }
     }
 
-    fn build_share_payload(&self, repo: &str, number: u64) -> SharePullRequest {
-        let (title, url) = {
-            let state = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            state
-                .find_pull_request(repo, number)
-                .map_or((None, None), |pr| {
-                    (Some(pr.title.clone()), Some(pr.url.clone()))
-                })
-        };
-        SharePullRequest {
-            repo: repo.to_owned(),
-            number,
-            title,
-            url,
+    /// Posts pull requests `numbers` of `repo` in one review message, then
+    /// records each as shared
+    async fn share_for_review(&self, repo: &str, numbers: &[u64]) -> Result<ActionOutcome> {
+        let sharer = self
+            .inner
+            .review_sharer
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(SyncError::SourceNotConfigured(Source::Slack))?;
+
+        let prs = self.build_share_payload(repo, numbers);
+        let timeout = self.inner.source_timeout;
+        match time::timeout(timeout, sharer.share_for_review(&prs)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                return Err(SyncError::ActionFailed {
+                    source: Source::Slack,
+                    error,
+                });
+            }
+            Err(_) => {
+                return Err(SyncError::ActionFailed {
+                    source: Source::Slack,
+                    error: SourceError::timeout(Source::Slack, timeout),
+                });
+            }
         }
+
+        let shared_at = (self.inner.clock)();
+        for &number in numbers {
+            self.inner
+                .store
+                .mark_pr_shared(repo, number, shared_at)
+                .await?;
+        }
+
+        if self.inner.sources.contains_key(&Source::Slack) {
+            {
+                let mut state = self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for &number in numbers {
+                    state.mark_pr_shared(repo, number);
+                }
+            }
+            self.finish_action_refresh(Source::Slack).await
+        } else {
+            let snapshot = self.inner.mutate_and_rebuild(|inputs| {
+                for &number in numbers {
+                    inputs.mark_pr_shared(repo, number);
+                }
+            });
+            Ok(ActionOutcome {
+                source: Source::Slack,
+                refresh: None,
+                snapshot,
+            })
+        }
+    }
+
+    fn build_share_payload(&self, repo: &str, numbers: &[u64]) -> Vec<SharePullRequest> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        numbers
+            .iter()
+            .map(|&number| {
+                let pr = state.find_pull_request(repo, number);
+                SharePullRequest {
+                    repo: repo.to_owned(),
+                    number,
+                    title: pr.map(|pr| pr.title.clone()),
+                    url: pr.map(|pr| pr.url.clone()),
+                }
+            })
+            .collect()
     }
 
     async fn finish_action_refresh(&self, source: Source) -> Result<ActionOutcome> {
@@ -280,7 +294,7 @@ mod tests {
     }
 
     struct FakeSlack {
-        shared: Arc<Mutex<Vec<SharePullRequest>>>,
+        shared: Arc<Mutex<Vec<Vec<SharePullRequest>>>>,
         fetch_calls: Arc<AtomicUsize>,
     }
 
@@ -298,9 +312,9 @@ mod tests {
     impl ReviewSharer for FakeSlack {
         fn share_for_review(
             &self,
-            pr: &SharePullRequest,
+            prs: &[SharePullRequest],
         ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            self.shared.lock().expect("lock").push(pr.clone());
+            self.shared.lock().expect("lock").push(prs.to_vec());
             ready(Ok(()))
         }
     }
@@ -310,7 +324,7 @@ mod tests {
     impl ReviewSharer for FailingSharer {
         fn share_for_review(
             &self,
-            _pr: &SharePullRequest,
+            _prs: &[SharePullRequest],
         ) -> impl Future<Output = std::result::Result<(), SourceError>> {
             ready(Err(SourceError::new("channel_not_found")))
         }
@@ -405,11 +419,14 @@ mod tests {
         assert_eq!(share_outcome.snapshot.threads[0].actions, Vec::new());
 
         let recorded = shared_calls.lock().expect("lock").clone();
-        assert_eq!(recorded.len(), 1);
-        assert_some_eq!(recorded[0].title.as_deref(), "PR #99");
-        assert_some_eq!(
-            recorded[0].url.as_deref(),
-            "https://github.example.test/acme/api/pull/99"
+        assert_eq!(
+            recorded,
+            [[SharePullRequest {
+                repo: "acme/api".to_owned(),
+                number: 99,
+                title: Some("PR #99".to_owned()),
+                url: Some("https://github.example.test/acme/api/pull/99".to_owned()),
+            }]]
         );
         assert_some_eq!(assert_ok!(store.shared_pr_at("acme/api", 99).await), now);
     }
