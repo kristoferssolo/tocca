@@ -17,7 +17,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 /// One context of an expanded item: where it lives and its status, then its
 /// conversation. `show_icon` marks the source when no tab names it.
@@ -30,9 +30,16 @@ pub fn ContextPanel(
 ) -> Element {
     let linking = use_signal(|| false);
     let moving = use_signal(|| false);
+    // Where the "New" divider goes stays put while the panel shows, after
+    // the context is marked read
+    let shown_unread = use_hook(|| Rc::new(Cell::new(None::<Timestamp>)));
     let Some(thread_context) = thread.contexts.get(index) else {
         return rsx! {};
     };
+    if shown_unread.get().is_none() {
+        shown_unread.set(thread_context.unread);
+    }
+    let unread_since = shown_unread.get();
     let context = &thread_context.context;
     let icon = ContextIcon::for_context(context);
     let placed = thread_context.placed;
@@ -91,6 +98,7 @@ pub fn ContextPanel(
                         discussion: ticket.discussion.clone(),
                         url: ticket.url.clone(),
                         fold_key: context_key,
+                        unread_since,
                     }
                 }
             }
@@ -105,6 +113,7 @@ pub fn ContextPanel(
                         messages: pr.unanswered.clone(),
                         ruled: described,
                         fold_key: None,
+                        unread_since,
                     }
                 }
             }
@@ -112,7 +121,7 @@ pub fn ContextPanel(
         Context::Slack(slack) => rsx! {
             div {
                 {header}
-                SlackConversation { slack: slack.clone() }
+                SlackConversation { slack: slack.clone(), unread_since }
             }
         },
         Context::Note(_) => rsx! {},
@@ -825,7 +834,12 @@ fn Description(text: String, fold_key: String) -> Element {
 /// A ticket's description, then its latest comments below a rule, with a
 /// link to the ticket standing in for older ones.
 #[component]
-fn TicketDiscussion(discussion: Discussion, url: String, fold_key: String) -> Element {
+fn TicketDiscussion(
+    discussion: Discussion,
+    url: String,
+    fold_key: String,
+    unread_since: Option<Timestamp>,
+) -> Element {
     let described = !discussion.description.trim().is_empty();
     let earlier = match discussion.earlier {
         0 => None,
@@ -845,6 +859,7 @@ fn TicketDiscussion(discussion: Discussion, url: String, fold_key: String) -> El
             messages: discussion.comments,
             ruled: described && discussion.earlier == 0,
             fold_key: Some(fold_key),
+            unread_since,
         }
     }
 }
@@ -852,47 +867,73 @@ fn TicketDiscussion(discussion: Discussion, url: String, fold_key: String) -> El
 /// Messages under their context: a pull request's unanswered review
 /// comments or a ticket's comments. `ruled` draws a rule above the first,
 /// to set them apart from a description. With a `fold_key`, long messages
-/// other than the latest fold like a description.
+/// other than the latest fold like a description. A "New" divider sits
+/// above the first message someone else wrote after `unread_since`.
 #[component]
-fn Messages(messages: Vec<Message>, ruled: bool, fold_key: Option<String>) -> Element {
+fn Messages(
+    messages: Vec<Message>,
+    ruled: bool,
+    fold_key: Option<String>,
+    unread_since: Option<Timestamp>,
+) -> Element {
     let now = Timestamp::now();
+    let first_unread = view::first_unread(&messages, unread_since);
     let headers: Vec<bool> = (0..messages.len())
-        .map(|index| view::starts_group(&messages, index))
+        .map(|index| view::starts_group(&messages, index) || first_unread == Some(index))
         .collect();
     let latest = messages.len().saturating_sub(1);
     rsx! {
         for ((index, message), header) in messages.into_iter().enumerate().zip(headers) {
-            MessageRow {
-                key: "{index}",
-                fold_key: fold_key
-                    .as_ref()
-                    .filter(|_| index < latest)
-                    .map(|prefix| {
-                        format!(
-                            "{prefix}/{}",
-                            message.url.as_deref().unwrap_or(&message.at.to_string()),
-                        )
-                    }),
-                age: header.then(|| time::age(message.at, now)),
-                message,
-                rule: header && (index > 0 || ruled),
+            div { key: "{index}",
+                if first_unread == Some(index) {
+                    NewDivider {}
+                }
+                MessageRow {
+                    fold_key: fold_key
+                        .as_ref()
+                        .filter(|_| index < latest)
+                        .map(|prefix| {
+                            format!(
+                                "{prefix}/{}",
+                                message.url.as_deref().unwrap_or(&message.at.to_string()),
+                            )
+                        }),
+                    age: header.then(|| time::age(message.at, now)),
+                    message,
+                    rule: header && (index > 0 || ruled) && first_unread != Some(index),
+                }
             }
+        }
+    }
+}
+
+/// Where the messages the user has not read begin
+#[component]
+fn NewDivider() -> Element {
+    rsx! {
+        div {
+            class: "flex items-center gap-2.5 pt-4 text-xs text-link",
+            role: "separator",
+            span { class: "h-px flex-1 bg-link/25" }
+            "New"
+            span { class: "h-px flex-1 bg-link/25" }
         }
     }
 }
 
 /// A Slack conversation under its header. Earlier messages fold behind a
 /// toggle in threads someone else started; a divider marks where the
-/// unanswered messages begin, and a link stands in for dropped ones.
+/// messages the user has not read begin, and a link stands in for dropped
+/// ones.
 #[component]
-fn SlackConversation(slack: SlackThread) -> Element {
+fn SlackConversation(slack: SlackThread, unread_since: Option<Timestamp>) -> Element {
     let mut open = use_signal(|| false);
     let now = Timestamp::now();
     let history = view::slack_history(&slack);
     let show_earlier = !history.fold || open();
     let earlier_count = history.earlier.len();
-    let divider_at =
-        (show_earlier && earlier_count > 0 && !history.new.is_empty()).then_some(earlier_count);
+    let divider_at = view::first_unread(&slack.messages, unread_since)
+        .filter(|&index| show_earlier || index >= earlier_count);
     let hidden = earlier_count.saturating_add(slack.skipped);
     let fold_label = if open() {
         "Hide earlier messages".to_owned()
@@ -939,11 +980,7 @@ fn SlackConversation(slack: SlackThread) -> Element {
         for ((index, message), (header, rule)) in visible {
             div { key: "{index}",
                 if divider_at == Some(index) {
-                    div { class: "flex items-center gap-2.5 pt-4 text-xs text-link",
-                        span { class: "h-px flex-1 bg-link/25" }
-                        "New"
-                        span { class: "h-px flex-1 bg-link/25" }
-                    }
+                    NewDivider {}
                 }
                 MessageRow {
                     age: header.then(|| time::age(message.at, now)),

@@ -15,11 +15,11 @@ mod view;
 use crate::backend;
 use crate::{
     api::{self, Inbox, StandupDraft},
-    domain::{Action, ContextStatus, NoteId, Thread, ThreadId, ThreadState},
+    domain::{Action, ContextStatus, NoteId, ThreadId, ThreadState},
     ui::{
         outline::{Outline, Shelves},
         title_bar::TitleBar,
-        view::{Groups, Phase, Replay, Section, Shelf, Toast, TodoSeen},
+        view::{Groups, Phase, Replay, Section, Shelf, Toast},
     },
 };
 use dioxus::{core::spawn_forever, prelude::*};
@@ -36,12 +36,6 @@ const FAVICON: Asset = asset!("/assets/favicon.ico");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const SIDEBAR_MOTION_JS: Asset = asset!("/assets/sidebar-motion.js");
 const TOOLTIP_JS: Asset = asset!("/assets/tooltip.js");
-
-/// Where the webview keeps [`TodoSeen`], so it lasts across restarts.
-const LOAD_TODO_SEEN_SCRIPT: &str =
-    "return JSON.parse(localStorage.getItem('tocca.todo-seen') ?? 'null');";
-const SAVE_TODO_SEEN_SCRIPT: &str =
-    "localStorage.setItem('tocca.todo-seen', JSON.stringify(await dioxus.recv())); return true;";
 
 /// Where the webview keeps each item's tab order, by thread id.
 const LOAD_TAB_ORDER_SCRIPT: &str =
@@ -146,8 +140,22 @@ struct AppState {
     pending_action: Signal<Option<Action>>,
     standup: Signal<Standup>,
     toast: Signal<Toast>,
-    /// `None` until it loads from the webview's storage
-    todo_seen: Signal<Option<TodoSeen>>,
+    /// Show only unread work
+    unread_only: Signal<bool>,
+    /// The open right-click menu
+    menu: Signal<Option<Menu>>,
+}
+
+/// A right-click menu on a work item or a tab
+#[derive(Debug, Clone, PartialEq)]
+struct Menu {
+    /// Where it opened, in window coordinates
+    x: f64,
+    y: f64,
+    /// The contexts it acts on, by [`view::context_key`]
+    contexts: Vec<String>,
+    /// They are unread, so the menu offers Mark read
+    unread: bool,
 }
 
 /// Creates the shared state with the most recent inbox item expanded.
@@ -182,7 +190,8 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let pending_action = use_signal(|| None);
     let standup = use_signal(|| Standup::Closed);
     let toast = use_signal(Toast::default);
-    let todo_seen = use_signal(|| None);
+    let unread_only = use_signal(|| false);
+    let menu = use_signal(|| None);
     use_context_provider(|| AppState {
         inbox,
         mention_names,
@@ -202,30 +211,17 @@ fn use_app_state(inbox: Inbox) -> AppState {
         pending_action,
         standup,
         toast,
-        todo_seen,
+        unread_only,
+        menu,
     })
 }
 
 impl AppState {
-    /// Expands or collapses an item. Expanding an item that asks something
-    /// clears its dot.
+    /// Expands or collapses an item.
     fn toggle(mut self, id: &ThreadId) {
-        let opened = {
-            let mut expanded = self.expanded.write();
-            !expanded.remove(id) && expanded.insert(id.clone())
-        };
-        if !opened {
-            return;
-        }
-        let thread = self
-            .inbox
-            .peek()
-            .threads
-            .iter()
-            .find(|thread| &thread.id == id && view::asks(thread))
-            .cloned();
-        if let Some(thread) = thread {
-            self.open_todo_thread(&thread);
+        let mut expanded = self.expanded.write();
+        if !expanded.remove(id) {
+            expanded.insert(id.clone());
         }
     }
 
@@ -336,42 +332,44 @@ impl AppState {
         self.query.set((!open).then(String::new));
     }
 
-    /// Clears the Todo count, and forgets opened threads that no longer ask
-    /// anything.
-    fn open_todo(mut self) {
-        let threads = Arc::clone(&self.inbox.peek().threads);
-        if let Some(seen) = self.todo_seen.write().as_mut() {
-            seen.open_section(Timestamp::now());
-            seen.keep_asking(&threads);
-        }
-        self.save_todo_seen();
-    }
-
-    /// Clears one Todo thread's dot.
-    fn open_todo_thread(mut self, thread: &Thread) {
-        let unopened = self
-            .todo_seen
-            .peek()
-            .as_ref()
-            .is_some_and(|seen| seen.is_unopened(thread));
-        if !unopened {
+    /// Marks the contexts with `contexts` read
+    fn mark_read(self, contexts: Vec<String>) {
+        if contexts.is_empty() {
             return;
         }
-        if let Some(seen) = self.todo_seen.write().as_mut() {
-            seen.open_thread(thread);
-        }
-        self.save_todo_seen();
+        self.request(api::mark_read(contexts));
     }
 
-    fn save_todo_seen(self) {
-        let Some(seen) = self.todo_seen.peek().clone() else {
+    /// Marks the contexts with `contexts` unread until the user reads them
+    /// again
+    fn mark_unread(self, contexts: Vec<String>) {
+        if contexts.is_empty() {
             return;
-        };
-        spawn_forever(async move {
-            let eval = document::eval(SAVE_TODO_SEEN_SCRIPT);
-            let _ = eval.send(seen);
-            let _ = eval.join::<bool>().await;
-        });
+        }
+        self.request(api::mark_unread(contexts));
+    }
+
+    fn mark_all_read(self) {
+        self.request(api::mark_all_read());
+    }
+
+    /// Opens the right-click menu at `(x, y)` for the contexts `contexts`
+    fn open_menu(mut self, x: f64, y: f64, contexts: Vec<String>, unread: bool) {
+        if contexts.is_empty() {
+            return;
+        }
+        self.menu.set(Some(Menu {
+            x,
+            y,
+            contexts,
+            unread,
+        }));
+    }
+
+    fn close_menu(mut self) {
+        if self.menu.peek().is_some() {
+            self.menu.set(None);
+        }
     }
 
     /// Shows `inbox` only when its revision is strictly newer than the current one
@@ -582,22 +580,6 @@ fn error_message(error: &ServerFnError) -> String {
 #[component]
 fn Shell(inbox: Inbox) -> Element {
     let state = use_app_state(inbox);
-    // The first launch counts what is already in Todo as seen.
-    use_future(move || async move {
-        let stored = document::eval(LOAD_TODO_SEEN_SCRIPT)
-            .join::<Option<TodoSeen>>()
-            .await
-            .ok()
-            .flatten();
-        let first_launch = stored.is_none();
-        let mut todo_seen = state.todo_seen;
-        todo_seen.set(Some(
-            stored.unwrap_or_else(|| TodoSeen::new(Timestamp::now())),
-        ));
-        if first_launch {
-            state.save_todo_seen();
-        }
-    });
     use_future(move || async move {
         let stored = document::eval(LOAD_TAB_ORDER_SCRIPT)
             .join::<HashMap<ThreadId, Vec<String>>>()
@@ -665,7 +647,8 @@ mod tests {
         api::SourceStatus,
         domain::{
             Checks, Context, Discussion, Message, Person, PrRole, PrState, PullRequest, Relations,
-            ReviewDecision, Staging, StatusCategory, ThreadContext, Ticket, TicketKey, Turn,
+            ReviewDecision, Staging, StatusCategory, Thread, ThreadContext, Ticket, TicketKey,
+            Turn,
         },
     };
     use claims::assert_ok;

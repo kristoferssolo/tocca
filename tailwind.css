@@ -199,6 +199,34 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .work-title-unread {
+    font-weight: 720;
+  }
+  /* Mark read or unread, at the pointer */
+  .read-menu {
+    position: fixed;
+    z-index: 30;
+    min-width: 140px;
+    padding: 3px;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 6px;
+    background: var(--color-control);
+    box-shadow: 0 14px 32px -18px rgba(0, 0, 0, 0.75);
+  }
+  .read-menu button {
+    display: block;
+    width: 100%;
+    padding: 4px 8px;
+    border-radius: 4px;
+    color: var(--color-text);
+    text-align: left;
+    cursor: pointer;
+  }
+  .read-menu button:hover,
+  .read-menu button:focus-visible {
+    background: var(--color-control-hover);
+    outline: none;
+  }
   .work-key,
   .work-age {
     flex-shrink: 0;
@@ -331,7 +359,7 @@
     white-space: nowrap;
   }
   .work-tab-done,
-  .work-tab-ask {
+  .work-tab-unread {
     display: inline-flex;
     flex: none;
     margin: 0 0 0 auto;
@@ -346,7 +374,7 @@
     font-size: 10.5px;
   }
   .work-tab-blocked ~ .work-tab-done,
-  .work-tab-blocked ~ .work-tab-ask {
+  .work-tab-blocked ~ .work-tab-unread {
     margin-left: 4px;
   }
   /* A side tab and its quick Done button. On hover or focus the button
@@ -376,7 +404,7 @@
   }
   /* The narrow layout hides the button, so its tabs keep their marks */
   @media (width > 570px) {
-    .work-tab-item:is(:hover, :focus-within) :is(.work-tab-done, .work-tab-ask, .work-tab-blocked) {
+    .work-tab-item:is(:hover, :focus-within) :is(.work-tab-done, .work-tab-unread, .work-tab-blocked) {
       opacity: 0;
     }
   }
@@ -397,7 +425,7 @@
   }
 
   /* The dragged tab's slot; its connector stays at full strength */
-  .work-tab > :not(.work-tab-done, .work-tab-ask, .work-tab-blocked) {
+  .work-tab > :not(.work-tab-done, .work-tab-unread, .work-tab-blocked) {
     transition: opacity 120ms ease-out;
   }
   .work-tab-dragged > * {
@@ -629,7 +657,7 @@
       display: none;
     }
     .work-tab-done,
-    .work-tab-ask,
+    .work-tab-unread,
     .work-tab-blocked {
       margin-left: 0;
     }
