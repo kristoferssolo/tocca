@@ -36,6 +36,10 @@ pub struct Config {
     pub poll_interval: Duration,
     pub database_path: PathBuf,
     pub standup: StandupConfig,
+    /// Names highlighted where a message mentions the user as `@name`: the
+    /// configured `mention_names` followed by the GitHub login, without
+    /// case-insensitive duplicates
+    pub mention_names: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -204,6 +208,7 @@ mod tests {
             assert_some!(env::home_dir()).join(".local/bin/claude")
         );
         assert_eq!(config.standup.model, "haiku");
+        assert_eq!(config.mention_names, ["Example Reader", "EXAMPLE_READER"]);
     }
 
     fn verify_defaults(config: &Config, _: &Path) {
@@ -229,6 +234,7 @@ mod tests {
         assert_eq!(config.standup.time_zone.iana_name(), Some("Europe/Riga"));
         assert_eq!(config.standup.claude_path, Path::new("claude"));
         assert_eq!(config.standup.model, "sonnet");
+        assert_eq!(config.mention_names, ["example-reader"]);
     }
 
     #[rstest]
@@ -257,6 +263,7 @@ mod tests {
     #[case::empty_weekdays("empty-weekdays.toml", "standup.weekdays")]
     #[case::blank_cli("blank-cli.toml", "standup.claude_path")]
     #[case::blank_model("blank-model.toml", "standup.model")]
+    #[case::blank_mention_name("blank-mention-name.toml", "mention_names")]
     fn field_errors_name_the_setting_and_file(
         fixture_dir: PathBuf,
         #[case] name: &str,

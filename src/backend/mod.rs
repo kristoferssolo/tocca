@@ -54,6 +54,7 @@ pub struct Live {
     service: SyncService,
     setup: Vec<String>,
     standup: StandupConfig,
+    mention_names: Vec<String>,
     /// Keeps the background poller alive; dropping it stops polling
     polling: Option<PollHandle>,
 }
@@ -115,6 +116,7 @@ impl Backend {
                     .map(Arc::new)
                     .collect(),
                 fixtures: true,
+                mention_names: vec![fixtures::my_name()],
                 ..Inbox::default()
             },
         }
@@ -302,6 +304,7 @@ impl Live {
             sources,
             setup: self.setup.clone(),
             fixtures: false,
+            mention_names: self.mention_names.clone(),
         }
     }
 }

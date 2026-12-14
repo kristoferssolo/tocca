@@ -32,6 +32,8 @@ pub(super) struct FileConfig {
     poll_interval_seconds: Option<u64>,
     database_path: Option<String>,
     #[serde(default)]
+    mention_names: Vec<String>,
+    #[serde(default)]
     workflow: Workflow,
     #[serde(default)]
     auto_settle: AutoSettle,
@@ -90,6 +92,7 @@ impl FileConfig {
         let github = self.github.validate(path)?;
         let slack = self.slack.validate(path)?;
         let (workflow, staging_workflow) = self.workflow.validate(path)?;
+        let mention_names = mention_names(path, self.mention_names, &github.login)?;
         Ok(Config {
             jira,
             github,
@@ -100,8 +103,29 @@ impl FileConfig {
             poll_interval: Duration::from_secs(poll_seconds),
             database_path,
             standup: self.standup.validate(path)?,
+            mention_names,
         })
     }
+}
+
+/// The configured names without a leading `@`, then the GitHub login
+fn mention_names(
+    path: &Path,
+    configured: Vec<String>,
+    login: &str,
+) -> Result<Vec<String>, ConfigError> {
+    let mut names: Vec<String> = Vec::with_capacity(configured.len().saturating_add(1));
+    let configured = configured
+        .into_iter()
+        .map(|name| name.trim().trim_start_matches('@').to_owned());
+    for name in configured.chain([login.to_owned()]) {
+        nonblank(path, "mention_names", &name)?;
+        let lowercase = name.to_lowercase();
+        if !names.iter().any(|known| known.to_lowercase() == lowercase) {
+            names.push(name);
+        }
+    }
+    Ok(names)
 }
 
 #[derive(Deserialize)]

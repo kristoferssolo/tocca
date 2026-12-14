@@ -20,6 +20,12 @@ use crate::{
 };
 use jiff::Timestamp;
 
+/// The fixture user's name, as fixture messages mention them
+#[must_use]
+pub fn my_name() -> String {
+    me().name
+}
+
 /// Builds the fixture threads with ages relative to `now`, or `None` when a
 /// ticket key literal in this file is malformed.
 #[must_use]
@@ -54,7 +60,7 @@ fn conversations(at: Clock) -> [Thread; 4] {
             ChannelKind::Channel,
             vec![message(
                 &dace(),
-                "Should the welcome email wait until KYC passes?",
+                "@Me should the welcome email wait until KYC passes?",
                 at.hours_ago(26),
             )],
             Turn::New,

@@ -249,6 +249,14 @@
     width: 96px;
   }
   /* A Todo item that changed since the user last opened it */
+  /* Where a message mentions the user, as Slack marks it */
+  .mention-me {
+    padding: 0 2px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--color-slack) 18%, transparent);
+    color: #f6d47c;
+  }
+
   .new-dot {
     display: inline-block;
     width: 6px;

@@ -81,6 +81,8 @@ enum Standup {
 #[derive(Clone, Copy)]
 struct AppState {
     inbox: Signal<Inbox>,
+    /// [`Inbox::mention_names`], apart so messages ignore other inbox changes
+    mention_names: Memo<Vec<String>>,
     /// Expanded items. Ids outlive syncs, so an item that leaves and comes
     /// back opens as it was.
     expanded: Signal<HashSet<ThreadId>>,
@@ -118,6 +120,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
             .collect::<HashSet<ThreadId>>()
     });
     let inbox = use_signal(|| inbox);
+    let mention_names = use_memo(move || inbox.read().mention_names.clone());
     let tabs = use_signal(HashMap::new);
     let unfolded = use_signal(HashSet::new);
     let section = use_signal(Section::default);
@@ -131,6 +134,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let todo_seen = use_signal(|| None);
     use_context_provider(|| AppState {
         inbox,
+        mention_names,
         expanded,
         tabs,
         unfolded,
@@ -586,6 +590,7 @@ mod tests {
             }],
             setup: Vec::new(),
             fixtures: false,
+            mention_names: Vec::new(),
         }
     }
 

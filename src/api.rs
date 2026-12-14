@@ -24,6 +24,9 @@ pub struct Inbox {
     pub setup: Vec<String>,
     /// The threads are invented fixtures and cannot be changed
     pub fixtures: bool,
+    /// Names that mark a mention of the user, as in `@name`
+    #[serde(default)]
+    pub mention_names: Vec<String>,
 }
 
 /// Sync health of one external source

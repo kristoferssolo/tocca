@@ -539,6 +539,60 @@ pub fn folded_len(blocks: &[Block]) -> Option<usize> {
     Some(count)
 }
 
+/// Splits `text` around mentions of the user: `@` followed by one of `names`
+/// in any case. An `@` inside a word, as in an email address, and a name that
+/// runs on into a longer word do not count. Each part says whether it is a
+/// mention.
+#[must_use]
+pub fn mention_parts<'a>(text: &'a str, names: &[String]) -> Vec<(&'a str, bool)> {
+    let mut parts = Vec::new();
+    let mut consumed = 0_usize;
+    for (at, _) in text.match_indices('@') {
+        if at < consumed {
+            continue;
+        }
+        let before = text.get(..at).and_then(|before| before.chars().next_back());
+        if before.is_some_and(char::is_alphanumeric) {
+            continue;
+        }
+        let Some(rest) = text.get(at..).and_then(|rest| rest.strip_prefix('@')) else {
+            continue;
+        };
+        let Some(length) = names
+            .iter()
+            .filter(|name| mentions(rest, name))
+            .map(String::len)
+            .max()
+        else {
+            continue;
+        };
+        let end = text.len().saturating_sub(rest.len()).saturating_add(length);
+        if let Some(plain) = text.get(consumed..at).filter(|plain| !plain.is_empty()) {
+            parts.push((plain, false));
+        }
+        if let Some(mention) = text.get(at..end) {
+            parts.push((mention, true));
+        }
+        consumed = end;
+    }
+    if let Some(plain) = text.get(consumed..).filter(|plain| !plain.is_empty()) {
+        parts.push((plain, false));
+    }
+    parts
+}
+
+/// Whether `rest` starts with the whole of `name`, in any case
+fn mentions(rest: &str, name: &str) -> bool {
+    let (Some(candidate), Some(after)) = (rest.get(..name.len()), rest.get(name.len()..)) else {
+        return false;
+    };
+    let continues = after
+        .chars()
+        .next()
+        .is_some_and(|next| next.is_alphanumeric() || matches!(next, '_' | '-'));
+    !name.is_empty() && !continues && candidate.to_lowercase() == name.to_lowercase()
+}
+
 /// Where a context lives, for the line above its conversation.
 #[must_use]
 pub fn place(context: &Context) -> String {
@@ -1041,6 +1095,18 @@ mod tests {
         #[case] expected: Option<usize>,
     ) {
         assert_eq!(folded_len(&crate::mrkdwn::parse(text)), expected);
+    }
+
+    #[rstest]
+    #[case::display_name("by @Anete Bērziņa in", &[("by ", false), ("@Anete Bērziņa", true), (" in", false)])]
+    #[case::login_any_case("@AneteB, see", &[("@AneteB", true), (", see", false)])]
+    #[case::two_mentions("@aneteb and @Anete Bērziņa", &[("@aneteb", true), (" and ", false), ("@Anete Bērziņa", true)])]
+    #[case::longer_login("@aneteb2 asked", &[("@aneteb2 asked", false)])]
+    #[case::email("mail anete@aneteb.dev", &[("mail anete@aneteb.dev", false)])]
+    #[case::someone_else("by @Pat Ozols", &[("by @Pat Ozols", false)])]
+    fn mentions_of_the_user_are_split_out(#[case] text: &str, #[case] expected: &[(&str, bool)]) {
+        let names = ["Anete Bērziņa".to_owned(), "aneteb".to_owned()];
+        assert_eq!(mention_parts(text, &names), expected);
     }
 
     #[test]

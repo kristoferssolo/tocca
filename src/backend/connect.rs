@@ -157,6 +157,7 @@ pub async fn connect(config: Config, tokens: Tokens) -> Backend {
             service,
             setup: problems,
             standup: config.standup,
+            mention_names: config.mention_names,
             polling: None,
         }),
         Err(error) => {

@@ -8,6 +8,11 @@ poll_interval_seconds = 300
 # Default shown. Relative paths are resolved beside this config file.
 database_path = "~/Library/Application Support/tocca/tocca.sqlite3"
 
+# Names highlighted where a message mentions you as @name, such as your Slack
+# and Jira display names. Your GitHub login is always included. Defaults to an
+# empty list.
+mention_names = ["Example Developer"]
+
 [jira]
 site_url = "https://example.atlassian.net" # Required
 account_email = "developer@example.com" # Required

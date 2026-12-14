@@ -1,3 +1,4 @@
+mention_names = ["@Example Reader", "EXAMPLE_READER"]
 poll_interval_seconds = 45
 database_path = "state/review.sqlite3"
 

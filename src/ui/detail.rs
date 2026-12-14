@@ -443,8 +443,11 @@ fn MessageBlock(block: Block) -> Element {
     }
 }
 
+/// Styled text, with mentions of the user highlighted.
 #[component]
 fn Spans(spans: Vec<Span>) -> Element {
+    let state = use_context::<AppState>();
+    let names = state.mention_names.read();
     rsx! {
         for (index, span) in spans.into_iter().enumerate() {
             match span {
@@ -454,7 +457,13 @@ fn Spans(spans: Vec<Span>) -> Element {
                         class: if style.bold { "font-semibold" },
                         class: if style.italic { "italic" },
                         class: if style.strike { "line-through" },
-                        "{text}"
+                        for (part, mention) in view::mention_parts(&text, &names) {
+                            if mention {
+                                mark { class: "mention-me", "{part}" }
+                            } else {
+                                "{part}"
+                            }
+                        }
                     }
                 },
                 Span::Code(code) => rsx! {
