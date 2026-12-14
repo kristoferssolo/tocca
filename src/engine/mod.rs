@@ -70,15 +70,17 @@
 //! read it, or after the user marked it unread. Only sources with real times
 //! of other people's writing count: Slack messages, Jira comments, and pull
 //! request review comments that wait on the user. Jira status changes and
-//! edits, reviews without a comment, pushes, and checks have no such time
-//! and do not count. A new ask, such as a ticket assigned to the user or a
-//! review request, counts from its context's last update, since neither
-//! source says when it arrived. The user's own latest Slack message or Jira
-//! comment counts as reading everything before it in that context. A pull
-//! request review thread the user replied to no longer waits on them, so it
-//! stops counting, and notes are never unread. Activity before
-//! [`ReadState::since`] counts as read. Unread state never changes a turn,
-//! an ask, or a thread's state.
+//! edits, reviews without a comment, pushes, and checks have no such time and
+//! do not count. A new ask, such as a ticket assigned to the user or a review
+//! request, counts from its context's last update, since neither source says
+//! when it arrived, and only until the user first reads the context, since
+//! edits move that update too. A review requested again on a pull request the
+//! user already read therefore does not show as unread. The user's own latest
+//! Slack message or Jira comment counts as reading everything before it in
+//! that context. A pull request review thread the user replied to no longer
+//! waits on them, so it stops counting, and notes are never unread. Activity
+//! before [`ReadState::since`] counts as read. Unread state never changes a
+//! turn, an ask, or a thread's state.
 //!
 //! Titles prefer the ticket, PR, first Slack message, and note in that order.
 //! A message title takes up to 80 Unicode characters, including an ellipsis
@@ -552,6 +554,10 @@ fn unread_since(
     if read.is_some_and(|read| read.unread) {
         return Some(read_at);
     }
+    // A new ticket or review request has no arrival time, so its ask moves
+    // with every edit. It counts only until the user first reads the
+    // context, so an edit does not make a read ask unread again.
+    let ask = ask.filter(|_| read.is_none());
     incoming_at(context)
         .max(ask)
         .filter(|&at| at > read_at)
@@ -899,9 +905,17 @@ mod tests {
     #[test]
     fn a_new_ticket_is_unread_until_read_and_a_note_never_is() {
         let key = assert_some!(TicketKey::parse("TWR-1"));
-        let new = ticket(&key, "To Do", StatusCategory::ToDo);
+        let mut new = ticket(&key, "To Do", StatusCategory::ToDo);
         assert_eq!(unread_in(&new, None), Some(time(5)));
         assert_eq!(unread_in(&new, Some((9, false))), None);
+        if let Context::Ticket(ticket) = &mut new {
+            ticket.updated_at = time(12);
+        }
+        assert_eq!(
+            unread_in(&new, Some((9, false))),
+            None,
+            "an edit after reading is not news"
+        );
 
         let note = Context::Note(Note {
             id: NoteId("note-1".to_owned()),
