@@ -1,4 +1,5 @@
-//! Jira: tickets assigned to the user, and status transitions.
+//! Jira: tickets assigned to the user, status transitions, and relations
+//! between tickets.
 //!
 //! [`JiraClient`] talks to Jira Cloud REST API v3 on the user's site with the
 //! account email and a classic API token (basic auth), so it acts with that
@@ -9,16 +10,22 @@
 //!   projects* and *Transition issues*. Without the latter, Jira lists no
 //!   transitions, which surfaces as [`JiraError::NoMatchingTransition`] with
 //!   nothing available.
+//! - `GET /rest/api/3/issueLinkType` needs *Browse projects* in some project.
+//! - `POST /rest/api/3/issueLink` needs *Browse projects* for both issues and
+//!   *Link issues* in the project of the outward issue.
+//! - `PUT /rest/api/3/issue/{key}` needs *Browse projects* and *Edit issues*.
 
 mod adf;
 mod error;
+mod links;
 mod search;
 mod transitions;
 
 pub use crate::sources::jira::error::{JiraError, JiraErrorBody};
 use crate::{
-    domain::{Ticket, TicketKey},
+    domain::{LinkType, Ticket, TicketKey},
     sources::jira::{
+        links::{IssueLinkTypes, LinkRequest, ParentRequest},
         search::{SEARCH_PATH, SearchPage, SearchRequest},
         transitions::{TransitionRequest, Transitions},
     },
@@ -116,6 +123,64 @@ impl JiraClient {
         let chosen = transitions::choose(key, &listed.transitions, to_status)?;
         self.send(self.http.post(&url).json(&TransitionRequest::from(chosen)))
             .await?;
+        Ok(())
+    }
+
+    /// The site's issue link types, such as `Blocks`, with their wording.
+    ///
+    /// # Errors
+    ///
+    /// [`JiraError::NotFound`] when the site has linking turned off, or any
+    /// [`JiraError`] from the request.
+    pub async fn link_types(&self) -> Result<Vec<LinkType>, JiraError> {
+        let listed: IssueLinkTypes = self
+            .send_for_json(self.http.get(self.url(links::LINK_TYPES_PATH)))
+            .await?;
+        Ok(listed.into())
+    }
+
+    /// Links `from` to `to` with the link type named `link_type`, ignoring
+    /// case, so that `from` reads in the type's outward wording, as in
+    /// `from blocks to`.
+    ///
+    /// # Errors
+    ///
+    /// [`JiraError::UnknownLinkType`] when the site has no such type, which
+    /// sends nothing; [`JiraError::TooManyLinks`] when an issue has reached
+    /// the site's link limit; [`JiraError::NotFound`] when an issue is
+    /// missing or the account may not link it; or any [`JiraError`] from a
+    /// request.
+    pub async fn link(
+        &self,
+        from: &TicketKey,
+        to: &TicketKey,
+        link_type: &str,
+    ) -> Result<(), JiraError> {
+        let types = self.link_types().await?;
+        let kind = links::find_type(&types, link_type)?;
+        let request = LinkRequest::new(kind, from, to);
+        self.send(self.http.post(self.url(links::LINK_PATH)).json(&request))
+            .await
+            .map_err(links::link_error)?;
+        Ok(())
+    }
+
+    /// Makes `parent` the parent of `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`JiraError::ParentRejected`] when Jira refuses that parent, such as
+    /// for issue types the hierarchy does not allow, or any [`JiraError`]
+    /// from the request.
+    pub async fn set_parent(&self, key: &TicketKey, parent: &TicketKey) -> Result<(), JiraError> {
+        let request = ParentRequest::new(parent);
+        self.send(
+            self.http
+                .put(self.url(&links::issue_path(key)))
+                .json(&request),
+        )
+        .await
+        .map_err(|error| links::parent_error(error, key, parent))?;
         Ok(())
     }
 
@@ -333,6 +398,186 @@ mod tests {
             Err(JiraError::NoMatchingTransition { available, .. })
                 if available == ["In Progress", "In Review", "Done"]
         );
+    }
+
+    fn other_key() -> TicketKey {
+        TicketKey::parse("DEMO-43").unwrap()
+    }
+
+    async fn mount_link_types(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/issueLinkType"))
+            .and(header("authorization", BASIC_AUTH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issueLinkTypes": [
+                    {
+                        "id": "10000",
+                        "name": "Blocks",
+                        "inward": "is blocked by",
+                        "outward": "blocks",
+                        "self": "https://your-domain.atlassian.net/rest/api/3/issueLinkType/10000",
+                    },
+                    { "id": "10003", "name": "Relates", "inward": "relates to", "outward": "relates to" },
+                ],
+            })))
+            .mount(server)
+            .await;
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn link_types_are_read_with_their_wording(#[future(awt)] server: MockServer) {
+        mount_link_types(&server).await;
+
+        let types = assert_ok!(client(&server).link_types().await);
+
+        assert_eq!(
+            types,
+            [
+                LinkType {
+                    name: "Blocks".to_owned(),
+                    inward: "is blocked by".to_owned(),
+                    outward: "blocks".to_owned(),
+                },
+                LinkType {
+                    name: "Relates".to_owned(),
+                    inward: "relates to".to_owned(),
+                    outward: "relates to".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn link_posts_the_from_ticket_as_the_outward_issue(#[future(awt)] server: MockServer) {
+        mount_link_types(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/issueLink"))
+            .and(header("authorization", BASIC_AUTH))
+            .and(body_json(json!({
+                "type": { "name": "Blocks" },
+                "inwardIssue": { "key": "DEMO-43" },
+                "outwardIssue": { "key": "DEMO-42" },
+            })))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert_ok!(client(&server).link(&key(), &other_key(), "blocks").await);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn link_of_a_type_the_site_lacks_sends_nothing(#[future(awt)] server: MockServer) {
+        mount_link_types(&server).await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        assert_matches!(
+            client(&server).link(&key(), &other_key(), "Clones").await,
+            Err(JiraError::UnknownLinkType { requested, available })
+                if requested == "Clones" && available == ["Blocks", "Relates"]
+        );
+    }
+
+    #[rstest]
+    #[case::link_limit(413, "too_many")]
+    #[case::missing_issue_or_permission(404, "not_found")]
+    #[case::forbidden(403, "forbidden")]
+    #[case::other(400, "status")]
+    #[tokio::test]
+    async fn link_failures_are_named(
+        #[future(awt)] server: MockServer,
+        #[case] status: u16,
+        #[case] expected: &str,
+    ) {
+        mount_link_types(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/issueLink"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .set_body_json(json!({ "errorMessages": ["Jira said no"], "errors": {} })),
+            )
+            .mount(&server)
+            .await;
+
+        let error = client(&server)
+            .link(&key(), &other_key(), "Blocks")
+            .await
+            .unwrap_err();
+
+        let named = match &error {
+            JiraError::TooManyLinks(_) => "too_many",
+            JiraError::NotFound(_) => "not_found",
+            JiraError::Forbidden(_) => "forbidden",
+            JiraError::Status { .. } => "status",
+            _ => "other",
+        };
+        assert_eq!(named, expected, "{error:?}");
+        assert!(error.to_string().ends_with("Jira said no"), "{error}");
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn set_parent_puts_only_the_parent_key(#[future(awt)] server: MockServer) {
+        Mock::given(method("PUT"))
+            .and(path("/rest/api/3/issue/DEMO-42"))
+            .and(header("authorization", BASIC_AUTH))
+            .and(body_json(
+                json!({ "fields": { "parent": { "key": "DEMO-43" } } }),
+            ))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert_ok!(client(&server).set_parent(&key(), &other_key()).await);
+    }
+
+    #[rstest]
+    #[case::hierarchy(400, json!({ "parentId": "Given parent issue does not belong to appropriate hierarchy." }), "rejected")]
+    #[case::parent_field(400, json!({ "parent": "Could not find issue by id or key." }), "rejected")]
+    #[case::unprocessable(422, json!({}), "rejected")]
+    #[case::other_field(400, json!({ "summary": "Field 'summary' cannot be set." }), "status")]
+    #[case::forbidden(403, json!({}), "forbidden")]
+    #[case::missing_issue(404, json!({}), "not_found")]
+    #[tokio::test]
+    async fn set_parent_failures_are_named(
+        #[future(awt)] server: MockServer,
+        #[case] status: u16,
+        #[case] errors: Value,
+        #[case] expected: &str,
+    ) {
+        Mock::given(method("PUT"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .set_body_json(json!({ "errorMessages": [], "errors": errors })),
+            )
+            .mount(&server)
+            .await;
+
+        let error = client(&server)
+            .set_parent(&key(), &other_key())
+            .await
+            .unwrap_err();
+
+        let named = match &error {
+            JiraError::ParentRejected { key, parent, .. }
+                if key.as_str() == "DEMO-42" && parent.as_str() == "DEMO-43" =>
+            {
+                "rejected"
+            }
+            JiraError::Status { .. } => "status",
+            JiraError::Forbidden(_) => "forbidden",
+            JiraError::NotFound(_) => "not_found",
+            _ => "other",
+        };
+        assert_eq!(named, expected, "{error:?}");
     }
 
     #[rstest]

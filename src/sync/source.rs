@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Context, ThreadId, TicketKey},
+    domain::{Context, LinkType, ThreadId, TicketKey},
     store::Source,
     sync::error::SourceError,
 };
@@ -107,6 +107,28 @@ pub trait TicketTransitioner: Send + Sync {
     ) -> impl Future<Output = Result<(), SourceError>> + Send;
 }
 
+/// External target that can relate two Jira tickets
+pub trait TicketLinker: Send + Sync {
+    /// The issue link types the site has
+    fn link_types(&self) -> impl Future<Output = Result<Vec<LinkType>, SourceError>> + Send;
+
+    /// Link `from` to `to` with the type named `link_type`, so that `from`
+    /// reads in the type's outward wording toward `to`
+    fn link_tickets(
+        &self,
+        from: &TicketKey,
+        to: &TicketKey,
+        link_type: &str,
+    ) -> impl Future<Output = Result<(), SourceError>> + Send;
+
+    /// Make `parent` the parent of `key`
+    fn set_parent(
+        &self,
+        key: &TicketKey,
+        parent: &TicketKey,
+    ) -> impl Future<Output = Result<(), SourceError>> + Send;
+}
+
 /// External target that can post a pull request to the review channel
 pub trait ReviewSharer: Send + Sync {
     /// Post `pr` to the review channel
@@ -148,6 +170,44 @@ impl<T: TicketTransitioner> ErasedTicketTransitioner for T {
         to_status: &'a str,
     ) -> BoxFuture<'a, Result<(), SourceError>> {
         Box::pin(Self::transition_ticket(self, key, to_status))
+    }
+}
+
+pub(super) trait ErasedTicketLinker: Send + Sync {
+    fn link_types(&self) -> BoxFuture<'_, Result<Vec<LinkType>, SourceError>>;
+    fn link_tickets<'a>(
+        &'a self,
+        from: &'a TicketKey,
+        to: &'a TicketKey,
+        link_type: &'a str,
+    ) -> BoxFuture<'a, Result<(), SourceError>>;
+    fn set_parent<'a>(
+        &'a self,
+        key: &'a TicketKey,
+        parent: &'a TicketKey,
+    ) -> BoxFuture<'a, Result<(), SourceError>>;
+}
+
+impl<T: TicketLinker> ErasedTicketLinker for T {
+    fn link_types(&self) -> BoxFuture<'_, Result<Vec<LinkType>, SourceError>> {
+        Box::pin(Self::link_types(self))
+    }
+
+    fn link_tickets<'a>(
+        &'a self,
+        from: &'a TicketKey,
+        to: &'a TicketKey,
+        link_type: &'a str,
+    ) -> BoxFuture<'a, Result<(), SourceError>> {
+        Box::pin(Self::link_tickets(self, from, to, link_type))
+    }
+
+    fn set_parent<'a>(
+        &'a self,
+        key: &'a TicketKey,
+        parent: &'a TicketKey,
+    ) -> BoxFuture<'a, Result<(), SourceError>> {
+        Box::pin(Self::set_parent(self, key, parent))
     }
 }
 

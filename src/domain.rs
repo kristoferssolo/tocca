@@ -322,6 +322,22 @@ pub enum LinkDirection {
     Outward,
 }
 
+/// A relation the user adds from a ticket to another one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NewRelation {
+    /// An issue link of the type named `link_type`, with the ticket on the
+    /// `direction` side: on the inward side of `Blocks`, the other ticket
+    /// blocks it.
+    Link {
+        link_type: String,
+        direction: LinkDirection,
+    },
+    /// The other ticket becomes the ticket's parent.
+    ChildOf,
+    /// The ticket becomes the other ticket's parent.
+    ParentOf,
+}
+
 /// A ticket's description and latest comments, in Slack mrkdwn so the thread
 /// panel shows them like messages.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,7 +7,9 @@
 
 #[cfg(feature = "server")]
 use crate::backend;
-use crate::domain::{Action, ContextStatus, Note, NoteId, Thread, ThreadId};
+use crate::domain::{
+    Action, ContextStatus, LinkType, NewRelation, Note, NoteId, Thread, ThreadId, TicketKey,
+};
 use dioxus::prelude::*;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -243,6 +245,40 @@ pub async fn start(thread: ThreadId) -> Result<Inbox, ServerFnError> {
     backend::shared()
         .await
         .start(&thread)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// The issue link types the Jira site has, such as `Blocks`
+///
+/// # Errors
+///
+/// Fails when Jira is not set up or does not answer.
+#[get("/api/jira/link-types")]
+pub async fn jira_link_types() -> Result<Vec<LinkType>, ServerFnError> {
+    backend::shared()
+        .await
+        .jira_link_types()
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Adds `relation` from ticket `ticket` to ticket `other` in Jira, such as
+/// making `other` block it, and refreshes Jira so it shows
+///
+/// # Errors
+///
+/// Fails when Jira is not set up, `other` is `ticket`, or Jira refuses.
+/// Nothing changes here then.
+#[post("/api/tickets/relations")]
+pub async fn add_relation(
+    ticket: TicketKey,
+    relation: NewRelation,
+    other: TicketKey,
+) -> Result<Inbox, ServerFnError> {
+    backend::shared()
+        .await
+        .add_relation(&ticket, &relation, &other)
         .await
         .map_err(ServerFnError::new)
 }

@@ -5,7 +5,8 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, fmt, time::Duration};
 use thiserror::Error;
 
-/// Everything that can go wrong while reading tickets or moving one.
+/// Everything that can go wrong while reading tickets, moving one, or
+/// relating two.
 #[derive(Debug, Error)]
 pub enum JiraError {
     /// The request did not complete: no connection, a TLS failure, or a
@@ -52,6 +53,27 @@ pub enum JiraError {
         key: TicketKey,
         requested: String,
         available: Vec<String>,
+    },
+    /// The site has no issue link type named `requested`. `available` lists
+    /// the ones it has.
+    #[error(
+        "Jira has no link type {requested:?}; it has: {}",
+        available.join(", ")
+    )]
+    UnknownLinkType {
+        requested: String,
+        available: Vec<String>,
+    },
+    /// 413 on linking: an issue already has as many links as the site allows.
+    #[error("Jira allows no more links on these tickets: {0}")]
+    TooManyLinks(JiraErrorBody),
+    /// Jira would not make `parent` the parent of `key`, such as when the
+    /// issue types do not allow that hierarchy.
+    #[error("Jira would not make {parent} the parent of {key}: {body}")]
+    ParentRejected {
+        key: TicketKey,
+        parent: TicketKey,
+        body: JiraErrorBody,
     },
 }
 

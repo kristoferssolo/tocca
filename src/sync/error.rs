@@ -3,7 +3,7 @@ use crate::sources::github::GitHubError;
 #[cfg(feature = "jira")]
 use crate::sources::jira::JiraError;
 use crate::{
-    domain::ThreadId,
+    domain::{ThreadId, TicketKey},
     store::{Source, StoreError},
 };
 #[cfg(feature = "github")]
@@ -161,6 +161,10 @@ pub enum SyncError {
     /// No current thread has this id
     #[error("that work item is no longer in the inbox")]
     UnknownThread(ThreadId),
+
+    /// A ticket cannot be related to itself
+    #[error("{0} cannot be related to itself")]
+    SelfRelation(TicketKey),
 }
 
 impl From<StoreError> for SyncError {

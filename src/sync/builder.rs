@@ -11,8 +11,8 @@ use crate::{
         refresh::RefreshSlot,
         snooze,
         source::{
-            ContextSource, ErasedContextSource, ErasedReviewSharer, ErasedTicketTransitioner,
-            ReviewSharer, TicketTransitioner,
+            ContextSource, ErasedContextSource, ErasedReviewSharer, ErasedTicketLinker,
+            ErasedTicketTransitioner, ReviewSharer, TicketLinker, TicketTransitioner,
         },
         state::{CachedInputs, RebuildConfig},
     },
@@ -35,6 +35,7 @@ pub struct SyncServiceBuilder {
     source_timeout: Duration,
     sources: BTreeMap<Source, Arc<dyn ErasedContextSource>>,
     ticket_transitioner: Option<Arc<dyn ErasedTicketTransitioner>>,
+    ticket_linker: Option<Arc<dyn ErasedTicketLinker>>,
     review_sharer: Option<Arc<dyn ErasedReviewSharer>>,
     clock: Arc<ClockFn>,
 }
@@ -51,6 +52,7 @@ impl SyncServiceBuilder {
             source_timeout: DEFAULT_SOURCE_TIMEOUT,
             sources: BTreeMap::new(),
             ticket_transitioner: None,
+            ticket_linker: None,
             review_sharer: None,
             clock: Arc::new(Timestamp::now),
         }
@@ -109,6 +111,16 @@ impl SyncServiceBuilder {
         self
     }
 
+    /// Register a [`TicketLinker`] for adding links and parents to tickets
+    #[must_use]
+    pub fn with_ticket_linker<L>(mut self, linker: L) -> Self
+    where
+        L: TicketLinker + 'static,
+    {
+        self.ticket_linker = Some(Arc::new(linker));
+        self
+    }
+
     /// Register a [`ReviewSharer`] for [`crate::domain::Action::ShareForReview`]
     #[must_use]
     pub fn with_review_sharer<R>(mut self, sharer: R) -> Self
@@ -145,11 +157,18 @@ impl SyncServiceBuilder {
         self
     }
 
-    /// Register the built-in [`JiraSource`] for both fetching and transitions
+    /// Register the built-in [`JiraSource`] for fetching, transitions, and
+    /// links
     #[cfg(feature = "jira")]
     #[must_use]
-    pub fn with_jira(self, jira: JiraSource) -> Self {
-        self.with_jira_action_source(jira)
+    pub fn with_jira(mut self, jira: JiraSource) -> Self {
+        let shared = Arc::new(jira);
+        self.ticket_linker = Some(Arc::<JiraSource>::clone(&shared));
+        let context_source: Arc<dyn ErasedContextSource> = Arc::<JiraSource>::clone(&shared);
+        self.sources
+            .insert(ContextSource::source(&*shared), context_source);
+        self.ticket_transitioner = Some(shared);
+        self
     }
 
     /// Register the built-in [`GitHubSource`] for fetching pull requests
@@ -191,6 +210,7 @@ impl SyncServiceBuilder {
             source_timeout: self.source_timeout,
             sources: self.sources,
             ticket_transitioner: self.ticket_transitioner,
+            ticket_linker: self.ticket_linker,
             review_sharer: self.review_sharer,
             clock: self.clock,
             state: StdMutex::new(inputs),

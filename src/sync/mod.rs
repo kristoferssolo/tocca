@@ -12,6 +12,7 @@ mod adapters;
 mod automatic;
 mod builder;
 mod error;
+mod links;
 mod local;
 mod polling;
 mod refresh;
@@ -32,7 +33,7 @@ pub use crate::sync::{
     error::{Result, SourceError, SyncError},
     polling::{PollConfig, PollHandle},
     source::{
-        ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceFetch,
+        ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceFetch, TicketLinker,
         TicketTransitioner,
     },
     state::{InboxSnapshot, InboxSubscription},
@@ -41,7 +42,9 @@ use crate::{
     store::{Source, Store},
     sync::{
         refresh::RefreshSlot,
-        source::{ErasedContextSource, ErasedReviewSharer, ErasedTicketTransitioner},
+        source::{
+            ErasedContextSource, ErasedReviewSharer, ErasedTicketLinker, ErasedTicketTransitioner,
+        },
         state::{CachedInputs, RebuildConfig},
     },
 };
@@ -119,6 +122,7 @@ struct SyncServiceInner {
     source_timeout: Duration,
     sources: BTreeMap<Source, Arc<dyn ErasedContextSource>>,
     ticket_transitioner: Option<Arc<dyn ErasedTicketTransitioner>>,
+    ticket_linker: Option<Arc<dyn ErasedTicketLinker>>,
     review_sharer: Option<Arc<dyn ErasedReviewSharer>>,
     clock: Arc<ClockFn>,
     state: StdMutex<CachedInputs>,

@@ -1,7 +1,7 @@
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::domain::Context;
 #[cfg(feature = "jira")]
-use crate::domain::TicketKey;
+use crate::domain::{LinkType, TicketKey};
 #[cfg(feature = "github")]
 use crate::sources::github::{GitHubClient, GitHubError};
 #[cfg(feature = "jira")]
@@ -10,10 +10,10 @@ use crate::sources::jira::JiraClient;
 use crate::store::Source;
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::sync::error::SourceError;
-#[cfg(feature = "jira")]
-use crate::sync::source::TicketTransitioner;
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::sync::source::{ContextSource, SourceFetch};
+#[cfg(feature = "jira")]
+use crate::sync::source::{TicketLinker, TicketTransitioner};
 #[cfg(feature = "github")]
 use reqwest::Client;
 #[cfg(feature = "github")]
@@ -27,7 +27,8 @@ pub const DEFAULT_JIRA_DONE_WITHIN_DAYS: u32 = 14;
 #[cfg(feature = "github")]
 pub const DEFAULT_GITHUB_MERGED_WITHIN_DAYS: u32 = 7;
 
-/// Adapter bridging [`JiraClient`] into [`ContextSource`] and [`TicketTransitioner`]
+/// Adapter bridging [`JiraClient`] into [`ContextSource`], [`TicketTransitioner`],
+/// and [`TicketLinker`]
 #[cfg(feature = "jira")]
 #[derive(Debug)]
 pub struct JiraSource {
@@ -70,6 +71,28 @@ impl ContextSource for JiraSource {
 impl TicketTransitioner for JiraSource {
     async fn transition_ticket(&self, key: &TicketKey, to_status: &str) -> Result<(), SourceError> {
         self.client.transition(key, to_status).await?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "jira")]
+impl TicketLinker for JiraSource {
+    async fn link_types(&self) -> Result<Vec<LinkType>, SourceError> {
+        Ok(self.client.link_types().await?)
+    }
+
+    async fn link_tickets(
+        &self,
+        from: &TicketKey,
+        to: &TicketKey,
+        link_type: &str,
+    ) -> Result<(), SourceError> {
+        self.client.link(from, to, link_type).await?;
+        Ok(())
+    }
+
+    async fn set_parent(&self, key: &TicketKey, parent: &TicketKey) -> Result<(), SourceError> {
+        self.client.set_parent(key, parent).await?;
         Ok(())
     }
 }

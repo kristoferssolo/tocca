@@ -16,7 +16,7 @@ pub use crate::backend::{
 use crate::{
     api::{Inbox, NoteAdded, SourceStatus, StandupDraft},
     config::StandupConfig,
-    domain::{Action, ContextStatus, NoteId, ThreadId},
+    domain::{Action, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
     fixtures,
     store::Source,
     sync::{InboxSnapshot, PollConfig, PollHandle, SyncError, SyncService},
@@ -70,6 +70,8 @@ pub enum ApiError {
     BlankNote,
     #[error("the note no longer exists")]
     NoteNotFound,
+    #[error("{0:?} is not a ticket key")]
+    InvalidTicketKey(String),
     #[error(transparent)]
     Sync(#[from] SyncError),
     #[error(transparent)]
@@ -281,6 +283,40 @@ impl Backend {
     pub async fn start(&self, thread: &ThreadId) -> Result<Inbox, ApiError> {
         let live = self.live()?;
         let snapshot = live.service.start(thread).await?;
+        Ok(live.inbox(&snapshot))
+    }
+
+    /// The Jira site's issue link types
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend or Jira, or when Jira does not answer.
+    pub async fn jira_link_types(&self) -> Result<Vec<LinkType>, ApiError> {
+        Ok(self.live()?.service.jira_link_types().await?)
+    }
+
+    /// Adds `relation` from ticket `key` to `other` in Jira, then refreshes
+    /// Jira
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend or Jira, when `other` is `key`, or when
+    /// Jira refuses.
+    pub async fn add_relation(
+        &self,
+        key: &TicketKey,
+        relation: &NewRelation,
+        other: &TicketKey,
+    ) -> Result<Inbox, ApiError> {
+        // Keys from a client are not validated on decoding, and they end up
+        // in request paths.
+        for ticket in [key, other] {
+            if TicketKey::parse(ticket.as_str()).as_ref() != Some(ticket) {
+                return Err(ApiError::InvalidTicketKey(ticket.to_string()));
+            }
+        }
+        let live = self.live()?;
+        let snapshot = live.service.add_relation(key, relation, other).await?;
         Ok(live.inbox(&snapshot))
     }
 
@@ -512,6 +548,23 @@ mod tests {
             ApiError::Fixtures
         );
         assert_eq!(backend.wait_for_next_change(0).await, None);
+    }
+
+    #[rstest]
+    #[case::path("../rest/api/3/myself")]
+    #[case::lowercase("ops-7")]
+    #[tokio::test]
+    async fn relations_reject_keys_that_do_not_parse(#[case] forged: &str) {
+        let forged: TicketKey = assert_ok!(serde_json::from_value(serde_json::json!(forged)));
+        let valid = assert_some!(TicketKey::parse("OPS-7"));
+
+        let error = assert_err!(
+            Backend::Fixtures
+                .add_relation(&valid, &NewRelation::ChildOf, &forged)
+                .await
+        );
+
+        assert_matches!(error, ApiError::InvalidTicketKey(key) if key == forged.as_str());
     }
 
     fn bench_contexts_500() -> (Vec<Context>, Vec<Context>, Vec<Context>, Timestamp) {
