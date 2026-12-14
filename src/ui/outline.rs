@@ -714,8 +714,8 @@ impl TabDrag {
 /// One side tab. Arrow keys, Home, and End move between tabs and open them;
 /// Alt with an arrow key moves the tab itself, as does dragging it. A drag
 /// shows the new order as it goes; the side column saves it on the drop.
-/// Hovering an unselected tab shows its quick Done button; the open tab has
-/// one in its header.
+/// Hovering a tab, or focusing it from the keyboard, shows its quick Done
+/// button.
 #[component]
 fn TabButton(
     thread: ThreadId,
@@ -832,7 +832,7 @@ fn TabButton(
                     span { class: "sr-only", ", done" }
                 }
             }
-            if let Some(quick) = tab.quick_done.filter(|_| !selected) {
+            if let Some(quick) = tab.quick_done {
                 QuickDoneButton {
                     context_key: quick_key,
                     quick,
