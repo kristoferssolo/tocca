@@ -462,7 +462,10 @@
     align-items: center;
     white-space: nowrap;
   }
+  /* `field-sizing` sizes the select to its chosen label rather than its
+     widest option, so its hover and focus background hug the label */
   .status-select {
+    field-sizing: content;
     appearance: none;
     padding: 1px 16px 1px 4px;
     border-radius: 4px;
