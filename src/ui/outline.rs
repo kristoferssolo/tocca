@@ -9,6 +9,7 @@ use crate::{
         AppState, Standup, Starting,
         detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
         icons::{Glyph, Icon},
+        snooze::{CustomSnoozeSlot, SnoozeMenu, SnoozeOptionsSlot},
         time, use_replay,
         view::{self, Dwell, READ_DWELL_MS, SearchQuery, Section, Shelf, StartKind, Tab},
     },
@@ -77,6 +78,7 @@ pub fn Outline() -> Element {
             SearchBar {}
             Notices {}
             StandupSlot {}
+            SnoozeOptionsSlot {}
             ComposerSlot {}
             // A one-item keyed list, so switching sections mounts a new list
             // that the row motion treats as fresh instead of animating every
@@ -96,6 +98,7 @@ pub fn Outline() -> Element {
             }
             UndoToast {}
             ReadMenu {}
+            CustomSnoozeSlot {}
         }
     }
 }
@@ -419,20 +422,16 @@ fn RowActions(id: ThreadId, state: ThreadState, start: Option<StartKind>) -> Ele
             }
         };
     }
-    let snooze_id = id.clone();
     let start_id = id.clone();
     rsx! {
         span { class: "row-actions",
             if let Some(kind) = start {
                 StartButton { id: start_id, kind }
             }
-            button {
-                r#type: "button",
-                class: "btn-icon",
-                "data-tip": "Snooze until tomorrow",
-                aria_label: "Snooze until tomorrow",
-                onclick: move |_| app.snooze(snooze_id.clone()),
-                Icon { glyph: Glyph::Clock }
+            SnoozeMenu {
+                id: id.clone(),
+                menu_id: format!("snooze-row-{id}"),
+                labelled: false,
             }
             button {
                 r#type: "button",
@@ -1014,14 +1013,11 @@ fn MarkButtons(id: ThreadId, state: ThreadState) -> Element {
             }
         };
     }
-    let snooze_id = id.clone();
     rsx! {
-        button {
-            r#type: "button",
-            class: "btn-icon btn-label",
-            onclick: move |_| app.snooze(snooze_id.clone()),
-            Icon { glyph: Glyph::Clock }
-            "Snooze"
+        SnoozeMenu {
+            id: id.clone(),
+            menu_id: format!("snooze-detail-{id}"),
+            labelled: true,
         }
         button {
             r#type: "button",

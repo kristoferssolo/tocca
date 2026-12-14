@@ -11,7 +11,7 @@ use crate::{
     },
     engine,
     mrkdwn::{self, Block},
-    ui::time,
+    ui::{snooze::presets, time},
 };
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
@@ -1605,6 +1605,9 @@ pub struct NextStep {
 pub fn next_step(thread: &Thread, now: Timestamp, zone: &TimeZone) -> Option<NextStep> {
     let muted = |text: String| Some(NextStep { text, mine: false });
     match thread.state {
+        ThreadState::Snoozed { until } if presets::is_indefinite(until) => {
+            return muted("Until woken".to_owned());
+        }
         ThreadState::Snoozed { until } => {
             return muted(format!("Until {}", time::day(until, now, zone, true)));
         }
@@ -2553,6 +2556,20 @@ mod tests {
             &TimeZone::UTC
         ));
         assert!(step.text.starts_with("Until ") && !step.mine, "{step:?}");
+    }
+
+    #[test]
+    fn indefinitely_snoozed_items_say_they_wait_to_be_woken() {
+        let mut thread = fixture("Dace, QA environment data");
+        thread.state = ThreadState::Snoozed {
+            until: presets::INDEFINITE_UNTIL,
+        };
+        let step = assert_some!(next_step(
+            &thread,
+            ts("2026-12-10T12:00:00Z"),
+            &TimeZone::UTC
+        ));
+        assert_eq!(step.text, "Until woken");
     }
 
     #[rstest]

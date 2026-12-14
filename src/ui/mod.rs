@@ -7,6 +7,7 @@
 mod detail;
 mod icons;
 mod outline;
+mod snooze;
 mod time;
 mod title_bar;
 mod view;
@@ -18,12 +19,13 @@ use crate::{
     domain::{Action, ContextStatus, NoteId, ThreadId, ThreadState},
     ui::{
         outline::{Outline, Shelves},
+        snooze::presets::{self, SnoozePreset},
         title_bar::TitleBar,
         view::{Groups, HandUnread, Phase, Replay, Section, Shelf, Toast},
     },
 };
 use dioxus::{core::spawn_forever, prelude::*};
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::Timestamp;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -146,6 +148,14 @@ struct AppState {
     menu: Signal<Option<Menu>>,
     /// Contexts marked unread by hand, which pending dwell waits skip
     hand_unread: Signal<HandUnread>,
+    /// The snooze menu's presets. They last across restarts.
+    snooze_presets: Signal<Vec<SnoozePreset>>,
+    /// The open snooze menu, by its element id
+    snooze_menu: Signal<Option<String>>,
+    /// The item the custom snooze dialog is open for
+    custom_snooze: Signal<Option<ThreadId>>,
+    /// The snooze options editor is open
+    snooze_options: Signal<bool>,
 }
 
 /// A right-click menu on a work item or a tab
@@ -195,6 +205,10 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let unread_only = use_signal(|| false);
     let menu = use_signal(|| None);
     let hand_unread = use_signal(HandUnread::default);
+    let snooze_presets = use_signal(|| presets::DEFAULT_PRESETS.to_vec());
+    let snooze_menu = use_signal(|| None);
+    let custom_snooze = use_signal(|| None);
+    let snooze_options = use_signal(|| false);
     use_context_provider(|| AppState {
         inbox,
         mention_names,
@@ -217,6 +231,10 @@ fn use_app_state(inbox: Inbox) -> AppState {
         unread_only,
         menu,
         hand_unread,
+        snooze_presets,
+        snooze_menu,
+        custom_snooze,
+        snooze_options,
     })
 }
 
@@ -426,19 +444,6 @@ impl AppState {
         });
     }
 
-    fn snooze(mut self, id: ThreadId) {
-        match time::snooze_until(Timestamp::now(), &TimeZone::system()) {
-            Ok(until) => {
-                self.mark(
-                    api::snooze(id.clone(), until),
-                    id,
-                    "Snoozed until tomorrow".to_owned(),
-                );
-            }
-            Err(error) => self.notice.set(Some(format!("Could not snooze: {error}"))),
-        }
-    }
-
     fn settle(self, id: ThreadId) {
         let title = self
             .inbox
@@ -606,6 +611,17 @@ fn Shell(inbox: Inbox) -> Element {
             .unwrap_or_default();
         let mut shelves = state.shelves;
         shelves.set(Some(stored.into_iter().collect()));
+    });
+    use_future(move || async move {
+        let stored = document::eval(snooze::LOAD_PRESETS_SCRIPT)
+            .join::<Option<Vec<SnoozePreset>>>()
+            .await
+            .ok()
+            .flatten();
+        if let Some(stored) = stored {
+            let mut snooze_presets = state.snooze_presets;
+            snooze_presets.set(presets::sanitize(stored));
+        }
     });
     // Live updates: in-process desktop waits directly on the sync service
     // watch channel with no 25-second timeout; remote clients long-poll.
