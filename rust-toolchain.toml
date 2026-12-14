@@ -1,5 +1,7 @@
 [toolchain]
 channel = "1.100.0"
 profile = "minimal"
-components = ["clippy", "rustfmt", "rust-analyzer"]
+# `dx bundle` strips release binaries with the toolchain's `rust-objcopy`,
+# which loads the libLLVM that `llvm-tools` installs beside it.
+components = ["clippy", "rustfmt", "rust-analyzer", "llvm-tools"]
 targets = ["wasm32-unknown-unknown"]
