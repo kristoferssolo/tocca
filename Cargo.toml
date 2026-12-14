@@ -10,10 +10,20 @@ edition = "2024"
 dioxus = "0.7"
 jiff = { version = "1.1", features = ["serde"] }
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }
-regex = { version = "1.13", optional = true }
-reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"], optional = true }
+regex = { version = "1.13", default-features = false, features = [
+  "std",
+  "perf",
+  "unicode-perl",
+  "unicode-case",
+], optional = true }
+reqwest = { version = "0.13", default-features = false, features = [
+  "gzip",
+  "json",
+  "query",
+  "rustls",
+], optional = true }
 serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = { version = "1.0", optional = true }
+serde_json = { version = "1.0", features = ["raw_value"], optional = true }
 serde_path_to_error = { version = "0.1", optional = true }
 sqlx = { version = "0.9", default-features = false, features = [
   "macros",
@@ -54,7 +64,7 @@ jira = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 standup = ["dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio"]
 config = ["dep:rpassword", "dep:serde_path_to_error", "dep:thiserror", "dep:toml", "dep:url", "dep:zeroize"]
 slack = ["dep:reqwest", "dep:serde_json", "dep:thiserror", "dep:tokio"]
-sync = ["store", "dep:thiserror", "dep:tokio", "tokio/macros", "tokio/rt", "tokio/sync", "tokio/time"]
+sync = ["store", "dep:thiserror", "dep:tokio", "tokio/rt", "tokio/sync"]
 
 [lints.clippy]
 # `asset!` expands to a volatile access of a `&[u8]`, which this lint rejects.
@@ -81,3 +91,8 @@ rstest = "0.29"
 tempfile = "3.27"
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "test-util"] }
 wiremock = "0.6"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
