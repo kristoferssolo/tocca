@@ -66,6 +66,18 @@
 //! the user marked done that Jira has not closed keeps its thread waiting
 //! instead of settled.
 //!
+//! A context is unread while someone else wrote in it after the user last
+//! read it, or after the user marked it unread. Only sources with real times
+//! of other people's writing count: Slack messages, Jira comments, and pull
+//! request review comments that wait on the user. Jira status changes and
+//! edits, reviews without a comment, pushes, and checks have no such time
+//! and do not count. A new ask, such as a ticket assigned to the user or a
+//! review request, counts from its context's last update, since neither
+//! source says when it arrived. The user's own latest message counts as
+//! reading everything before it, and notes are never unread. Activity before
+//! [`ReadState::since`] counts as read. Unread state never changes a turn,
+//! an ask, or a thread's state.
+//!
 //! Titles prefer the ticket, PR, first Slack message, and note in that order.
 //! A message title takes up to 80 Unicode characters, including an ellipsis
 //! when shortened. An empty Slack thread can fall back to its channel name.
@@ -80,8 +92,9 @@ mod stacks;
 use crate::{
     domain::{
         Action, ChannelKind, Checks, Context, ContextMark, ContextStatus, Mark, Message, Placed,
-        Placement, PrRole, PrState, PullRequest, ReviewDecision, SlackThread, Staging,
-        StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket, TicketKey, Turn,
+        Placement, PrRole, PrState, PullRequest, ReadMark, ReadState, ReviewDecision, SlackThread,
+        Staging, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket, TicketKey,
+        Turn,
     },
     engine::{
         grouping::group_contexts,
@@ -131,6 +144,7 @@ pub struct Input<'a> {
     pub auto_settle_on_merge: bool,
     /// Where the user put contexts by hand, by [`Context::key`]
     pub placements: &'a HashMap<String, Placement>,
+    pub reads: &'a ReadState,
 }
 
 /// Builds the current threads. Pass the snapshot time to evaluate snoozes
@@ -277,16 +291,24 @@ fn build_thread(
                 authored.has_open_pr(),
                 if primary { &step } else { &TicketStep::None },
             );
-            if input.context_marks.is_empty() && input.placements.is_empty() {
-                return with_mark(context, auto, None, None);
-            }
-            context.write_key(key_buf);
-            with_mark(
-                context,
-                auto,
-                input.context_marks.get(key_buf.as_str()),
-                input.placements.get(key_buf.as_str()),
-            )
+            let (mark, placement, read) = if input.context_marks.is_empty()
+                && input.placements.is_empty()
+                && input.reads.contexts.is_empty()
+            {
+                (None, None, None)
+            } else {
+                context.write_key(key_buf);
+                let key = key_buf.as_str();
+                (
+                    input.context_marks.get(key),
+                    input.placements.get(key),
+                    input.reads.contexts.get(key),
+                )
+            };
+            let mut thread_context = with_mark(context, auto, mark, placement);
+            thread_context.unread =
+                unread_since(context, thread_context.ask, input.reads.since, read);
+            thread_context
         })
         .collect();
     let (manual, automatic) = match step {
@@ -486,6 +508,46 @@ pub fn incoming_at(context: &Context) -> Option<Timestamp> {
     }
 }
 
+/// The latest message the user wrote in `context`
+fn outgoing_at(context: &Context) -> Option<Timestamp> {
+    let latest = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter(|message| message.from_me)
+            .map(|message| message.at)
+            .max()
+    };
+    match context {
+        Context::Ticket(ticket) => latest(&ticket.discussion.comments),
+        Context::PullRequest(pr) => latest(&pr.unanswered),
+        Context::Slack(slack) => latest(&slack.messages),
+        Context::Note(_) => None,
+    }
+}
+
+/// When the user last read `context`, if it is unread. `ask` is the context's
+/// [`ThreadContext::ask`], and activity before `since` counts as read.
+fn unread_since(
+    context: &Context,
+    ask: Option<Timestamp>,
+    since: Timestamp,
+    read: Option<&ReadMark>,
+) -> Option<Timestamp> {
+    if matches!(context, Context::Note(_)) {
+        return None;
+    }
+    let read_at = read
+        .map_or(since, |read| read.read_at.max(since))
+        .max(outgoing_at(context).unwrap_or(since));
+    if read.is_some_and(|read| read.unread) {
+        return Some(read_at);
+    }
+    incoming_at(context)
+        .max(ask)
+        .filter(|&at| at > read_at)
+        .map(|_| read_at)
+}
+
 /// Whether `mark` still holds over a context whose derived turn is `auto`
 #[must_use]
 pub fn mark_holds(context: &Context, auto: Turn, mark: &ContextMark) -> bool {
@@ -519,6 +581,7 @@ fn with_mark(
                 Placed::Moved
             }
         }),
+        unread: None,
     }
 }
 
@@ -641,7 +704,7 @@ mod tests {
     use crate::domain::{
         ChannelKind,
         Checks::{Failing, Passing},
-        Discussion, Message, Person,
+        Discussion, Message, Note, NoteId, Person,
         PrRole::{Author, Reviewer},
         PrState::{Closed, Draft, Merged, Open},
         Relations,
@@ -730,11 +793,145 @@ mod tests {
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
                 placements: &HashMap::new(),
+                reads: &ReadState::default(),
             },
             time(20),
         );
         assert_eq!(threads.len(), 1);
         assert_some!(threads.into_iter().next())
+    }
+
+    /// A Slack thread with messages `(from_me, second)`
+    fn channel(said: &[(bool, i64)]) -> Context {
+        let messages = said
+            .iter()
+            .map(|&(from_me, second)| message(from_me, second))
+            .collect();
+        slack(ChannelKind::Channel, "1.0", messages)
+    }
+
+    /// When `context` was last read while it is unread, with activity before
+    /// second 5 counted as read and `read` stored for it
+    fn unread_in(context: &Context, read: Option<(i64, bool)>) -> Option<Timestamp> {
+        let reads = ReadState {
+            since: time(5),
+            contexts: read
+                .map(|(second, unread)| {
+                    (
+                        context.key(),
+                        ReadMark {
+                            read_at: time(second),
+                            unread,
+                        },
+                    )
+                })
+                .into_iter()
+                .collect(),
+        };
+        let threads = build_threads(
+            &Input {
+                contexts: slice::from_ref(context),
+                marks: &HashMap::new(),
+                context_marks: &HashMap::new(),
+                shared_for_review: &HashSet::new(),
+                jira_projects: &["TWR"],
+                workflow: &WorkflowConfig::default(),
+                auto_transitions: &HashMap::new(),
+                auto_settle_on_merge: true,
+                placements: &HashMap::new(),
+                reads: &reads,
+            },
+            time(30),
+        );
+        let thread = assert_some!(threads.into_iter().next());
+        assert_some!(thread.contexts.into_iter().next()).unread
+    }
+
+    fn commented(comments: Vec<Message>) -> Context {
+        let key = assert_some!(TicketKey::parse("TWR-1"));
+        let mut context = ticket(&key, "In Progress", StatusCategory::InProgress);
+        if let Context::Ticket(ticket) = &mut context {
+            ticket.discussion.comments = comments;
+        }
+        context
+    }
+
+    fn reviewed(comments: Vec<Message>) -> Context {
+        let mut pr = pr(1, Author, Open);
+        pr.unanswered = comments;
+        Context::PullRequest(pr)
+    }
+
+    #[rstest]
+    #[case::slack_message_after_reading(channel(&[(false, 12)]), Some((10, false)), Some(10))]
+    #[case::slack_message_before_reading(channel(&[(false, 12)]), Some((13, false)), None)]
+    #[case::own_slack_message(channel(&[(true, 12)]), Some((10, false)), None)]
+    #[case::own_reply_reads_what_came_before(
+        channel(&[(false, 12), (true, 14)]),
+        Some((10, false)),
+        None
+    )]
+    #[case::message_after_own_reply(channel(&[(true, 12), (false, 14)]), None, Some(12))]
+    #[case::jira_comment_never_read(commented(vec![message(false, 12)]), None, Some(5))]
+    #[case::own_jira_comment(commented(vec![message(true, 12)]), None, None)]
+    #[case::jira_comment_before_first_launch(commented(vec![message(false, 4)]), None, None)]
+    #[case::review_comment(reviewed(vec![message(false, 12)]), Some((10, false)), Some(10))]
+    #[case::own_review_reply(reviewed(vec![message(true, 12)]), Some((10, false)), None)]
+    #[case::marked_unread_without_news(channel(&[(false, 8)]), Some((10, true)), Some(10))]
+    #[case::status_change_without_comments(commented(Vec::new()), None, None)]
+    fn unread_follows_what_others_wrote_after_reading(
+        #[case] context: Context,
+        #[case] read: Option<(i64, bool)>,
+        #[case] expected: Option<i64>,
+    ) {
+        assert_eq!(unread_in(&context, read), expected.map(time));
+    }
+
+    #[test]
+    fn a_new_ticket_is_unread_until_read_and_a_note_never_is() {
+        let key = assert_some!(TicketKey::parse("TWR-1"));
+        let new = ticket(&key, "To Do", StatusCategory::ToDo);
+        assert_eq!(unread_in(&new, None), Some(time(5)));
+        assert_eq!(unread_in(&new, Some((9, false))), None);
+
+        let note = Context::Note(Note {
+            id: NoteId("note-1".to_owned()),
+            thread: None,
+            text: "Ask about the tower".to_owned(),
+            created_at: time(12),
+        });
+        assert_eq!(unread_in(&note, Some((10, true))), None);
+    }
+
+    #[test]
+    fn unread_changes_no_turn_ask_or_state() {
+        let context = channel(&[(false, 12)]);
+        let build = |reads: &ReadState| {
+            build_threads(
+                &Input {
+                    contexts: slice::from_ref(&context),
+                    marks: &HashMap::new(),
+                    context_marks: &HashMap::new(),
+                    shared_for_review: &HashSet::new(),
+                    jira_projects: &["TWR"],
+                    workflow: &WorkflowConfig::default(),
+                    auto_transitions: &HashMap::new(),
+                    auto_settle_on_merge: true,
+                    placements: &HashMap::new(),
+                    reads,
+                },
+                time(30),
+            )
+        };
+        let mut unread = build(&ReadState::default());
+        let read = build(&ReadState {
+            since: time(20),
+            contexts: HashMap::new(),
+        });
+        let first = assert_some!(unread.first_mut());
+        assert_eq!(assert_some!(first.contexts.first()).unread, Some(time(0)));
+        assert_some!(first.contexts.first_mut()).unread = None;
+        assert_eq!(unread, read);
     }
 
     #[rstest]
@@ -822,6 +1019,7 @@ mod tests {
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
                 placements: &HashMap::new(),
+                reads: &ReadState::default(),
             },
             time(20),
         );
@@ -941,6 +1139,7 @@ mod tests {
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
                 placements: &HashMap::new(),
+                reads: &ReadState::default(),
             },
             time(20),
         );
@@ -1038,6 +1237,7 @@ mod tests {
                 auto_transitions: &auto_transitions,
                 auto_settle_on_merge: on_merge,
                 placements: &HashMap::new(),
+                reads: &ReadState::default(),
             },
             time(20),
         );
@@ -1171,6 +1371,7 @@ mod tests {
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
                 placements: &HashMap::new(),
+                reads: &ReadState::default(),
             },
             time(20),
         );
@@ -1221,6 +1422,7 @@ mod tests {
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
                 placements: &HashMap::new(),
+                reads: &ReadState::default(),
             },
             time(20),
         );

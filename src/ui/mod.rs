@@ -722,6 +722,7 @@ mod tests {
                             manual: None,
                             ask: None,
                             placed: None,
+                            unread: None,
                         },
                         ThreadContext {
                             context: Context::PullRequest(PullRequest {
@@ -762,6 +763,7 @@ mod tests {
                             manual: None,
                             ask: None,
                             placed: None,
+                            unread: None,
                         },
                     ],
                     state,

@@ -256,6 +256,7 @@ mod tests {
                 manual: None,
                 ask: None,
                 placed: None,
+                unread: None,
             }],
             state: ThreadState::Inbox,
             actions: Vec::new(),
@@ -384,6 +385,7 @@ mod tests {
             manual: None,
             ask: None,
             placed: None,
+            unread: None,
         }
     }
 
@@ -446,6 +448,7 @@ mod tests {
             manual: None,
             ask: None,
             placed: None,
+            unread: None,
         });
         let input = build_input(slice::from_ref(&thread), &window, THRESHOLD);
         let data = include_str!("../../tests/fixtures/standup/prompt-data.txt");

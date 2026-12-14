@@ -84,6 +84,7 @@ pub const fn mine(context: Context) -> ThreadContext {
         manual: None,
         ask: None,
         placed: None,
+        unread: None,
     }
 }
 
@@ -94,6 +95,7 @@ pub const fn theirs(context: Context) -> ThreadContext {
         manual: None,
         ask: None,
         placed: None,
+        unread: None,
     }
 }
 
@@ -243,6 +245,7 @@ pub fn slack_thread(
             manual: None,
             ask: None,
             placed: None,
+            unread: None,
         }],
         state,
     )

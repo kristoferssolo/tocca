@@ -371,6 +371,39 @@ impl Backend {
         Ok(live.inbox(&snapshot))
     }
 
+    /// Marks the contexts with `context_keys` read
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend or when the reads cannot be saved.
+    pub async fn mark_read(&self, context_keys: &[String]) -> Result<Inbox, ApiError> {
+        let live = self.live()?;
+        let snapshot = live.service.mark_read(context_keys).await?;
+        Ok(live.inbox(&snapshot))
+    }
+
+    /// Marks the contexts with `context_keys` unread
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend or when the marks cannot be saved.
+    pub async fn mark_unread(&self, context_keys: &[String]) -> Result<Inbox, ApiError> {
+        let live = self.live()?;
+        let snapshot = live.service.mark_unread(context_keys).await?;
+        Ok(live.inbox(&snapshot))
+    }
+
+    /// Counts everything up to now as read
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend or when the reads cannot be saved.
+    pub async fn mark_all_read(&self) -> Result<Inbox, ApiError> {
+        let live = self.live()?;
+        let snapshot = live.service.mark_all_read().await?;
+        Ok(live.inbox(&snapshot))
+    }
+
     /// Drafts a standup update from the current threads with the Claude CLI
     ///
     /// # Errors

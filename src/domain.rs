@@ -595,6 +595,10 @@ pub struct ThreadContext {
     /// How the user put the context in this work item by hand, if they did
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed: Option<Placed>,
+    /// When the user last read the context, while it is unread: someone else
+    /// wrote in it since, or the user marked it unread
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<Timestamp>,
 }
 
 /// The Jira link type a ticket the user adds is linked with, when they ask

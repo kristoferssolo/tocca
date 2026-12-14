@@ -338,6 +338,50 @@ pub async fn clear_placement(context: String) -> Result<Inbox, ServerFnError> {
         .map_err(ServerFnError::new)
 }
 
+/// Marks the contexts with `contexts`, by [`crate::domain::Context::key`],
+/// read
+///
+/// # Errors
+///
+/// Fails when the reads cannot be saved.
+#[post("/api/reads/read")]
+pub async fn mark_read(contexts: Vec<String>) -> Result<Inbox, ServerFnError> {
+    backend::shared()
+        .await
+        .mark_read(&contexts)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Marks the contexts with `contexts`, by [`crate::domain::Context::key`],
+/// unread until the user reads them again
+///
+/// # Errors
+///
+/// Fails when the marks cannot be saved.
+#[post("/api/reads/unread")]
+pub async fn mark_unread(contexts: Vec<String>) -> Result<Inbox, ServerFnError> {
+    backend::shared()
+        .await
+        .mark_unread(&contexts)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Counts everything up to now as read
+///
+/// # Errors
+///
+/// Fails when the reads cannot be saved.
+#[post("/api/reads/all")]
+pub async fn mark_all_read() -> Result<Inbox, ServerFnError> {
+    backend::shared()
+        .await
+        .mark_all_read()
+        .await
+        .map_err(ServerFnError::new)
+}
+
 /// Drafts a standup update from the inbox with the Claude CLI
 ///
 /// # Errors

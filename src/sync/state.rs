@@ -1,7 +1,7 @@
 use crate::{
     domain::{
-        Context, ContextMark, ContextStatus, Mark, Note, NoteId, Placement, PullRequest,
-        StatusCategory, Thread, ThreadId, ThreadState, Ticket, TicketKey, Turn,
+        Context, ContextMark, ContextStatus, Mark, Note, NoteId, Placement, PullRequest, ReadMark,
+        ReadState, StatusCategory, Thread, ThreadId, ThreadState, Ticket, TicketKey, Turn,
     },
     engine::{Input, WorkflowConfig, build_threads, incoming_at, slack_turn},
     store::{Source, Store, SyncState},
@@ -99,6 +99,7 @@ pub(super) struct CachedInputs {
     shared_for_review: HashSet<ThreadId>,
     auto_transitions: HashMap<TicketKey, Timestamp>,
     placements: HashMap<String, Placement>,
+    reads: ReadState,
     sync_states: HashMap<Source, SyncState>,
     dirty_threads: bool,
 }
@@ -126,6 +127,7 @@ impl CachedInputs {
             shared_for_review,
             auto_transitions: loaded.auto_transitions,
             placements: loaded.placements,
+            reads: loaded.reads,
             sync_states: loaded.sync_states,
             dirty_threads: false,
         })
@@ -158,6 +160,7 @@ impl CachedInputs {
                 auto_transitions: &self.auto_transitions,
                 auto_settle_on_merge: config.auto_settle_on_merge,
                 placements: &self.placements,
+                reads: &self.reads,
             },
             now,
         )
@@ -378,6 +381,49 @@ impl CachedInputs {
 
     pub(super) fn has_context_marks(&self) -> bool {
         !self.context_marks.is_empty()
+    }
+
+    pub(super) const fn reads(&self) -> &ReadState {
+        &self.reads
+    }
+
+    /// Marks the contexts `keys` read at `at`
+    pub(super) fn mark_read(&mut self, keys: &[String], at: Timestamp) {
+        self.dirty_threads = true;
+        for key in keys {
+            self.reads.contexts.insert(
+                key.clone(),
+                ReadMark {
+                    read_at: at,
+                    unread: false,
+                },
+            );
+        }
+    }
+
+    /// Marks the contexts `keys` unread, keeping when they were last read
+    pub(super) fn mark_unread(&mut self, keys: &[String]) {
+        self.dirty_threads = true;
+        let since = self.reads.since;
+        for key in keys {
+            self.reads
+                .contexts
+                .entry(key.clone())
+                .and_modify(|read| read.unread = true)
+                .or_insert(ReadMark {
+                    read_at: since,
+                    unread: true,
+                });
+        }
+    }
+
+    /// Counts everything up to `at` as read
+    pub(super) fn mark_all_read(&mut self, at: Timestamp) {
+        self.dirty_threads = true;
+        self.reads = ReadState {
+            since: at,
+            contexts: HashMap::new(),
+        };
     }
 
     pub(super) fn placement(&self, context_key: &str) -> Option<&Placement> {
@@ -809,6 +855,7 @@ mod tests {
             shared_for_review: HashSet::new(),
             auto_transitions: HashMap::new(),
             placements: HashMap::new(),
+            reads: ReadState::default(),
             sync_states: HashMap::new(),
             dirty_threads: false,
         };
@@ -874,6 +921,7 @@ mod tests {
             shared_for_review: HashSet::new(),
             auto_transitions: HashMap::new(),
             placements: HashMap::new(),
+            reads: ReadState::default(),
             sync_states: HashMap::new(),
             dirty_threads: false,
         };

@@ -113,7 +113,7 @@ fn slack_timestamp(thread_ts: &str) -> Option<Timestamp> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{ChannelKind, Message, Person, SlackThread, Thread, ThreadState, Turn},
+        domain::{ChannelKind, Message, Person, ReadState, SlackThread, Thread, ThreadState, Turn},
         engine::{Input, WorkflowConfig, build_threads},
     };
     use claims::{assert_ok, assert_some_eq};
@@ -160,6 +160,7 @@ mod tests {
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
                 placements: &HashMap::new(),
+                reads: &ReadState::default(),
             },
             time(20),
         );
