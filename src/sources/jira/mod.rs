@@ -213,6 +213,9 @@ mod tests {
             "description",
             "comment",
             "assignee",
+            "parent",
+            "subtasks",
+            "issuelinks",
         ];
         Mock::given(method("POST"))
             .and(path("/rest/api/3/search/jql"))

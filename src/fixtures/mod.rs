@@ -9,13 +9,13 @@ mod builders;
 
 use crate::{
     domain::{
-        Action, ChannelKind, Checks, Context, Note, NoteId, PrRole, PrState, PullRequest,
-        ReviewDecision, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, TicketKey,
-        Turn,
+        Action, ChannelKind, Checks, Context, LinkDirection, Note, NoteId, PrRole, PrState,
+        PullRequest, Relations, ReviewDecision, StatusCategory, Thread, ThreadContext, ThreadId,
+        ThreadState, TicketKey, Turn,
     },
     fixtures::builders::{
-        Clock, ORG, anete, dace, edgars, elza, me, message, mine, pull_request, rihards, slack,
-        slack_thread, theirs, thread, ticket,
+        Clock, ORG, anete, blocks_link, dace, edgars, elza, me, message, mine, pull_request,
+        related, rihards, slack, slack_thread, theirs, thread, ticket,
     },
 };
 use jiff::Timestamp;
@@ -37,7 +37,7 @@ pub fn threads(now: Timestamp) -> Option<Vec<Thread>> {
     let phones = TicketKey::parse("ORB-2050")?;
     let statements = TicketKey::parse("ORB-1987")?;
     let mut threads = vec![
-        payment_holds(at, &holds),
+        payment_holds(at, &holds)?,
         webhook_review(at),
         invoice_footer(at, &footer),
         bulk_export(at, &export),
@@ -199,9 +199,55 @@ fn statement_dates(at: Clock, key: &TicketKey) -> Thread {
     )
 }
 
+/// The holds ticket: under an epic, with a finished sub-task, blocked by a
+/// ticket still in progress, and blocking another.
+fn holds_ticket(key: &TicketKey, at: Clock) -> Option<Context> {
+    let mut context = ticket(
+        key,
+        "Payment holds API",
+        ("In progress", StatusCategory::InProgress),
+        at.hours_ago(30),
+    );
+    if let Context::Ticket(holds) = &mut context {
+        holds.relations = Relations {
+            parent: related(
+                "ORB-2000",
+                "Payment holds",
+                ("In progress", StatusCategory::InProgress),
+            ),
+            children: vec![related(
+                "ORB-2109",
+                "Holds table migration",
+                ("Done", StatusCategory::Done),
+            )?],
+            links: vec![
+                blocks_link(
+                    "30001",
+                    LinkDirection::Inward,
+                    related(
+                        "ORB-2111",
+                        "Ledger lock API",
+                        ("In review", StatusCategory::InProgress),
+                    )?,
+                ),
+                blocks_link(
+                    "30002",
+                    LinkDirection::Outward,
+                    related(
+                        "ORB-2120",
+                        "Show holds in the portal",
+                        ("To do", StatusCategory::ToDo),
+                    )?,
+                ),
+            ],
+        };
+    }
+    Some(context)
+}
+
 /// Ticket, open PR with unanswered review comments, a Slack question, and an
 /// attached note. Offers both actions.
-fn payment_holds(at: Clock, key: &TicketKey) -> Thread {
+fn payment_holds(at: Clock, key: &TicketKey) -> Option<Thread> {
     let id = ThreadId::for_ticket(key);
     let pr = PullRequest {
         unanswered: vec![
@@ -253,19 +299,14 @@ fn payment_holds(at: Clock, key: &TicketKey) -> Thread {
         text: "Mikus: finance wants holds visible in the monthly export".to_owned(),
         created_at: at.hours_ago(70),
     };
-    Thread {
+    Some(Thread {
         actions,
         ..thread(
             id,
             "Payment holds API",
             Some("ledger-api"),
             vec![
-                mine(ticket(
-                    key,
-                    "Payment holds API",
-                    ("In progress", StatusCategory::InProgress),
-                    at.hours_ago(30),
-                )),
+                mine(holds_ticket(key, at)?),
                 mine(Context::PullRequest(pr)),
                 mine(Context::Slack(slack)),
                 ThreadContext {
@@ -277,7 +318,7 @@ fn payment_holds(at: Clock, key: &TicketKey) -> Thread {
             ],
             ThreadState::Inbox,
         )
-    }
+    })
 }
 
 fn webhook_review(at: Clock) -> Thread {

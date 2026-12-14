@@ -533,6 +533,7 @@ mod tests {
             url: format!("https://example.test/browse/{key}"),
             updated_at: time(8),
             discussion: crate::domain::Discussion::default(),
+            relations: crate::domain::Relations::default(),
         })
     }
 

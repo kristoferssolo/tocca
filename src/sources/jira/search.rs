@@ -3,7 +3,10 @@
 //! instead of `startAt`, and returns only issue ids unless `fields` names more.
 
 use crate::{
-    domain::{Discussion, Message, Person, StatusCategory, Ticket, TicketKey},
+    domain::{
+        Discussion, LinkDirection, LinkType, Message, Person, RelatedTicket, Relations,
+        StatusCategory, Ticket, TicketKey, TicketLink,
+    },
     sources::jira::{JiraError, adf},
 };
 use dioxus::logger::tracing::warn;
@@ -15,13 +18,18 @@ pub const SEARCH_PATH: &str = "/rest/api/3/search/jql";
 
 /// The issue fields [`ticket`] reads. Every issue the search returns is
 /// assigned to the user, so the assignee tells their own comments apart.
-const FIELDS: [&str; 6] = [
+/// `parent`, `subtasks`, and `issuelinks` carry the related tickets' key,
+/// summary, and status, so they need no requests of their own.
+const FIELDS: [&str; 9] = [
     "summary",
     "status",
     "updated",
     "description",
     "comment",
     "assignee",
+    "parent",
+    "subtasks",
+    "issuelinks",
 ];
 
 /// How many of a ticket's latest comments the panel shows
@@ -45,7 +53,7 @@ pub fn assigned_jql(done_within_days: u32) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct SearchRequest<'a> {
     jql: &'a str,
-    fields: [&'static str; 6],
+    fields: [&'static str; 9],
     max_results: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_page_token: Option<&'a str>,
@@ -118,6 +126,75 @@ struct IssueFields {
     #[serde(default)]
     comment: Option<CommentPage>,
     assignee: Option<User>,
+    // Related tickets are decoded one by one, so a malformed one cannot hide
+    // the ticket
+    #[serde(default)]
+    parent: Option<Value>,
+    #[serde(default)]
+    subtasks: Option<Vec<Value>>,
+    #[serde(default)]
+    issuelinks: Option<Vec<Value>>,
+}
+
+/// Another issue as `parent`, `subtasks`, and `issuelinks` show it
+/// (`LinkedIssue`). Jira may leave out any of its fields.
+#[derive(Debug, Deserialize)]
+struct LinkedIssue {
+    key: String,
+    #[serde(default)]
+    fields: Option<LinkedFields>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkedFields {
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    status: Option<LinkedStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkedStatus {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    status_category: Option<StatusCategoryRef>,
+}
+
+/// One entry of `issuelinks` (`IssueLink`). Within an issue, exactly one of
+/// `inwardIssue` and `outwardIssue` is set: the other issue, which the
+/// issue relates to in the link type's wording for that side.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueLink {
+    id: String,
+    #[serde(rename = "type")]
+    kind: IssueLinkType,
+    inward_issue: Option<LinkedIssue>,
+    outward_issue: Option<LinkedIssue>,
+}
+
+/// `IssueLinkType`, also what `GET /rest/api/3/issueLinkType` lists
+#[derive(Debug, Deserialize)]
+pub struct IssueLinkType {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    inward: String,
+    #[serde(default)]
+    outward: String,
+}
+
+impl From<IssueLinkType> for LinkType {
+    fn from(kind: IssueLinkType) -> Self {
+        Self {
+            name: kind.name,
+            inward: kind.inward,
+            outward: kind.outward,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -177,6 +254,13 @@ fn ticket(site: &str, issue: Issue) -> Result<Ticket, JiraError> {
         fields.comment.unwrap_or_default(),
         me.as_deref(),
     );
+    let relations = relations(
+        site,
+        &key,
+        fields.parent,
+        fields.subtasks.unwrap_or_default(),
+        fields.issuelinks.unwrap_or_default(),
+    );
     Ok(Ticket {
         url,
         key,
@@ -185,6 +269,91 @@ fn ticket(site: &str, issue: Issue) -> Result<Ticket, JiraError> {
         category,
         updated_at: fields.updated,
         discussion,
+        relations,
+    })
+}
+
+/// The parent, sub-tasks, and links of the ticket `key`, skipping and
+/// logging any entry that is malformed.
+fn relations(
+    site: &str,
+    key: &TicketKey,
+    parent: Option<Value>,
+    subtasks: Vec<Value>,
+    issuelinks: Vec<Value>,
+) -> Relations {
+    let skip = |what: &str, error: &dyn std::fmt::Debug| {
+        warn!(
+            issue_key = key.as_str(),
+            what,
+            ?error,
+            "Skipping a malformed Jira relation"
+        );
+    };
+    let related_from = |value: Value, what: &str| match LinkedIssue::deserialize(&value) {
+        Ok(issue) => related(site, issue).or_else(|| {
+            skip(what, &value);
+            None
+        }),
+        Err(error) => {
+            skip(what, &error);
+            None
+        }
+    };
+    let parent = parent
+        .filter(|value| !value.is_null())
+        .and_then(|value| related_from(value, "parent"));
+    let children = subtasks
+        .into_iter()
+        .filter_map(|value| related_from(value, "sub-task"))
+        .collect();
+    let links = issuelinks
+        .into_iter()
+        .filter_map(|value| {
+            let parsed = IssueLink::deserialize(&value)
+                .ok()
+                .and_then(|link| ticket_link(site, link));
+            if parsed.is_none() {
+                skip("link", &value);
+            }
+            parsed
+        })
+        .collect();
+    Relations {
+        parent,
+        children,
+        links,
+    }
+}
+
+fn related(site: &str, issue: LinkedIssue) -> Option<RelatedTicket> {
+    let key = TicketKey::parse(&issue.key)?;
+    let fields = issue.fields.unwrap_or_default();
+    let status = fields.status;
+    Some(RelatedTicket {
+        url: format!("{site}/browse/{key}"),
+        key,
+        summary: fields.summary.unwrap_or_default(),
+        category: status
+            .as_ref()
+            .and_then(|status| status.status_category.as_ref())
+            .and_then(|status_category| category(&status_category.key)),
+        status: status.and_then(|status| status.name).unwrap_or_default(),
+    })
+}
+
+/// `None` unless exactly one side names a valid ticket.
+fn ticket_link(site: &str, link: IssueLink) -> Option<TicketLink> {
+    let (direction, other) = match (link.inward_issue, link.outward_issue) {
+        (Some(other), None) => (LinkDirection::Inward, other),
+        (None, Some(other)) => (LinkDirection::Outward, other),
+        _ => return None,
+    };
+    Some(TicketLink {
+        id: link.id,
+        kind: link.kind.into(),
+        direction,
+        other: related(site, other)?,
     })
 }
 
@@ -367,6 +536,7 @@ mod tests {
                         ],
                         earlier: 0,
                     },
+                    relations: Relations::default(),
                 },
                 Ticket {
                     key: TicketKey::parse("DEMO-57").unwrap(),
@@ -376,6 +546,7 @@ mod tests {
                     url: "https://your-domain.atlassian.net/browse/DEMO-57".to_owned(),
                     updated_at: "2026-12-08T07:30:00Z".parse().unwrap(),
                     discussion: crate::domain::Discussion::default(),
+                    relations: Relations::default(),
                 },
             ]
         );
@@ -416,5 +587,145 @@ mod tests {
             ticket(SITE, issue("DEMO_OPS-1", "new")),
             Err(JiraError::InvalidTicketKey(key)) if key == "DEMO_OPS-1"
         );
+    }
+
+    fn linked(key: &str, fields: Value) -> Value {
+        let mut issue = json!({ "id": "10004", "key": key, "self": "https://example.test" });
+        issue["fields"] = fields;
+        issue
+    }
+
+    fn status(name: &str, category: &str) -> Value {
+        json!({ "name": name, "statusCategory": { "key": category } })
+    }
+
+    fn related_ticket(
+        key: &str,
+        summary: &str,
+        status: &str,
+        category: Option<StatusCategory>,
+    ) -> RelatedTicket {
+        RelatedTicket {
+            key: TicketKey::parse(key).unwrap(),
+            summary: summary.to_owned(),
+            status: status.to_owned(),
+            category,
+            url: format!("{SITE}/browse/{key}"),
+        }
+    }
+
+    fn with_relations(relations: Value) -> Relations {
+        let mut issue = json!({
+            "key": "DEMO-42",
+            "fields": {
+                "summary": "Anything",
+                "status": { "name": "Anything", "statusCategory": { "key": "indeterminate" } },
+                "updated": "2026-12-01T12:00:00.000+0000",
+            },
+        });
+        let Value::Object(relations) = relations else {
+            panic!("expected the relation fields as an object");
+        };
+        for (field, value) in relations {
+            issue["fields"][field] = value;
+        }
+        let issue: Issue = serde_json::from_value(issue).unwrap();
+        ticket(SITE, issue).unwrap().relations
+    }
+
+    #[test]
+    fn parent_sub_tasks_and_links_are_read_with_their_status() {
+        let blocks = json!({ "id": "10000", "name": "Blocks", "inward": "is blocked by", "outward": "blocks" });
+        let relations = with_relations(json!({
+            "parent": linked("DEMO-1", json!({ "summary": "Billing epic", "status": status("In Progress", "indeterminate") })),
+            "subtasks": [
+                linked("DEMO-43", json!({ "summary": "Write the export", "status": status("Done", "done") })),
+                { "id": "10005", "key": "DEMO-44" },
+                linked("DEMO-45", json!({ "summary": "Odd status", "status": status("Parked", "undefined") })),
+            ],
+            "issuelinks": [
+                { "id": "20001", "type": blocks, "inwardIssue": linked("OPS-7", json!({ "summary": "Open the firewall", "status": status("To Do", "new") })) },
+                { "id": "20002", "type": blocks, "outwardIssue": linked("DEMO-50", json!({ "status": { "name": "Open" } })) },
+                { "id": "20003", "type": { "name": "Relates" }, "outwardIssue": linked("DEMO-51", json!({})) },
+            ],
+        }));
+        let blocks = LinkType {
+            name: "Blocks".to_owned(),
+            inward: "is blocked by".to_owned(),
+            outward: "blocks".to_owned(),
+        };
+        assert_eq!(
+            relations,
+            Relations {
+                parent: Some(related_ticket(
+                    "DEMO-1",
+                    "Billing epic",
+                    "In Progress",
+                    Some(StatusCategory::InProgress)
+                )),
+                children: vec![
+                    related_ticket(
+                        "DEMO-43",
+                        "Write the export",
+                        "Done",
+                        Some(StatusCategory::Done)
+                    ),
+                    related_ticket("DEMO-44", "", "", None),
+                    related_ticket("DEMO-45", "Odd status", "Parked", None),
+                ],
+                links: vec![
+                    TicketLink {
+                        id: "20001".to_owned(),
+                        kind: blocks.clone(),
+                        direction: LinkDirection::Inward,
+                        other: related_ticket(
+                            "OPS-7",
+                            "Open the firewall",
+                            "To Do",
+                            Some(StatusCategory::ToDo)
+                        ),
+                    },
+                    TicketLink {
+                        id: "20002".to_owned(),
+                        kind: blocks,
+                        direction: LinkDirection::Outward,
+                        other: related_ticket("DEMO-50", "", "Open", None),
+                    },
+                    TicketLink {
+                        id: "20003".to_owned(),
+                        kind: LinkType {
+                            name: "Relates".to_owned(),
+                            inward: String::new(),
+                            outward: String::new(),
+                        },
+                        direction: LinkDirection::Outward,
+                        other: related_ticket("DEMO-51", "", "", None),
+                    },
+                ],
+            }
+        );
+        let labels: Vec<&str> = relations.links.iter().map(TicketLink::label).collect();
+        assert_eq!(labels, ["is blocked by", "blocks", "Relates"]);
+    }
+
+    #[rstest]
+    #[case::absent(json!({}))]
+    #[case::null(json!({ "parent": null, "subtasks": null, "issuelinks": null }))]
+    #[case::empty(json!({ "subtasks": [], "issuelinks": [] }))]
+    fn tickets_without_relations_have_none(#[case] fields: Value) {
+        assert_eq!(with_relations(fields), Relations::default());
+    }
+
+    #[rstest]
+    #[case::both_sides(json!({ "id": "1", "type": { "name": "Blocks" }, "inwardIssue": linked("OPS-1", json!({})), "outwardIssue": linked("OPS-2", json!({})) }))]
+    #[case::no_side(json!({ "id": "1", "type": { "name": "Blocks" } }))]
+    #[case::invalid_key(json!({ "id": "1", "type": { "name": "Blocks" }, "inwardIssue": linked("ops_1", json!({})) }))]
+    #[case::no_id(json!({ "type": { "name": "Blocks" }, "inwardIssue": linked("OPS-1", json!({})) }))]
+    fn malformed_links_are_skipped_without_losing_the_ticket(#[case] link: Value) {
+        let relations = with_relations(json!({
+            "parent": { "key": "not a key" },
+            "issuelinks": [link],
+        }));
+        assert_eq!(relations, Relations::default());
     }
 }

@@ -1,9 +1,9 @@
 //! Constructors that keep the fixture threads short.
 
 use crate::domain::{
-    ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest, ReviewDecision,
-    SlackThread, Staging, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket,
-    TicketKey, Turn,
+    ChannelKind, Checks, Context, LinkDirection, LinkType, Message, Person, PrRole, PrState,
+    PullRequest, RelatedTicket, ReviewDecision, SlackThread, Staging, StatusCategory, Thread,
+    ThreadContext, ThreadId, ThreadState, Ticket, TicketKey, TicketLink, Turn,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -142,7 +142,39 @@ pub fn ticket(
         url: format!("https://brightmoor.jira.example/browse/{key}"),
         updated_at,
         discussion: crate::domain::Discussion::default(),
+        relations: crate::domain::Relations::default(),
     })
+}
+
+/// Another ticket, for relations
+pub fn related(
+    key: &str,
+    summary: &str,
+    (status, category): (&str, StatusCategory),
+) -> Option<RelatedTicket> {
+    let key = TicketKey::parse(key)?;
+    Some(RelatedTicket {
+        url: format!("https://brightmoor.jira.example/browse/{key}"),
+        key,
+        summary: summary.to_owned(),
+        status: status.to_owned(),
+        category: Some(category),
+    })
+}
+
+/// A link of Jira's standard `Blocks` type. On the inward side, `other`
+/// blocks the ticket.
+pub fn blocks_link(id: &str, direction: LinkDirection, other: RelatedTicket) -> TicketLink {
+    TicketLink {
+        id: id.to_owned(),
+        kind: LinkType {
+            name: "Blocks".to_owned(),
+            inward: "is blocked by".to_owned(),
+            outward: "blocks".to_owned(),
+        },
+        direction,
+        other,
+    }
 }
 
 /// An open pull request by `author` with passing checks and no review yet;

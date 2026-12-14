@@ -328,6 +328,41 @@
     flex: none;
     margin: 0 0 0 auto;
   }
+  .work-blocked,
+  .work-tab-blocked {
+    color: var(--color-pr-closed);
+  }
+  .work-tab-blocked {
+    flex: none;
+    margin-left: auto;
+    font-size: 10.5px;
+  }
+  .work-tab-blocked ~ .work-tab-done,
+  .work-tab-blocked ~ .work-tab-ask {
+    margin-left: 4px;
+  }
+
+  /* A ticket's parent, sub-tasks, and links under its header */
+  .relations {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 2px 12px;
+    padding-top: 8px;
+    font-size: 12.5px;
+  }
+  .relations dd {
+    margin: 0;
+  }
+  .relation {
+    white-space: nowrap;
+  }
+  .relation-key {
+    color: var(--color-text);
+    font: 11.5px var(--font-mono);
+  }
+  .relation-key:hover {
+    text-decoration: underline;
+  }
   .work-panel[role="tabpanel"] {
     min-height: 140px;
   }
@@ -385,7 +420,8 @@
       max-width: 100%;
     }
     .work-tab-done,
-    .work-tab-ask {
+    .work-tab-ask,
+    .work-tab-blocked {
       margin-left: 0;
     }
   }

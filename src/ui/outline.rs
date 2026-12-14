@@ -280,6 +280,7 @@ fn WorkItem(thread: Arc<Thread>, fresh: bool) -> Element {
     let age = time::age(thread.updated_at, now);
     let key = view::key(&thread);
     let icons = view::row_icons(&thread);
+    let blocked = view::thread_blocked_by(&thread);
     let detail_id = format!("work-{}", thread.id);
     let toggle_id = thread.id.clone();
     rsx! {
@@ -314,11 +315,24 @@ fn WorkItem(thread: Arc<Thread>, fresh: bool) -> Element {
                             }
                         }
                     }
-                    if let Some(next) = next {
+                    if next.is_some() || blocked.is_some() {
                         span {
                             class: "work-next",
-                            class: if next.mine { "text-blue" } else { "text-muted" },
-                            "{next.text}"
+                            class: if next.as_ref().is_some_and(|next| next.mine) { "text-blue" } else { "text-muted" },
+                            if let Some(blocked) = &blocked {
+                                span {
+                                    class: "work-blocked",
+                                    "data-tip": "{blocked}",
+                                    "Blocked"
+                                }
+                                span { class: "sr-only", ": {blocked}" }
+                                if next.is_some() {
+                                    span { class: "text-muted", " · " }
+                                }
+                            }
+                            if let Some(next) = &next {
+                                "{next.text}"
+                            }
                         }
                     }
                     span { class: "work-age", "{age}" }
@@ -615,6 +629,10 @@ fn TabButton(
                 Icon { glyph: tab.icon.into() }
             }
             span { class: "work-tab-label", "{tab.label}" }
+            if let Some(blocked) = &tab.blocked {
+                span { class: "work-tab-blocked", "data-tip": "{blocked}", "Blocked" }
+                span { class: "sr-only", ", {blocked}" }
+            }
             if tab.ask {
                 span { class: "new-dot work-tab-ask", "aria-hidden": "true" }
                 span { class: "sr-only", ", asks you" }

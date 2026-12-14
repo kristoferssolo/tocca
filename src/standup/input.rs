@@ -223,6 +223,7 @@ mod tests {
                     url: "https://jira.example.test/browse/APP-8".to_owned(),
                     updated_at,
                     discussion: crate::domain::Discussion::default(),
+                    relations: crate::domain::Relations::default(),
                 }),
                 turn: Turn::Mine,
                 manual: None,

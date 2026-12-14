@@ -157,6 +157,7 @@ mod tests {
             url: format!("https://jira.example.test/browse/{key}"),
             updated_at: at,
             discussion: crate::domain::Discussion::default(),
+            relations: crate::domain::Relations::default(),
         })
     }
 

@@ -173,6 +173,104 @@ pub struct Ticket {
     pub updated_at: Timestamp,
     #[serde(default)]
     pub discussion: Discussion,
+    /// Parent, children, and links to other tickets. Cached tickets from
+    /// before relations were read have none.
+    #[serde(default)]
+    pub relations: Relations,
+}
+
+impl Ticket {
+    /// Links in which another ticket blocks this one and is not done yet.
+    pub fn unresolved_blockers(&self) -> impl Iterator<Item = &TicketLink> {
+        self.relations
+            .links
+            .iter()
+            .filter(|link| link.blocks_this() && link.other.category != Some(StatusCategory::Done))
+    }
+}
+
+/// A ticket's place among other tickets, as its last sync saw them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relations {
+    pub parent: Option<RelatedTicket>,
+    /// Its sub-tasks
+    pub children: Vec<RelatedTicket>,
+    pub links: Vec<TicketLink>,
+}
+
+/// Another ticket, which need not be assigned to the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelatedTicket {
+    pub key: TicketKey,
+    /// Empty when Jira left it out
+    pub summary: String,
+    /// Status name as Jira shows it; empty when Jira left it out
+    pub status: String,
+    /// `None` when Jira left the category out or sent one tocca does not know
+    pub category: Option<StatusCategory>,
+    pub url: String,
+}
+
+/// A Jira issue link between a ticket and `other`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketLink {
+    /// Jira's id for the link, which removing it needs
+    pub id: String,
+    pub kind: LinkType,
+    pub direction: LinkDirection,
+    pub other: RelatedTicket,
+}
+
+impl TicketLink {
+    /// How the ticket relates to `other`, in Jira's wording, such as
+    /// `is blocked by`.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        let wording = match self.direction {
+            LinkDirection::Inward => &self.kind.inward,
+            LinkDirection::Outward => &self.kind.outward,
+        };
+        if wording.trim().is_empty() {
+            &self.kind.name
+        } else {
+            wording
+        }
+    }
+
+    /// Whether `other` blocks the ticket: the inward side of a blocking link.
+    #[must_use]
+    pub fn blocks_this(&self) -> bool {
+        self.direction == LinkDirection::Inward && self.kind.is_blocking()
+    }
+}
+
+/// A kind of issue link, with its wording for each side.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkType {
+    /// Such as `Blocks`
+    pub name: String,
+    /// How the inward side reads, such as `is blocked by`
+    pub inward: String,
+    /// How the outward side reads, such as `blocks`
+    pub outward: String,
+}
+
+impl LinkType {
+    /// Whether this is Jira's blocking link type. Its name is `Blocks` on a
+    /// standard site; a renamed one is still recognized by its inward wording.
+    #[must_use]
+    pub fn is_blocking(&self) -> bool {
+        self.name.eq_ignore_ascii_case("blocks")
+            || self.inward.to_lowercase().contains("blocked by")
+    }
+}
+
+/// Which side of a link a ticket is on. On the inward side the ticket reads
+/// as the link type's `inward` wording toward the other ticket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LinkDirection {
+    Inward,
+    Outward,
 }
 
 /// A ticket's description and latest comments, in Slack mrkdwn so the thread
@@ -482,5 +580,111 @@ mod tests {
     #[case::no_number_or_no_dash("sef-abc and sef 12")]
     fn ticket_key_is_not_found_in_text(#[case] text: &str) {
         assert_none!(TicketKey::find_in(text, &["OPS"]));
+    }
+
+    fn link(
+        name: &str,
+        inward: &str,
+        direction: LinkDirection,
+        category: Option<StatusCategory>,
+    ) -> TicketLink {
+        TicketLink {
+            id: "20001".to_owned(),
+            kind: LinkType {
+                name: name.to_owned(),
+                inward: inward.to_owned(),
+                outward: "blocks".to_owned(),
+            },
+            direction,
+            other: RelatedTicket {
+                key: TicketKey::parse("OPS-7").unwrap(),
+                summary: String::new(),
+                status: String::new(),
+                category,
+                url: "https://example.test/browse/OPS-7".to_owned(),
+            },
+        }
+    }
+
+    #[rstest]
+    #[case::open_blocker(
+        "Blocks",
+        "is blocked by",
+        LinkDirection::Inward,
+        Some(StatusCategory::InProgress),
+        true
+    )]
+    #[case::blocker_to_do(
+        "Blocks",
+        "is blocked by",
+        LinkDirection::Inward,
+        Some(StatusCategory::ToDo),
+        true
+    )]
+    #[case::done_blocker(
+        "Blocks",
+        "is blocked by",
+        LinkDirection::Inward,
+        Some(StatusCategory::Done),
+        false
+    )]
+    #[case::unknown_status("Blocks", "is blocked by", LinkDirection::Inward, None, true)]
+    #[case::renamed_type(
+        "Hindernis",
+        "is blocked by",
+        LinkDirection::Inward,
+        Some(StatusCategory::ToDo),
+        true
+    )]
+    #[case::blocks_another(
+        "Blocks",
+        "is blocked by",
+        LinkDirection::Outward,
+        Some(StatusCategory::ToDo),
+        false
+    )]
+    #[case::other_type(
+        "Relates",
+        "relates to",
+        LinkDirection::Inward,
+        Some(StatusCategory::ToDo),
+        false
+    )]
+    fn only_open_tickets_blocking_this_one_are_unresolved_blockers(
+        #[case] name: &str,
+        #[case] inward: &str,
+        #[case] direction: LinkDirection,
+        #[case] category: Option<StatusCategory>,
+        #[case] blocked: bool,
+    ) {
+        let ticket = Ticket {
+            key: TicketKey::parse("DEMO-42").unwrap(),
+            summary: "Export invoices".to_owned(),
+            status: "In Progress".to_owned(),
+            category: StatusCategory::InProgress,
+            url: "https://example.test/browse/DEMO-42".to_owned(),
+            updated_at: "2026-12-01T12:00:00Z".parse().unwrap(),
+            discussion: Discussion::default(),
+            relations: Relations {
+                links: vec![link(name, inward, direction, category)],
+                ..Relations::default()
+            },
+        };
+        assert_eq!(ticket.unresolved_blockers().count() == 1, blocked);
+    }
+
+    #[test]
+    fn tickets_cached_before_relations_load_without_them() {
+        let cached = r#"{
+            "key": "DEMO-42",
+            "summary": "Export invoices",
+            "status": "In Progress",
+            "category": "InProgress",
+            "url": "https://example.test/browse/DEMO-42",
+            "updated_at": "2026-12-01T12:00:00Z",
+            "discussion": { "description": "", "comments": [], "earlier": 0 }
+        }"#;
+        let ticket: Ticket = serde_json::from_str(cached).unwrap();
+        assert_eq!(ticket.relations, Relations::default());
     }
 }

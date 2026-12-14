@@ -5,8 +5,8 @@ use crate::{
     api::SourceStatus,
     domain::{
         Action, ChannelKind, Checks, Context, ContextStatus, Message, PrRole, PrState, PullRequest,
-        ReviewDecision, SlackThread, Thread, ThreadContext, ThreadId, ThreadState, Turn,
-        pull_request_url,
+        RelatedTicket, Relations, ReviewDecision, SlackThread, StatusCategory, Thread,
+        ThreadContext, ThreadId, ThreadState, Ticket, Turn, pull_request_url,
     },
     mrkdwn::{self, Block},
     ui::time,
@@ -484,11 +484,99 @@ pub struct Tab {
     pub done: bool,
     /// It asks something the user has not taken up.
     pub ask: bool,
+    /// Its ticket waits on another that is not done, as [`blocked_by`] says.
+    pub blocked: Option<String>,
     /// Indexes into the thread's contexts.
     pub contexts: Vec<usize>,
 }
 
 const NOTES_TAB: &str = "notes";
+
+/// What blocks `tickets`, such as `Is blocked by OPS-7, OPS-9`, or `None` when
+/// no ticket that is not done blocks them. The wording is Jira's.
+pub fn blocked_by<'a>(tickets: impl IntoIterator<Item = &'a Ticket>) -> Option<String> {
+    let mut wording: Option<&str> = None;
+    let mut keys: Vec<&str> = Vec::new();
+    for link in tickets.into_iter().flat_map(Ticket::unresolved_blockers) {
+        wording.get_or_insert_with(|| link.label());
+        if !keys.contains(&link.other.key.as_str()) {
+            keys.push(link.other.key.as_str());
+        }
+    }
+    let wording = wording?;
+    Some(format!("{} {}", sentence_case(wording), keys.join(", ")))
+}
+
+/// The tickets of `thread` that wait on a ticket that is not done
+#[must_use]
+pub fn thread_blocked_by(thread: &Thread) -> Option<String> {
+    blocked_by(
+        thread
+            .contexts
+            .iter()
+            .filter_map(|context| match &context.context {
+                Context::Ticket(ticket) => Some(ticket),
+                _ => None,
+            }),
+    )
+}
+
+/// `is blocked by` becomes `Is blocked by`.
+fn sentence_case(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// One line of a ticket's relations: how they relate, then the tickets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationRow {
+    /// Such as `Parent` or Jira's `Is blocked by`
+    pub label: String,
+    /// The tickets block this one and some are not done yet
+    pub blocking: bool,
+    pub tickets: Vec<RelatedTicket>,
+}
+
+/// A ticket's parent, then its sub-tasks, then its links grouped by how they
+/// read, those that block it first.
+#[must_use]
+pub fn relation_rows(relations: &Relations) -> Vec<RelationRow> {
+    let mut rows = Vec::new();
+    if let Some(parent) = &relations.parent {
+        rows.push(RelationRow {
+            label: "Parent".to_owned(),
+            blocking: false,
+            tickets: vec![parent.clone()],
+        });
+    }
+    if !relations.children.is_empty() {
+        rows.push(RelationRow {
+            label: "Sub-tasks".to_owned(),
+            blocking: false,
+            tickets: relations.children.clone(),
+        });
+    }
+    let mut links: Vec<RelationRow> = Vec::new();
+    for link in &relations.links {
+        let label = sentence_case(link.label());
+        let unresolved = link.blocks_this() && link.other.category != Some(StatusCategory::Done);
+        if let Some(row) = links.iter_mut().find(|row| row.label == label) {
+            row.blocking |= unresolved;
+            row.tickets.push(link.other.clone());
+        } else {
+            links.push(RelationRow {
+                label,
+                blocking: unresolved,
+                tickets: vec![link.other.clone()],
+            });
+        }
+    }
+    links.sort_by_key(|row| !row.blocking);
+    rows.extend(links);
+    rows
+}
 
 /// The tabs of an expanded work item: the ticket first, then thread order.
 /// Tabs that would share a label name their repository, channel, or ticket
@@ -526,6 +614,10 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
             icon: ContextIcon::for_context(context),
             done: *turn == Turn::Done && !matches!(context, Context::Note(_)),
             ask: ask.is_some(),
+            blocked: match context {
+                Context::Ticket(ticket) => blocked_by([ticket]),
+                _ => None,
+            },
             contexts: vec![index],
         });
     }
@@ -1497,6 +1589,65 @@ mod tests {
         assert!(seen.is_new(&thread) && seen.is_unopened(&thread));
     }
 
+    fn holds_ticket(thread: &mut Thread) -> &mut Ticket {
+        let Some(Context::Ticket(ticket)) = thread.contexts.first_mut().map(|c| &mut c.context)
+        else {
+            panic!("expected the ticket first");
+        };
+        ticket
+    }
+
+    #[test]
+    fn relations_list_the_parent_sub_tasks_then_blockers_first() {
+        let mut thread = fixture("Payment holds API");
+        let ticket = holds_ticket(&mut thread);
+        ticket.relations.links.reverse();
+        let rows: Vec<(String, bool, Vec<String>)> = relation_rows(&ticket.relations)
+            .into_iter()
+            .map(|row| {
+                let keys = row
+                    .tickets
+                    .iter()
+                    .map(|other| other.key.to_string())
+                    .collect();
+                (row.label, row.blocking, keys)
+            })
+            .collect();
+        let row = |label: &str, blocking: bool, keys: &[&str]| {
+            (
+                label.to_owned(),
+                blocking,
+                keys.iter().map(|&key| key.to_owned()).collect(),
+            )
+        };
+        assert_eq!(
+            rows,
+            [
+                row("Parent", false, &["ORB-2000"]),
+                row("Sub-tasks", false, &["ORB-2109"]),
+                row("Is blocked by", true, &["ORB-2111"]),
+                row("Blocks", false, &["ORB-2120"]),
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::open_blocker(StatusCategory::InProgress, Some("Is blocked by ORB-2111"))]
+    #[case::done_blocker(StatusCategory::Done, None)]
+    fn work_waiting_on_an_open_ticket_is_marked_blocked(
+        #[case] category: StatusCategory,
+        #[case] expected: Option<&str>,
+    ) {
+        let mut thread = fixture("Payment holds API");
+        for link in &mut holds_ticket(&mut thread).relations.links {
+            link.other.category = Some(category);
+        }
+        assert_eq!(thread_blocked_by(&thread).as_deref(), expected);
+        let tabs = tabs(&thread);
+        let blocked: Vec<Option<&str>> = tabs.iter().map(|tab| tab.blocked.as_deref()).collect();
+        assert_eq!(blocked, [expected, None, None, None]);
+    }
+
     #[test]
     fn the_open_tab_is_the_chosen_one_while_it_exists_else_the_most_actionable() {
         let mut thread = fixture("Payment holds API");
@@ -1835,6 +1986,7 @@ mod tests {
                                 url: format!("https://jira.example.test/browse/OPS-{idx}"),
                                 updated_at: at,
                                 discussion: crate::domain::Discussion::default(),
+                                relations: crate::domain::Relations::default(),
                             }),
                             turn: Turn::Mine,
                             manual: None,

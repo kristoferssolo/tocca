@@ -4,14 +4,15 @@
 use crate::{
     api::StandupDraft,
     domain::{
-        Action, Context, ContextStatus, Discussion, Message, Note, SlackThread, ThreadId, Turn,
+        Action, Context, ContextStatus, Discussion, Message, Note, SlackThread, StatusCategory,
+        ThreadId, Turn,
     },
     mrkdwn::{self, Block, Span},
     ui::{
         AppState, Standup,
         icons::{Glyph, Icon},
         time,
-        view::{self, ContextIcon},
+        view::{self, ContextIcon, RelationRow},
     },
 };
 use dioxus::prelude::*;
@@ -51,6 +52,7 @@ pub fn ContextPanel(
         Context::Ticket(ticket) => rsx! {
             div {
                 {header}
+                TicketRelations { rows: view::relation_rows(&ticket.relations) }
                 TicketDiscussion {
                     discussion: ticket.discussion,
                     url: ticket.url,
@@ -79,6 +81,42 @@ pub fn ContextPanel(
             }
         },
         Context::Note(_) => rsx! {},
+    }
+}
+
+/// A ticket's parent, sub-tasks, and links, one line per kind of relation.
+/// Each key opens its ticket; its summary shows on hover.
+#[component]
+fn TicketRelations(rows: Vec<RelationRow>) -> Element {
+    if rows.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        dl { class: "relations",
+            for row in rows {
+                dt { class: if row.blocking { "text-pr-closed" } else { "text-muted" }, "{row.label}" }
+                dd {
+                    for (index, ticket) in row.tickets.into_iter().enumerate() {
+                        if index > 0 {
+                            span { class: "text-muted", ", " }
+                        }
+                        span { class: "relation",
+                            a {
+                                class: "relation-key",
+                                href: "{ticket.url}",
+                                "data-tip": (!ticket.summary.is_empty()).then(|| ticket.summary.clone()),
+                                "{ticket.key}"
+                            }
+                            if !ticket.status.is_empty() {
+                                span { class: if ticket.category == Some(StatusCategory::Done) { "text-ok" } else { "text-muted" },
+                                    " · {ticket.status}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

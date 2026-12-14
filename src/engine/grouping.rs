@@ -288,6 +288,7 @@ mod tests {
                 url: "https://example.test/browse/TWR-17".to_owned(),
                 updated_at: time(12),
                 discussion: crate::domain::Discussion::default(),
+                relations: crate::domain::Relations::default(),
             }));
         }
 
