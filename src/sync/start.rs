@@ -536,7 +536,7 @@ mod tests {
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let now = ts("2026-12-14T10:00:00Z");
         let earlier = ts("2026-12-14T09:00:00Z");
-        let cached: Vec<Context> = cached
+        let cached = cached
             .map(|cached| {
                 let mut context = ticket(cached, earlier);
                 if let Context::Ticket(ticket) = &mut context {
@@ -545,7 +545,7 @@ mod tests {
                 context
             })
             .into_iter()
-            .collect();
+            .collect::<Vec<_>>();
         assert_ok!(
             store
                 .save_sync_snapshot(Source::Jira, &cached, earlier)
@@ -983,7 +983,7 @@ mod tests {
 
         let statuses =
             |snapshot: &InboxSnapshot| -> Vec<(String, String, Turn, Option<ContextStatus>, bool)> {
-                let mut statuses: Vec<_> = snapshot
+                let mut statuses = snapshot
                     .threads
                     .iter()
                     .flat_map(|thread| {
@@ -997,7 +997,7 @@ mod tests {
                             )
                         })
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
                 statuses.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
                 statuses
             };
@@ -1029,7 +1029,7 @@ mod tests {
             assert_eq!(statuses(&report.snapshot), expected);
         }
         let marks = assert_ok!(store.load_context_marks().await);
-        let keys: Vec<&String> = marks.keys().collect();
+        let keys = marks.keys().collect::<Vec<_>>();
         assert_eq!(
             keys,
             [&ready.key()],

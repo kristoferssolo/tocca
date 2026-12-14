@@ -157,10 +157,10 @@ pub struct Input<'a> {
 pub fn build_threads(input: &Input<'_>, now: Timestamp) -> Vec<Thread> {
     let mut key_buf = String::new();
     let share_stacks = share_stack_actions(input.contexts, input.shared_for_review);
-    let mut threads: Vec<_> = group_contexts(input.contexts, input.jira_projects, input.placements)
+    let mut threads = group_contexts(input.contexts, input.jira_projects, input.placements)
         .into_iter()
         .map(|(id, contexts)| build_thread(id, &contexts, input, &share_stacks, now, &mut key_buf))
-        .collect();
+        .collect::<Vec<_>>();
     threads.sort_unstable_by(|a, b| {
         b.updated_at
             .cmp(&a.updated_at)
@@ -283,7 +283,7 @@ fn build_thread(
         .map_or(TicketStep::None, |ticket| {
             ticket_step(ticket, &authored, input)
         });
-    let thread_contexts: Vec<_> = contexts
+    let thread_contexts = contexts
         .iter()
         .map(|&context| {
             let primary = match context {
@@ -315,7 +315,7 @@ fn build_thread(
                 unread_since(context, thread_context.ask, input.reads.since, read);
             thread_context
         })
-        .collect();
+        .collect::<Vec<_>>();
     let (manual, automatic) = match step {
         TicketStep::Manual(action) => (Some(action), Vec::new()),
         TicketStep::Automatic(action) => (None, vec![action]),
@@ -1470,7 +1470,10 @@ mod tests {
             },
             time(20),
         );
-        let mut ids: Vec<&str> = threads.iter().map(|thread| thread.id.as_str()).collect();
+        let mut ids = threads
+            .iter()
+            .map(|thread| thread.id.as_str())
+            .collect::<Vec<_>>();
         ids.sort_unstable();
         assert_eq!(ids, ["slack:D-ADA/3.0", "ticket:TWR-17", "ticket:TWR-18"]);
 
@@ -1479,12 +1482,12 @@ mod tests {
                 .iter()
                 .find(|thread| thread.id == ThreadId::for_ticket(&tower_key()))
         );
-        let dms: Vec<(String, Turn, Option<Timestamp>)> = tower
+        let dms = tower
             .contexts
             .iter()
             .filter(|context| matches!(context.context, Context::Slack(_)))
             .map(|context| (context.context.key(), context.turn, context.ask))
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             dms,
             [
@@ -1605,11 +1608,11 @@ mod tests {
             &contexts,
             &[(&posted, mark(ContextStatus::Waiting, Turn::Done, 11))],
         );
-        let turns: Vec<(Turn, Option<ContextStatus>, bool)> = thread
+        let turns = thread
             .contexts
             .iter()
             .map(|context| (context.turn, context.manual, context.ask.is_some()))
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             turns,
             [

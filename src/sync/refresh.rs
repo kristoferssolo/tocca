@@ -61,7 +61,7 @@ impl SyncServiceInner {
                         let reset_guard = SlotResetGuard {
                             inner: Arc::clone(&inner),
                         };
-                        let all_sources: Vec<Source> = inner.sources.keys().copied().collect();
+                        let all_sources = inner.sources.keys().copied().collect::<Vec<_>>();
                         let result = inner.execute_refresh(&all_sources).await;
                         // Reset the slot before waking waiters so a subsequent
                         // refresh starts a fresh run instead of seeing this one.
@@ -89,10 +89,10 @@ impl SyncServiceInner {
     async fn execute_refresh(&self, target_sources: &[Source]) -> RefreshResult {
         let _refresh_guard = self.refresh_lock.lock().await;
 
-        let adapters: Vec<_> = target_sources
+        let adapters = target_sources
             .iter()
             .filter_map(|source| self.sources.get(source).map(Arc::clone))
-            .collect();
+            .collect::<Vec<_>>();
 
         if adapters.is_empty() {
             return Ok(RefreshReport {
@@ -118,7 +118,7 @@ impl SyncServiceInner {
             moves,
         } = self.plan_refresh_updates(fetched);
 
-        let shared_pairs_per_update: Vec<Vec<(&str, u64)>> = updates
+        let shared_pairs_per_update = updates
             .iter()
             .map(|update| match update {
                 AppliedSourceUpdate::Succeeded { shared_prs, .. } => shared_prs
@@ -127,8 +127,8 @@ impl SyncServiceInner {
                     .collect(),
                 AppliedSourceUpdate::Failed { .. } => Vec::new(),
             })
-            .collect();
-        let writes: Vec<SourceSyncWrite<'_>> = updates
+            .collect::<Vec<_>>();
+        let writes = updates
             .iter()
             .zip(&shared_pairs_per_update)
             .map(|(update, shared_pairs)| match update {
@@ -148,7 +148,7 @@ impl SyncServiceInner {
                     error: error.as_str(),
                 },
             })
-            .collect();
+            .collect::<Vec<_>>();
 
         // Saved first: once the batch replaces merged DM rows, nothing is left
         // to carry their answers over from
@@ -546,7 +546,7 @@ mod tests {
         let (asked, report) = refresh_with_added(false).await;
 
         assert_eq!(asked, [["OPS-9"]]);
-        let mut keys: Vec<&str> = report
+        let mut keys = report
             .snapshot
             .threads
             .iter()
@@ -555,7 +555,7 @@ mod tests {
                 Context::Ticket(ticket) => Some(ticket.key.as_str()),
                 _ => None,
             })
-            .collect();
+            .collect::<Vec<_>>();
         keys.sort_unstable();
         assert_eq!(keys, ["OPS-1", "OPS-9"]);
     }
@@ -642,12 +642,12 @@ mod tests {
         let report = assert_ok!(service.refresh().await);
         assert!(report.has_errors());
         assert_some_eq!(report.max_retry_after(), Duration::from_secs(90));
-        let ids: Vec<&str> = report
+        let ids = report
             .snapshot
             .threads
             .iter()
             .map(|t| t.id.as_str())
-            .collect();
+            .collect::<Vec<_>>();
         assert!(ids.contains(&"ticket:OPS-9") && ids.contains(&"pr:acme/api#10"));
 
         let pr_thread = report

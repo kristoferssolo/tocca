@@ -292,13 +292,13 @@ mod tests {
     #[test]
     fn nested_items_parse_as_nested_list_items() {
         let blocks = mrkdwn::parse(&to_mrkdwn("1. Contacts\n   - phone\n2. Consent"));
-        let items: Vec<(String, bool)> = blocks
+        let items = blocks
             .into_iter()
             .filter_map(|block| match block {
                 Block::Item { marker, nested, .. } => Some((marker, nested)),
                 _ => None,
             })
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             items,
             [

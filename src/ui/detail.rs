@@ -901,9 +901,9 @@ fn Messages(
 ) -> Element {
     let now = Timestamp::now();
     let first_unread = view::first_unread(&messages, unread_since);
-    let headers: Vec<bool> = (0..messages.len())
+    let headers = (0..messages.len())
         .map(|index| view::starts_group(&messages, index) || first_unread == Some(index))
-        .collect();
+        .collect::<Vec<_>>();
     let latest = messages.len().saturating_sub(1);
     rsx! {
         for ((index, message), header) in messages.into_iter().enumerate().zip(headers) {
@@ -972,13 +972,13 @@ fn SlackConversation(slack: SlackThread, unread_since: Option<Timestamp>) -> Ele
     let follows_break = |index: usize| {
         index == first_visible || divider_at == Some(index) || (slack.skipped > 0 && index == 1)
     };
-    let row_meta: Vec<(bool, bool)> = (first_visible..slack.messages.len())
+    let row_meta = (first_visible..slack.messages.len())
         .map(|index| {
             let starts = view::starts_group(&slack.messages, index);
             let rule = starts && !follows_break(index);
             (starts || follows_break(index), rule)
         })
-        .collect();
+        .collect::<Vec<_>>();
     let fold = history.fold;
     let skipped = slack.skipped;
     let permalink = slack.permalink;

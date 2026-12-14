@@ -889,7 +889,7 @@ pub struct RelationChoice {
 /// that reads the same both ways, such as `relates to`, is offered once.
 #[must_use]
 pub fn relation_choices(types: &[LinkType]) -> Vec<RelationChoice> {
-    let mut ordered: Vec<&LinkType> = types.iter().collect();
+    let mut ordered = types.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|kind| !kind.is_blocking());
     let mut choices = Vec::new();
     for kind in ordered {
@@ -1037,7 +1037,10 @@ const MOVE_TARGETS: usize = 8;
 /// `query`, ignoring case
 #[must_use]
 pub fn move_targets(threads: &[Arc<Thread>], from: &ThreadId, query: &str) -> Vec<MoveTarget> {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let words = query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>();
     threads
         .iter()
         .filter(|thread| thread.id != *from)
@@ -1246,7 +1249,7 @@ fn number_shared(tabs: &mut [Tab]) {
     if !has_duplicate_labels(tabs) {
         return;
     }
-    let labels: Vec<String> = tabs.iter().map(|tab| tab.label.clone()).collect();
+    let labels = tabs.iter().map(|tab| tab.label.clone()).collect::<Vec<_>>();
     for (index, tab) in tabs.iter_mut().enumerate() {
         let before = labels
             .iter()
@@ -1267,7 +1270,7 @@ fn relabel_shared(tabs: &mut [Tab], mut rename: impl FnMut(&Tab) -> Option<(Stri
     if !has_duplicate_labels(tabs) {
         return;
     }
-    let labels: Vec<String> = tabs.iter().map(|tab| tab.label.clone()).collect();
+    let labels = tabs.iter().map(|tab| tab.label.clone()).collect::<Vec<_>>();
     for tab in tabs.iter_mut() {
         if labels.iter().filter(|label| **label == tab.label).count() < 2 {
             continue;
@@ -1361,11 +1364,11 @@ pub fn move_tab(
     key: &str,
     target: Option<&str>,
 ) -> Vec<String> {
-    let mut order: Vec<String> = shown
+    let mut order = shown
         .iter()
         .filter(|shown| *shown != key)
         .cloned()
-        .collect();
+        .collect::<Vec<_>>();
     let from = shown.iter().position(|shown| shown == key);
     let at = target
         .and_then(|target| shown.iter().position(|shown| shown == target))
@@ -1758,19 +1761,21 @@ pub fn matches(thread: &Thread, query: &str) -> bool {
 /// oldest sync. `None` when no source is configured.
 #[must_use]
 pub fn sync_label(sources: &[SourceStatus], syncing: bool, now: Timestamp) -> Option<String> {
-    let configured: Vec<&SourceStatus> =
-        sources.iter().filter(|source| source.configured).collect();
+    let configured = sources
+        .iter()
+        .filter(|source| source.configured)
+        .collect::<Vec<_>>();
     if configured.is_empty() {
         return None;
     }
     if syncing {
         return Some("Syncing…".to_owned());
     }
-    let failed: Vec<&str> = configured
+    let failed = configured
         .iter()
         .filter(|source| source.last_error.is_some())
         .map(|source| source.name.as_str())
-        .collect();
+        .collect::<Vec<_>>();
     if !failed.is_empty() {
         return Some(format!("{} sync failed", failed.join(", ")));
     }
@@ -1988,7 +1993,7 @@ mod tests {
         #[case] index: usize,
         #[case] expected: bool,
     ) {
-        let messages: Vec<Message> = sent
+        let messages = sent
             .iter()
             .map(|&(author, at)| Message {
                 author: Person {
@@ -2001,7 +2006,7 @@ mod tests {
                 url: None,
                 mentions_me: false,
             })
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(starts_group(&messages, index), expected);
     }
 
@@ -2036,10 +2041,10 @@ mod tests {
         let pr = assert_some!(thread.contexts.get_mut(1));
         pr.manual = Some(ContextStatus::Done);
         pr.turn = Turn::Done;
-        let quick: Vec<Option<QuickDone>> = tabs(&thread)
+        let quick = tabs(&thread)
             .into_iter()
             .map(|tab| tab.quick_done)
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             quick,
             [
@@ -2112,7 +2117,7 @@ mod tests {
             assert_some!(all.last()).title,
             "#proj-payments · Holds land with ORB-2108… (2)"
         );
-        let labels: Vec<String> = all.into_iter().map(|tab| tab.label).collect();
+        let labels = all.into_iter().map(|tab| tab.label).collect::<Vec<_>>();
         assert_eq!(
             labels,
             [
@@ -2132,7 +2137,10 @@ mod tests {
         thread
             .contexts
             .retain(|context| !matches!(context.context, Context::PullRequest(_)));
-        let labels: Vec<String> = tabs(&thread).into_iter().map(|tab| tab.label).collect();
+        let labels = tabs(&thread)
+            .into_iter()
+            .map(|tab| tab.label)
+            .collect::<Vec<_>>();
         assert!(labels.contains(&"PR 122, 214".to_owned()), "{labels:?}");
     }
 
@@ -2146,7 +2154,10 @@ mod tests {
                 .position(|context| matches!(context.context, Context::Slack(_)))
         );
         thread.contexts.remove(first_slack);
-        let labels: Vec<String> = tabs(&thread).into_iter().map(|tab| tab.label).collect();
+        let labels = tabs(&thread)
+            .into_iter()
+            .map(|tab| tab.label)
+            .collect::<Vec<_>>();
         assert_eq!(
             labels,
             [
@@ -2184,11 +2195,11 @@ mod tests {
 
         // The pull request leaves: the others keep their order and its place
         // is remembered for when it comes back.
-        let without_pr: Vec<Tab> = default
+        let without_pr = default
             .iter()
             .filter(|tab| tab.key != pr)
             .cloned()
-            .collect();
+            .collect::<Vec<_>>();
         let shown = order_tabs(without_pr, Some(&saved));
         assert_eq!(keys(&shown), [slack, jira, notes]);
         let saved = step_tab(&owned(&keys(&shown)), Some(&saved), notes, true);
@@ -2220,10 +2231,10 @@ mod tests {
         let shown = owned(&["a", "b", "c"]);
         let key = assert_some!(shown.get(moved));
         let target = target.map(|index| assert_some!(shown.get(index)).as_str());
-        let expected: Vec<String> = expected
+        let expected = expected
             .iter()
             .map(|&index| assert_some!(shown.get(index)).clone())
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(move_tab(&shown, None, key, target), expected);
     }
 
@@ -2239,10 +2250,10 @@ mod tests {
     ) {
         let shown = owned(&["a", "b", "c"]);
         let key = assert_some!(shown.get(moved));
-        let expected: Vec<String> = expected
+        let expected = expected
             .iter()
             .map(|&index| assert_some!(shown.get(index)).clone())
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(step_tab(&shown, None, key, back), expected);
     }
 
@@ -2347,17 +2358,17 @@ mod tests {
         let mut thread = fixture("Payment holds API");
         let ticket = holds_ticket(&mut thread);
         ticket.relations.links.reverse();
-        let rows: Vec<(String, bool, Vec<String>)> = relation_rows(&ticket.relations)
+        let rows = relation_rows(&ticket.relations)
             .into_iter()
             .map(|row| {
                 let keys = row
                     .tickets
                     .iter()
                     .map(|other| other.key.to_string())
-                    .collect();
+                    .collect::<Vec<_>>();
                 (row.label, row.blocking, keys)
             })
-            .collect();
+            .collect::<Vec<_>>();
         let row = |label: &str, blocking: bool, keys: &[&str]| {
             (
                 label.to_owned(),
@@ -2389,7 +2400,10 @@ mod tests {
         }
         assert_eq!(thread_blocked_by(&thread).as_deref(), expected);
         let tabs = tabs(&thread);
-        let blocked: Vec<Option<&str>> = tabs.iter().map(|tab| tab.blocked.as_deref()).collect();
+        let blocked = tabs
+            .iter()
+            .map(|tab| tab.blocked.as_deref())
+            .collect::<Vec<_>>();
         assert_eq!(blocked, [expected, None, None, None]);
     }
 
@@ -2412,10 +2426,10 @@ mod tests {
             link_type("Blocks", "is blocked by", "blocks"),
             link_type("Cloners", "", ""),
         ];
-        let labels: Vec<String> = relation_choices(&types)
+        let labels = relation_choices(&types)
             .into_iter()
             .map(|choice| choice.label)
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             labels,
             [
@@ -2623,10 +2637,10 @@ mod tests {
     #[test]
     fn replay_alternates_only_when_the_value_changes() {
         let mut replay = Replay::new(3_usize);
-        let phases: Vec<Phase> = [3, 4, 4, 5, 2, 2]
+        let phases = [3, 4, 4, 5, 2, 2]
             .into_iter()
             .map(|count| replay.observe(count))
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             phases,
             [
@@ -2675,8 +2689,10 @@ mod tests {
     #[test]
     fn row_icons_light_only_the_users_moves() {
         let icons = row_icons(&fixture("Invoice PDF footer"));
-        let lit: Vec<(ContextIcon, bool)> =
-            icons.iter().map(|icon| (icon.icon, icon.mine)).collect();
+        let lit = icons
+            .iter()
+            .map(|icon| (icon.icon, icon.mine))
+            .collect::<Vec<_>>();
         assert_eq!(
             lit,
             [(ContextIcon::Ticket, true), (ContextIcon::Merged, false)]
@@ -2706,10 +2722,10 @@ mod tests {
 
     #[test]
     fn groups_sort_each_section() {
-        let threads: Vec<Arc<Thread>> = assert_some!(fixtures::threads(ts("2026-12-10T12:00:00Z")))
+        let threads = assert_some!(fixtures::threads(ts("2026-12-10T12:00:00Z")))
             .into_iter()
             .map(Arc::new)
-            .collect();
+            .collect::<Vec<_>>();
         let groups = Groups::of(&threads);
         let titles = |group: &[Arc<Thread>]| -> Vec<String> {
             group.iter().map(|thread| thread.title.clone()).collect()
@@ -2729,22 +2745,22 @@ mod tests {
                 "What is the daily refund limit now?"
             ]
         );
-        let ages: Vec<Timestamp> = groups
+        let ages = groups
             .inbox
             .iter()
             .map(|thread| thread.updated_at)
-            .collect();
+            .collect::<Vec<_>>();
         assert!(ages.is_sorted_by(|newer, older| newer >= older), "{ages:?}");
     }
 
     #[test]
     fn actions_attach_to_the_matching_context() {
         let thread = fixture("Payment holds API");
-        let labels: Vec<Option<String>> = thread
+        let labels = thread
             .contexts
             .iter()
             .map(|context| context_action(&context.context, &thread.actions).map(action_label))
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             labels,
             [
@@ -2762,11 +2778,11 @@ mod tests {
     #[test]
     fn a_stack_share_replaces_each_members_own_share() {
         let thread = fixture("Hold expiry");
-        let labels: Vec<Option<String>> = thread
+        let labels = thread
             .contexts
             .iter()
             .map(|context| context_action(&context.context, &thread.actions).map(action_label))
-            .collect();
+            .collect::<Vec<_>>();
         let stack = Some("Share stack (2)".to_owned());
         assert_eq!(labels, [None, stack.clone(), stack]);
     }
@@ -2774,12 +2790,12 @@ mod tests {
     #[test]
     fn context_keys_identify_every_context_in_a_thread_uniquely() {
         let thread = fixture("Payment holds API");
-        let keys: Vec<String> = thread
+        let keys = thread
             .contexts
             .iter()
             .map(|context| context_key(&context.context))
-            .collect();
-        let unique: HashSet<&str> = keys.iter().map(String::as_str).collect();
+            .collect::<Vec<_>>();
+        let unique = keys.iter().map(String::as_str).collect::<HashSet<_>>();
         assert_eq!(unique.len(), keys.len());
         assert!(keys.iter().any(|key| key.starts_with("ticket:")));
         assert!(keys.iter().any(|key| key.starts_with("pr:")));
@@ -3003,11 +3019,11 @@ mod tests {
 
         let thread = with_unread(thread, 1, "2026-12-10T11:00:00Z");
         assert!(is_unread(&thread));
-        let unread: Vec<Vec<usize>> = tabs(&thread)
+        let unread = tabs(&thread)
             .into_iter()
             .filter(|tab| tab.unread)
             .map(|tab| tab.contexts)
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(unread, [vec![1]]);
     }
 
@@ -3146,10 +3162,10 @@ mod tests {
         let threads = fixture_threads();
         let from = ThreadId::from_stored("none".to_owned());
 
-        let found: Vec<String> = move_targets(&threads, &from, query)
+        let found = move_targets(&threads, &from, query)
             .into_iter()
             .map(|target| target.title)
-            .collect();
+            .collect::<Vec<_>>();
 
         assert_eq!(found, titles);
     }
@@ -3209,14 +3225,14 @@ mod tests {
     #[case::relates(&["Blocks", "relates"], true)]
     #[case::none(&["Blocks"], false)]
     fn added_tickets_link_only_where_relates_exists(#[case] names: &[&str], #[case] can: bool) {
-        let types: Vec<LinkType> = names
+        let types = names
             .iter()
             .map(|name| LinkType {
                 name: (*name).to_owned(),
                 inward: String::new(),
                 outward: String::new(),
             })
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(can_link_added(&types), can);
     }
 }

@@ -136,19 +136,23 @@ impl CachedInputs {
     /// The tickets the user added by hand, which Jira refreshes read, in key
     /// order so unchanged results compare equal
     pub(super) fn added_ticket_keys(&self) -> Vec<TicketKey> {
-        let mut keys: Vec<_> = self
+        let mut keys = self
             .placements
             .iter()
             .filter(|(_, placement)| placement.added_at.is_some())
             .filter_map(|(key, _)| TicketKey::parse(key.strip_prefix("ticket:")?))
-            .collect();
+            .collect::<Vec<_>>();
         keys.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
         keys
     }
 
     /// Derive the current sorted thread list from in-memory inputs
     pub(super) fn build_threads(&self, config: &RebuildConfig, now: Timestamp) -> Vec<Thread> {
-        let jira_projects: Vec<&str> = config.jira_projects.iter().map(String::as_str).collect();
+        let jira_projects = config
+            .jira_projects
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         build_threads(
             &Input {
                 contexts: &self.contexts,
@@ -440,12 +444,12 @@ impl CachedInputs {
     /// The cached Jira tickets with `ticket` in place of the one with its key,
     /// or added after them
     pub(super) fn jira_contexts_with(&self, ticket: &Ticket) -> Vec<Context> {
-        let mut contexts: Vec<Context> = self
+        let mut contexts = self
             .contexts
             .iter()
             .filter(|context| context_source(context) == Some(Source::Jira))
             .cloned()
-            .collect();
+            .collect::<Vec<_>>();
         upsert_ticket(&mut contexts, ticket.clone());
         contexts
     }
@@ -574,7 +578,7 @@ impl CachedInputs {
     /// A ticket the cache lacks, or that is a placeholder on either side,
     /// has no known move.
     pub(super) fn tickets_left_to_do(&self, incoming: &[Context]) -> Vec<TicketKey> {
-        let to_do: HashSet<&TicketKey> = self
+        let to_do = self
             .contexts
             .iter()
             .filter_map(|context| match context {
@@ -585,7 +589,7 @@ impl CachedInputs {
                 }
                 _ => None,
             })
-            .collect();
+            .collect::<HashSet<_>>();
         if to_do.is_empty() {
             return Vec::new();
         }

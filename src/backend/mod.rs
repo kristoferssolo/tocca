@@ -614,11 +614,11 @@ mod tests {
     #[tokio::test]
     async fn unconfigured_sources_report_their_state(#[future(awt)] live: Fixture) {
         let inbox = live.backend.inbox();
-        let names: Vec<(&str, bool)> = inbox
+        let names = inbox
             .sources
             .iter()
             .map(|source| (source.name.as_str(), source.configured))
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             names,
             [("Jira", false), ("GitHub", false), ("Slack", false)]

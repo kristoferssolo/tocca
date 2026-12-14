@@ -445,21 +445,21 @@ mod tests {
             repo: "acme/api".to_owned(),
             numbers: vec![10, 11],
         };
-        let offered: Vec<Action> = service
+        let offered = service
             .snapshot()
             .threads
             .iter()
             .flat_map(|thread| thread.actions.clone())
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(offered, [stack.clone(), stack.clone()]);
 
         let outcome = assert_ok!(service.perform_action(&stack).await);
 
         let recorded = shared_calls.lock().expect("lock").clone();
-        let posted: Vec<Vec<u64>> = recorded
+        let posted = recorded
             .iter()
-            .map(|post| post.iter().map(|pr| pr.number).collect())
-            .collect();
+            .map(|post| post.iter().map(|pr| pr.number).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
         assert_eq!(posted, [[10, 11]]);
         for number in [10, 11] {
             assert_some_eq!(

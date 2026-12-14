@@ -47,7 +47,7 @@ impl ContextSource for SlackSource {
 
 impl ReviewSharer for SlackSource {
     async fn share_for_review(&self, prs: &[SharePullRequest]) -> Result<(), SourceError> {
-        let labels: Vec<(Cow<'_, str>, Cow<'_, str>)> = prs
+        let labels = prs
             .iter()
             .map(|pr| {
                 let SharePullRequest {
@@ -65,8 +65,8 @@ impl ReviewSharer for SlackSource {
                 );
                 (title, url)
             })
-            .collect();
-        let posts: Vec<ReviewPost<'_>> = prs
+            .collect::<Vec<_>>();
+        let posts = prs
             .iter()
             .zip(&labels)
             .map(|(pr, (title, url))| ReviewPost {
@@ -75,7 +75,7 @@ impl ReviewSharer for SlackSource {
                 title,
                 url,
             })
-            .collect();
+            .collect::<Vec<_>>();
         self.client
             .share_since(&self.review_channel_id, &posts, self.client.oldest())
             .await?;
@@ -193,12 +193,12 @@ mod tests {
         );
         let report = assert_ok!(service.refresh_source(Source::Slack).await);
         let id = ThreadId::for_slack_thread("D0ADA", "1796988600.000800");
-        let ids: Vec<&str> = report
+        let ids = report
             .snapshot
             .threads
             .iter()
             .map(|thread| thread.id.as_str())
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(ids, [id.as_str(), "slack:D0ADA/1796985000.000900"]);
         let thread = assert_some!(report.snapshot.threads.first());
         let [context] = thread.contexts.as_slice() else {
@@ -208,11 +208,11 @@ mod tests {
             panic!("expected Slack context");
         };
         assert_eq!(dm.kind, ChannelKind::DirectMessage);
-        let texts: Vec<_> = dm
+        let texts = dm
             .messages
             .iter()
             .map(|message| message.text.as_str())
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(texts, ["Do you have a minute, @lin?"]);
 
         let shared = assert_ok!(store.load_shared_prs().await);

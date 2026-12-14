@@ -177,7 +177,7 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
             }
             "table" => {
                 for row in children(node) {
-                    let cells: Vec<String> = children(row)
+                    let cells = children(row)
                         .iter()
                         .map(|cell| {
                             let mut lines = Vec::new();
@@ -189,7 +189,7 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
                                 .collect::<Vec<_>>()
                                 .join(" ")
                         })
-                        .collect();
+                        .collect::<Vec<_>>();
                     out.push(cells.join(" | "));
                 }
             }
@@ -702,7 +702,11 @@ mod tests {
                 mrkdwn::Block::Item { .. },
             ]
         ));
-        let used: Vec<String> = files.into_used().into_iter().map(|file| file.id).collect();
+        let used = files
+            .into_used()
+            .into_iter()
+            .map(|file| file.id)
+            .collect::<Vec<_>>();
         assert_eq!(used, ["10002", "10003"]);
     }
 

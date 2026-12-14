@@ -65,7 +65,7 @@ pub fn build_input(
     blocker_after: Duration,
 ) -> StandupInput {
     let projects = ticket_projects(threads);
-    let mut sorted: Vec<&Thread> = threads.iter().map(Borrow::borrow).collect();
+    let mut sorted = threads.iter().map(Borrow::borrow).collect::<Vec<_>>();
     sorted.sort_unstable_by_key(|thread| &thread.id);
     let mut facts = StandupFacts::default();
     let mut references = Vec::new();
@@ -91,11 +91,11 @@ fn add_thread(
             if at <= window.recent_start || at > window.recent_end {
                 return false;
             }
-            let mut details: Vec<_> = thread
+            let mut details = thread
                 .contexts
                 .iter()
                 .filter_map(|context| settled_detail(&context.context, window.recent_start, at))
-                .collect();
+                .collect::<Vec<_>>();
             if details.is_empty() {
                 details.push("Thread marked settled".to_owned());
             }
@@ -187,14 +187,14 @@ fn redacted_details(details: &[String], redactor: &mut Redactor<'_>) -> Vec<Stri
 }
 
 fn redacted_notes(thread: &Thread, end: Timestamp, redactor: &mut Redactor<'_>) -> Vec<String> {
-    let mut notes: Vec<_> = thread
+    let mut notes = thread
         .contexts
         .iter()
         .filter_map(|context| match &context.context {
             Context::Note(note) if note.created_at <= end => Some(note),
             _ => None,
         })
-        .collect();
+        .collect::<Vec<_>>();
     notes.sort_unstable_by_key(|note| (note.created_at, &note.id));
     notes
         .into_iter()

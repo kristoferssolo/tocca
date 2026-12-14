@@ -259,10 +259,10 @@ mod tests {
 
         assert_ok!(cache.prune().await);
 
-        let mut left: Vec<String> = assert_ok!(std::fs::read_dir(dir.path()))
+        let mut left = assert_ok!(std::fs::read_dir(dir.path()))
             .filter_map(Result::ok)
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
+            .collect::<Vec<_>>();
         left.sort();
         assert_eq!(left, ["3", "4"]);
     }

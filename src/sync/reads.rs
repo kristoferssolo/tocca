@@ -37,7 +37,7 @@ impl SyncService {
             return Ok(current);
         }
         let since = self.read_since();
-        let reads: Vec<(String, Timestamp)> = keys
+        let reads = keys
             .into_iter()
             .map(|key| {
                 let through = seen
@@ -47,7 +47,7 @@ impl SyncService {
                     .unwrap_or(since);
                 (key, through)
             })
-            .collect();
+            .collect::<Vec<_>>();
         self.inner.store.mark_read(&reads).await?;
         Ok(self
             .inner
@@ -92,7 +92,7 @@ impl SyncService {
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
         let mut seen = HashSet::new();
-        let mut reads: Vec<(String, Timestamp)> = current
+        let mut reads = current
             .threads
             .iter()
             .flat_map(|thread| &thread.contexts)
@@ -102,7 +102,7 @@ impl SyncService {
                 let through = engine::latest_activity(context)?;
                 seen.insert(key.clone()).then_some((key, through))
             })
-            .collect();
+            .collect::<Vec<_>>();
         {
             let state = self
                 .inner

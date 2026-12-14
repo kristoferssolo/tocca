@@ -35,15 +35,15 @@ pub fn Outline() -> Element {
     let groups = state.groups.read();
     let section = (state.section)();
     let query = active_query.read();
-    let mut shown: Vec<Arc<Thread>> = query.as_ref().map_or_else(
+    let mut shown = query.as_ref().map_or_else(
         || groups.section(section).to_vec(),
         |query| {
-            let mut found: Vec<Arc<Thread>> = threads
+            let mut found = threads
                 .read()
                 .iter()
                 .filter(|thread| query.matches(thread))
                 .cloned()
-                .collect();
+                .collect::<Vec<_>>();
             found.sort_by_key(|thread| Reverse(thread.updated_at));
             found
         },
@@ -466,7 +466,10 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
         over: use_signal(|| None),
     };
     let resting = view::order_tabs(view::tabs(&thread), saved.as_deref());
-    let resting_keys: Vec<String> = resting.iter().map(|tab| tab.key.clone()).collect();
+    let resting_keys = resting
+        .iter()
+        .map(|tab| tab.key.clone())
+        .collect::<Vec<_>>();
     // The open tab comes from the saved order, so a drag never switches it.
     let active_key = resting
         .get(view::active_tab(&thread, &resting, chosen.as_deref()))
@@ -489,7 +492,7 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
     let tab_id = |tab: &Tab| format!("tab-{}-{}", thread.id, tab.key);
     let active_tab = tabs.get(active);
     let labelled_by = active_tab.filter(|_| multi).map(tab_id);
-    let contexts: Vec<(usize, String)> = active_tab.map_or_default(|tab| {
+    let contexts = active_tab.map_or_default(|tab| {
         tab.contexts
             .iter()
             .filter_map(|&index| {
@@ -498,12 +501,12 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                     .get(index)
                     .map(|context| (index, view::context_key(&context.context)))
             })
-            .collect()
+            .collect::<Vec<_>>()
     });
-    let tab_ids: Arc<[(String, String)]> = tabs
+    let tab_ids = tabs
         .iter()
         .map(|tab| (tab.key.clone(), tab_id(tab)))
-        .collect();
+        .collect::<Arc<[_]>>();
     let saved_order: Option<Arc<[String]>> = saved.map(Arc::from);
     let start = view::start_kind(&thread);
     let mut adding = use_signal(|| false);
@@ -749,7 +752,7 @@ fn TabButton(
             class: "work-tab-item",
             style: "--tab-tint: var(--color-{tab.icon.tint()})",
             ondragenter: move |_| {
-                let shown: Vec<String> = enter_all.iter().map(|(key, _)| key.clone()).collect();
+                let shown = enter_all.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
                 drag.enter(&enter_key, &shown, enter_saved.as_deref());
             },
             button {
@@ -787,7 +790,7 @@ fn TabButton(
                     let forward = matches!(key, Key::ArrowDown | Key::ArrowRight);
                     if event.modifiers().contains(Modifiers::ALT) && (back || forward) {
                         event.prevent_default();
-                        let shown: Vec<String> = all.iter().map(|(key, _)| key.clone()).collect();
+                        let shown = all.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
                         let order = view::step_tab(&shown, saved.as_deref(), &tab.key, back);
                         state.order_tabs(thread.clone(), order);
                         focus_after_render(dom_id.clone());
@@ -1056,11 +1059,11 @@ pub fn Shelves() -> Element {
     } else {
         sync_errors
     };
-    let shown: Vec<Shelf> = match &*state.shelves.read() {
+    let shown = match &*state.shelves.read() {
         Some(open) if !searching => Shelf::ALL
             .into_iter()
             .filter(|shelf| open.contains(shelf))
-            .collect(),
+            .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
     let toggles = Shelf::ALL.map(|shelf| (shelf, shown.contains(&shelf)));

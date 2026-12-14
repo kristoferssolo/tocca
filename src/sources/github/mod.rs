@@ -159,7 +159,11 @@ impl GitHubClient {
     }
 
     async fn fetch_since(&self, cutoff: Timestamp) -> Result<Vec<PullRequest>, GitHubError> {
-        let ticket_projects: Vec<&str> = self.ticket_projects.iter().map(String::as_str).collect();
+        let ticket_projects = self
+            .ticket_projects
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         let mut seen = HashSet::new();
         let mut pull_requests = Vec::new();
         let mut candidates = Vec::new();
@@ -532,7 +536,7 @@ mod tests {
         let client = client(&format!("{}/api/", server.uri()));
         let cutoff = assert_ok!("2026-07-20T12:00:00Z".parse());
         let pull_requests = assert_ok!(client.fetch_since(cutoff).await);
-        let summaries: Vec<_> = pull_requests
+        let summaries = pull_requests
             .iter()
             .map(|pr| {
                 (
@@ -544,7 +548,7 @@ mod tests {
                     pr.review,
                 )
             })
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             summaries,
             [
@@ -590,11 +594,11 @@ mod tests {
                 ),
             ],
         );
-        let unanswered: Vec<_> = pull_requests[0]
+        let unanswered = pull_requests[0]
             .unanswered
             .iter()
             .map(|message| message.text.as_str())
-            .collect();
+            .collect::<Vec<_>>();
         assert_eq!(
             unanswered,
             [
@@ -729,10 +733,10 @@ mod tests {
     }
 
     fn runs(created_at: &[&str]) -> ResponseTemplate {
-        let runs: Vec<_> = created_at
+        let runs = created_at
             .iter()
             .map(|at| json!({"id": 1, "created_at": at}))
-            .collect();
+            .collect::<Vec<_>>();
         ResponseTemplate::new(200)
             .set_body_json(json!({"total_count": runs.len(), "workflow_runs": runs}))
     }

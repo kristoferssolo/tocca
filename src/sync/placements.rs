@@ -345,19 +345,19 @@ mod tests {
 
     /// Each work item's id with the keys of its contexts, sorted
     fn items(snapshot: &InboxSnapshot) -> Vec<(String, Vec<String>)> {
-        let mut items: Vec<_> = snapshot
+        let mut items = snapshot
             .threads
             .iter()
             .map(|thread: &Arc<Thread>| {
-                let mut keys: Vec<_> = thread
+                let mut keys = thread
                     .contexts
                     .iter()
                     .map(|entry| entry.context.key())
-                    .collect();
+                    .collect::<Vec<_>>();
                 keys.sort_unstable();
                 (thread.id.to_string(), keys)
             })
-            .collect();
+            .collect::<Vec<_>>();
         items.sort_unstable();
         items
     }

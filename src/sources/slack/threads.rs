@@ -50,7 +50,10 @@ struct Plan {
 /// or group DM everything involves the user; in a channel only what the user
 /// wrote or was mentioned in, or a thread the user may have replied to.
 fn plan(direct: bool, history: Vec<SlackMessage>, me: &str) -> Plan {
-    let in_window: HashSet<String> = history.iter().map(|message| message.ts.clone()).collect();
+    let in_window = history
+        .iter()
+        .map(|message| message.ts.clone())
+        .collect::<HashSet<_>>();
     let mut seen_threads: HashSet<String> = HashSet::new();
     let mut plan = Plan::default();
     let mut read_thread = |parent: &str| {
@@ -277,16 +280,16 @@ impl SlackClient {
         messages: Vec<SlackMessage>,
         projects: &[&str],
     ) -> Result<Option<SlackThread>, SlackError> {
-        let messages: Vec<SlackMessage> = messages
+        let messages = messages
             .into_iter()
             .filter(SlackMessage::is_conversation)
-            .collect();
+            .collect::<Vec<_>>();
         if messages.is_empty() {
             return Ok(None);
         }
         let ticket = messages::ticket(&messages, projects);
         let (messages, skipped) = messages::most_recent(messages, MAX_MESSAGES, true);
-        let user_ids: Vec<_> = messages
+        let user_ids = messages
             .iter()
             .flat_map(|message| {
                 message
@@ -295,7 +298,7 @@ impl SlackClient {
                     .into_iter()
                     .chain(message.mentions())
             })
-            .collect();
+            .collect::<Vec<_>>();
         let (permalink, names) = tokio::try_join!(
             self.permalink(&conversation.id, &thread_ts),
             self.names(user_ids)
