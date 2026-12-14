@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
-use tokio::sync::watch;
+use tokio::{spawn, sync::watch, task, time};
 
 /// Upper bound on a single sleep chunk so far-future snoozes stay well inside
 /// Tokio's timer wheel range and never risk overflowing `Instant`.
@@ -21,7 +21,7 @@ const MAX_SNOOZE_SLEEP: Duration = Duration::from_hours(24);
 pub(super) fn spawn_expiry_task(inner: &Arc<SyncServiceInner>) {
     let weak = Arc::downgrade(inner);
     let watch_rx = inner.watch_tx.subscribe();
-    tokio::spawn(run_snooze_expiry(weak, watch_rx));
+    spawn(run_snooze_expiry(weak, watch_rx));
 }
 
 async fn run_snooze_expiry(
@@ -47,7 +47,7 @@ async fn run_snooze_expiry(
                 drop(inner);
                 // Guard against a test clock that regresses between checks.
                 if earliest_snooze(&watch_rx.borrow()) == Some(until) {
-                    tokio::task::yield_now().await;
+                    task::yield_now().await;
                 }
                 continue;
             };
@@ -55,7 +55,7 @@ async fn run_snooze_expiry(
         };
 
         tokio::select! {
-            () = tokio::time::sleep(wait) => {
+            () = time::sleep(wait) => {
                 let Some(inner) = service.upgrade() else {
                     break;
                 };
@@ -102,13 +102,16 @@ fn duration_until(now: Timestamp, until: Timestamp) -> Option<Duration> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Context, Mark, StatusCategory, ThreadId, Ticket, TicketKey},
+        domain::{
+            Context, Discussion, Mark, Relations, StatusCategory, ThreadId, Ticket, TicketKey,
+        },
         store::{Source, Store},
         sync::SyncService,
     };
     use claims::{assert_ok, assert_some};
     use jiff::SignedDuration;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tempfile::tempdir;
     use tokio::time::Instant;
 
     fn ts(raw: &str) -> Timestamp {
@@ -123,8 +126,8 @@ mod tests {
             category: StatusCategory::InProgress,
             url: format!("https://jira.example.test/browse/{key}"),
             updated_at: at,
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         })
     }
 
@@ -143,22 +146,22 @@ mod tests {
 
     async fn settle_tasks() {
         for _ in 0..4 {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
     }
 
     /// Run a real SQLite operation without Tokio auto-advancing pending timers
     /// while the runtime waits for sqlx's background worker thread.
-    async fn without_auto_advance<T>(future: impl std::future::Future<Output = T>) -> T {
-        tokio::time::resume();
+    async fn without_auto_advance<T>(future: impl Future<Output = T>) -> T {
+        time::resume();
         let output = future.await;
-        tokio::time::pause();
+        time::pause();
         output
     }
 
     #[tokio::test]
     async fn expires_snooze_without_configured_sources_or_busy_polling() {
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let start = ts("2026-12-11T10:00:00Z");
         let until = ts("2026-12-11T11:00:00Z");
@@ -182,7 +185,7 @@ mod tests {
         let mut sub = service.subscribe();
         assert_eq!(sub.current().revision, 0);
 
-        tokio::time::pause();
+        time::pause();
         let snoozed = assert_ok!(without_auto_advance(service.snooze(&thread_id, until)).await);
         assert_eq!(snoozed.threads[0].state, ThreadState::Snoozed { until });
         assert_eq!(assert_some!(sub.next_change().await).revision, 1);
@@ -191,7 +194,7 @@ mod tests {
         let calls_after_schedule = clock_calls.load(Ordering::SeqCst);
 
         // One second before expiry: still snoozed and zero extra clock polls.
-        tokio::time::advance(Duration::from_secs(3598)).await;
+        time::advance(Duration::from_secs(3598)).await;
         settle_tasks().await;
         assert!(!sub.has_changed());
         assert_eq!(
@@ -201,7 +204,7 @@ mod tests {
         assert_eq!(clock_calls.load(Ordering::SeqCst), calls_after_schedule);
 
         // At the expiry instant: rebuilt and published back to the inbox.
-        tokio::time::advance(Duration::from_secs(2)).await;
+        time::advance(Duration::from_secs(2)).await;
         let expired = assert_some!(sub.next_change().await);
         assert_eq!(expired.revision, 2);
         assert_eq!(expired.threads[0].state, ThreadState::Inbox);
@@ -209,7 +212,7 @@ mod tests {
         // Advancing much further triggers no further wakeups or rebuilds.
         settle_tasks().await;
         let calls_after_expiry = clock_calls.load(Ordering::SeqCst);
-        tokio::time::advance(Duration::from_hours(4)).await;
+        time::advance(Duration::from_hours(4)).await;
         settle_tasks().await;
         assert!(!sub.has_changed());
         assert_eq!(clock_calls.load(Ordering::SeqCst), calls_after_expiry);
@@ -217,7 +220,7 @@ mod tests {
 
     #[tokio::test]
     async fn extending_snooze_pushes_expiry_out_and_shared_deadlines_expire_together() {
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let start = ts("2026-12-11T10:00:00Z");
         let id_a = ThreadId::for_ticket(&assert_some!(TicketKey::parse("OPS-20")));
@@ -243,7 +246,7 @@ mod tests {
         let mut sub = service.subscribe();
         assert_eq!(sub.current().revision, 0);
 
-        tokio::time::pause();
+        time::pause();
         let initial_until = ts("2026-12-11T10:05:00Z");
         let extended_until = ts("2026-12-11T10:15:00Z");
 
@@ -259,12 +262,12 @@ mod tests {
         settle_tasks().await;
 
         // Passing the original 10:05 deadline does not wake A.
-        tokio::time::advance(Duration::from_mins(10)).await;
+        time::advance(Duration::from_mins(10)).await;
         settle_tasks().await;
         assert!(!sub.has_changed());
 
         // Reaching 10:15 expires both A and B in a single revision.
-        tokio::time::advance(Duration::from_mins(5)).await;
+        time::advance(Duration::from_mins(5)).await;
         let expired = assert_some!(sub.next_change().await);
         assert_eq!(expired.revision, before_expiry.revision.saturating_add(1));
         assert!(
@@ -277,7 +280,7 @@ mod tests {
 
     #[tokio::test]
     async fn reschedules_for_earlier_snooze_and_cancels_when_cleared() {
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let start = ts("2026-12-11T10:00:00Z");
         let id_a = ThreadId::for_ticket(&assert_some!(TicketKey::parse("OPS-10")));
@@ -308,7 +311,7 @@ mod tests {
         let mut sub = service.subscribe();
         assert_eq!(sub.current().revision, 0);
 
-        tokio::time::pause();
+        time::pause();
 
         // Snooze A for 10 minutes, then snooze B earlier (3 minutes) and C later (20 minutes).
         let until_a = ts("2026-12-11T10:10:00Z");
@@ -319,7 +322,7 @@ mod tests {
         assert_some!(sub.next_change().await);
         settle_tasks().await;
 
-        tokio::time::advance(Duration::from_mins(1)).await;
+        time::advance(Duration::from_mins(1)).await;
         assert_ok!(without_auto_advance(service.snooze(&id_b, until_b)).await);
         assert_some!(sub.next_change().await);
         assert_ok!(without_auto_advance(service.snooze(&id_c, until_c)).await);
@@ -327,7 +330,7 @@ mod tests {
         settle_tasks().await;
 
         // 2 minutes later (10:03:00Z): B expires while A and C remain snoozed.
-        tokio::time::advance(Duration::from_mins(2)).await;
+        time::advance(Duration::from_mins(2)).await;
         let snap = assert_some!(sub.next_change().await);
         assert_eq!(
             snap.threads.iter().find(|t| t.id == id_b).map(|t| t.state),
@@ -343,7 +346,7 @@ mod tests {
         assert_some!(sub.next_change().await);
         settle_tasks().await;
 
-        tokio::time::advance(Duration::from_mins(7)).await;
+        time::advance(Duration::from_mins(7)).await;
         let snap = assert_some!(sub.next_change().await);
         assert_eq!(
             snap.threads.iter().find(|t| t.id == id_a).map(|t| t.state),
@@ -357,7 +360,7 @@ mod tests {
         // Passing C's original snooze time produces no extra rebuilds.
         settle_tasks().await;
         let calls_done = clock_calls.load(Ordering::SeqCst);
-        tokio::time::advance(Duration::from_mins(20)).await;
+        time::advance(Duration::from_mins(20)).await;
         settle_tasks().await;
         assert!(!sub.has_changed());
         assert_eq!(clock_calls.load(Ordering::SeqCst), calls_done);
@@ -365,7 +368,7 @@ mod tests {
 
     #[tokio::test]
     async fn expires_snooze_loaded_from_store_at_startup_and_over_24h_horizon() {
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let start = ts("2026-12-11T10:00:00Z");
         let until = ts("2026-12-13T10:00:00Z"); // 48h away (crosses MAX_SNOOZE_SLEEP)
@@ -391,16 +394,16 @@ mod tests {
             ThreadState::Snoozed { until }
         );
 
-        tokio::time::pause();
+        time::pause();
         settle_tasks().await;
 
         // Crossing the 24h sleep chunk does not publish prematurely.
-        tokio::time::advance(Duration::from_hours(24)).await;
+        time::advance(Duration::from_hours(24)).await;
         settle_tasks().await;
         assert!(!sub.has_changed());
 
         // Reaching 48h expires the startup snooze and publishes revision 1.
-        tokio::time::advance(Duration::from_hours(24)).await;
+        time::advance(Duration::from_hours(24)).await;
         let expired = assert_some!(sub.next_change().await);
         assert_eq!(expired.revision, 1);
         assert_eq!(expired.threads[0].state, ThreadState::Inbox);
@@ -408,7 +411,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_service_terminates_expiry_task() {
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let start = ts("2026-12-11T10:00:00Z");
         let until = ts("2026-12-11T11:00:00Z");
@@ -428,13 +431,13 @@ mod tests {
                 .build()
                 .await
         );
-        tokio::time::pause();
+        time::pause();
         settle_tasks().await;
         let calls_before_drop = clock_calls.load(Ordering::SeqCst);
 
         drop(service);
         settle_tasks().await;
-        tokio::time::advance(Duration::from_hours(2)).await;
+        time::advance(Duration::from_hours(2)).await;
         settle_tasks().await;
         assert_eq!(clock_calls.load(Ordering::SeqCst), calls_before_drop);
     }

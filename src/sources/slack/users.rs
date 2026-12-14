@@ -47,7 +47,7 @@ impl UserInfo {
 mod tests {
     use super::*;
     use rstest::rstest;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     const USER_INFO: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -65,7 +65,7 @@ mod tests {
     #[case::null_display_name(json!({ "display_name": null, "real_name": "Lin Moreau" }), "Lin Moreau")]
     #[case::top_level_real_name(json!({}), "Lin M.")]
     fn missing_display_names_fall_back_to_the_real_name(
-        #[case] profile: serde_json::Value,
+        #[case] profile: Value,
         #[case] expected: &str,
     ) {
         let info: UserInfo = serde_json::from_value(json!({

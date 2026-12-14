@@ -1,3 +1,7 @@
+#[cfg(feature = "desktop")]
+use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+use dioxus::desktop::{LogicalPosition, tao::platform::macos::WindowBuilderExtMacOS};
 use dioxus::prelude::*;
 use std::process::ExitCode;
 #[cfg(feature = "config")]
@@ -6,6 +10,7 @@ use std::{env, ffi::OsStr};
 use tocca::config::TokenKind;
 #[cfg(all(feature = "config", target_os = "macos"))]
 use tocca::config::{LoginKeychain, authenticate};
+use tocca::ui::App;
 
 #[cfg(feature = "config")]
 #[derive(Debug)]
@@ -59,29 +64,24 @@ fn main() -> ExitCode {
     }
     LaunchBuilder::new()
         .with_cfg(desktop! {
-            use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
-
             let window = WindowBuilder::new()
                 .with_title("tocca")
                 .with_inner_size(LogicalSize::new(1280.0, 800.0));
             // The app draws its own 40px title bar, so the system one only
             // keeps its traffic lights, centred in that bar.
             #[cfg(target_os = "macos")]
-            let window = {
-                use dioxus::desktop::{LogicalPosition, tao::platform::macos::WindowBuilderExtMacOS};
-                window
-                    .with_titlebar_transparent(true)
-                    .with_fullsize_content_view(true)
-                    .with_title_hidden(true)
-                    .with_traffic_light_inset(LogicalPosition::new(16.0, 19.0))
-            };
+            let window = window
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true)
+                .with_title_hidden(true)
+                .with_traffic_light_inset(LogicalPosition::new(16.0, 19.0));
             // The background colour matches the app, so the window does not
             // flash white before the stylesheet loads.
             Config::new()
                 .with_window(window)
                 .with_background_color((10, 10, 10, 255))
         })
-        .launch(tocca::ui::App);
+        .launch(App);
     ExitCode::SUCCESS
 }
 

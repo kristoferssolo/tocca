@@ -1,4 +1,6 @@
 use crate::store::Source;
+use sqlx::migrate::MigrateError;
+use std::io;
 use thiserror::Error;
 
 /// Errors returned by [`crate::store::Store`] operations
@@ -10,11 +12,11 @@ pub enum StoreError {
 
     /// Embedded migration failed to apply
     #[error("database migration failed: {0}")]
-    Migration(#[from] sqlx::migrate::MigrateError),
+    Migration(#[from] MigrateError),
 
     /// Filesystem error while preparing the database directory
     #[error("filesystem error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 
     /// Failed to serialize or deserialize a cached context payload
     #[error("context JSON error: {0}")]

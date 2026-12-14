@@ -24,7 +24,7 @@ use crate::{
 use jiff::Timestamp;
 use std::{sync::Arc, time::Duration};
 use thiserror::Error;
-use tokio::sync::OnceCell;
+use tokio::{sync::OnceCell, time};
 
 /// Set in a debug build to browse the invented threads in [`crate::fixtures`]
 /// instead of real data, without a config file or tokens
@@ -126,10 +126,10 @@ impl Backend {
     /// when nothing changed before the timeout
     pub async fn wait_for_change(&self, since: u64) -> Option<Inbox> {
         let Self::Live(live) = self else {
-            tokio::time::sleep(LONG_POLL).await;
+            time::sleep(LONG_POLL).await;
             return None;
         };
-        match tokio::time::timeout(LONG_POLL, live.service.wait_for_change(since)).await {
+        match time::timeout(LONG_POLL, live.service.wait_for_change(since)).await {
             Ok(Some(snapshot)) => Some(live.inbox(&snapshot)),
             Ok(None) | Err(_) => None,
         }
@@ -348,11 +348,19 @@ const fn source_name(source: Source) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Config, domain::ThreadState};
+    use crate::{
+        config::Config,
+        domain::{
+            ChannelKind, Checks, Context, Discussion, Message, Person, PrRole, PrState,
+            PullRequest, Relations, ReviewDecision, SlackThread, Staging, StatusCategory,
+            ThreadState, Ticket, TicketKey,
+        },
+        store::Store,
+    };
     use claims::{assert_err, assert_ok, assert_some};
     use rstest::{fixture, rstest};
-    use std::{assert_matches, path::Path};
-    use tempfile::TempDir;
+    use std::{assert_matches, hint::black_box, path::Path, time::Instant};
+    use tempfile::{TempDir, tempdir};
 
     struct Fixture {
         backend: Backend,
@@ -362,7 +370,7 @@ mod tests {
     /// A live backend with an empty store and no source tokens
     #[fixture]
     async fn live() -> Fixture {
-        let temp = assert_ok!(tempfile::tempdir());
+        let temp = assert_ok!(tempdir());
         let example =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config/minimal.toml");
         let mut config = assert_ok!(Config::load(Some(&example)));
@@ -446,7 +454,7 @@ mod tests {
     async fn waiting_returns_none_after_idle_timeout(#[future(awt)] live: Fixture) {
         let backend = &live.backend;
         let rev = backend.inbox().revision;
-        tokio::time::pause();
+        time::pause();
         let outcome = backend.wait_for_change(rev).await;
         assert_eq!(outcome, None);
     }
@@ -466,7 +474,7 @@ mod tests {
         );
 
         let action = Action::TransitionTicket {
-            key: assert_some!(crate::domain::TicketKey::parse("ORB-1")),
+            key: assert_some!(TicketKey::parse("ORB-1")),
             to_status: "In review".to_owned(),
         };
         let error = assert_err!(live.backend.perform_action(&action).await);
@@ -506,16 +514,7 @@ mod tests {
         assert_eq!(backend.wait_for_next_change(0).await, None);
     }
 
-    fn bench_contexts_500() -> (
-        Vec<crate::domain::Context>,
-        Vec<crate::domain::Context>,
-        Vec<crate::domain::Context>,
-        Timestamp,
-    ) {
-        use crate::domain::{
-            ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest,
-            ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
-        };
+    fn bench_contexts_500() -> (Vec<Context>, Vec<Context>, Vec<Context>, Timestamp) {
         let at: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         let jira = (1_u32..=150)
             .map(|idx| {
@@ -526,8 +525,8 @@ mod tests {
                     category: StatusCategory::InProgress,
                     url: format!("https://jira.example.test/browse/OPS-{idx}"),
                     updated_at: at,
-                    discussion: crate::domain::Discussion::default(),
-                    relations: crate::domain::Relations::default(),
+                    discussion: Discussion::default(),
+                    relations: Relations::default(),
                 })
             })
             .collect();
@@ -605,12 +604,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "manual performance benchmark"]
     async fn benchmark_inbox_reads_500_contexts() {
-        use crate::store::Store;
-        use std::time::Instant;
-
         const ITERATIONS: usize = 500;
 
-        let temp = assert_ok!(tempfile::tempdir());
+        let temp = assert_ok!(tempdir());
         let db_path = temp.path().join("tocca.sqlite3");
         let (jira, github, slack, at) = bench_contexts_500();
 
@@ -633,14 +629,14 @@ mod tests {
         let mut json_bytes = 0_usize;
 
         for _ in 0..20 {
-            std::hint::black_box(backend.inbox());
+            black_box(backend.inbox());
         }
         for _ in 0..ITERATIONS {
             let start = Instant::now();
             let inbox = backend.inbox();
             inbox_reads.push(start.elapsed());
             assert_eq!(inbox.threads.len(), 200);
-            std::hint::black_box(inbox);
+            black_box(inbox);
         }
         let sample = backend.inbox();
         for _ in 0..100 {

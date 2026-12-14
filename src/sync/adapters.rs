@@ -15,6 +15,8 @@ use crate::sync::source::TicketTransitioner;
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::sync::source::{ContextSource, SourceFetch};
 #[cfg(feature = "github")]
+use reqwest::Client;
+#[cfg(feature = "github")]
 use std::fmt;
 
 /// Default lookback window in days for recently completed Jira tickets
@@ -57,7 +59,7 @@ impl ContextSource for JiraSource {
         Source::Jira
     }
 
-    async fn fetch(&self) -> std::result::Result<SourceFetch, SourceError> {
+    async fn fetch(&self) -> Result<SourceFetch, SourceError> {
         let tickets = self.client.assigned_tickets(self.done_within_days).await?;
         let contexts = tickets.into_iter().map(Context::Ticket).collect();
         Ok(SourceFetch::contexts(contexts))
@@ -66,11 +68,7 @@ impl ContextSource for JiraSource {
 
 #[cfg(feature = "jira")]
 impl TicketTransitioner for JiraSource {
-    async fn transition_ticket(
-        &self,
-        key: &TicketKey,
-        to_status: &str,
-    ) -> std::result::Result<(), SourceError> {
+    async fn transition_ticket(&self, key: &TicketKey, to_status: &str) -> Result<(), SourceError> {
         self.client.transition(key, to_status).await?;
         Ok(())
     }
@@ -126,7 +124,7 @@ impl GitHubSource {
     ///
     /// Returns [`GitHubError`] if the API base URL, token, organization, or
     /// login is invalid.
-    pub fn new(config: GitHubSourceConfig) -> std::result::Result<Self, GitHubError> {
+    pub fn new(config: GitHubSourceConfig) -> Result<Self, GitHubError> {
         let client = GitHubClient::from_owned_config(
             &config.token,
             &config.api_base,
@@ -144,10 +142,7 @@ impl GitHubSource {
     ///
     /// Returns [`GitHubError`] if the API base URL, token, organization, or
     /// login is invalid.
-    pub fn with_http_client(
-        http: reqwest::Client,
-        config: GitHubSourceConfig,
-    ) -> std::result::Result<Self, GitHubError> {
+    pub fn with_http_client(http: Client, config: GitHubSourceConfig) -> Result<Self, GitHubError> {
         let client = GitHubClient::from_owned_config_with_http_client(
             http,
             &config.token,
@@ -186,7 +181,7 @@ impl ContextSource for GitHubSource {
         Source::GitHub
     }
 
-    async fn fetch(&self) -> std::result::Result<SourceFetch, SourceError> {
+    async fn fetch(&self) -> Result<SourceFetch, SourceError> {
         let pull_requests = self
             .client
             .fetch_pull_requests(self.merged_within_days)

@@ -94,7 +94,7 @@ pub trait ContextSource: Send + Sync {
     fn source(&self) -> Source;
 
     /// Fetch the current snapshot for this source
-    fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> + Send;
+    fn fetch(&self) -> impl Future<Output = Result<SourceFetch, SourceError>> + Send;
 }
 
 /// External target that can transition a Jira ticket to another status
@@ -104,7 +104,7 @@ pub trait TicketTransitioner: Send + Sync {
         &self,
         key: &TicketKey,
         to_status: &str,
-    ) -> impl Future<Output = std::result::Result<(), SourceError>> + Send;
+    ) -> impl Future<Output = Result<(), SourceError>> + Send;
 }
 
 /// External target that can post a pull request to the review channel
@@ -113,14 +113,14 @@ pub trait ReviewSharer: Send + Sync {
     fn share_for_review(
         &self,
         pr: &SharePullRequest,
-    ) -> impl Future<Output = std::result::Result<(), SourceError>> + Send;
+    ) -> impl Future<Output = Result<(), SourceError>> + Send;
 }
 
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub(super) trait ErasedContextSource: Send + Sync {
     fn source(&self) -> Source;
-    fn fetch(&self) -> BoxFuture<'_, std::result::Result<SourceFetch, SourceError>>;
+    fn fetch(&self) -> BoxFuture<'_, Result<SourceFetch, SourceError>>;
 }
 
 impl<T: ContextSource> ErasedContextSource for T {
@@ -128,7 +128,7 @@ impl<T: ContextSource> ErasedContextSource for T {
         Self::source(self)
     }
 
-    fn fetch(&self) -> BoxFuture<'_, std::result::Result<SourceFetch, SourceError>> {
+    fn fetch(&self) -> BoxFuture<'_, Result<SourceFetch, SourceError>> {
         Box::pin(Self::fetch(self))
     }
 }
@@ -138,7 +138,7 @@ pub(super) trait ErasedTicketTransitioner: Send + Sync {
         &'a self,
         key: &'a TicketKey,
         to_status: &'a str,
-    ) -> BoxFuture<'a, std::result::Result<(), SourceError>>;
+    ) -> BoxFuture<'a, Result<(), SourceError>>;
 }
 
 impl<T: TicketTransitioner> ErasedTicketTransitioner for T {
@@ -146,7 +146,7 @@ impl<T: TicketTransitioner> ErasedTicketTransitioner for T {
         &'a self,
         key: &'a TicketKey,
         to_status: &'a str,
-    ) -> BoxFuture<'a, std::result::Result<(), SourceError>> {
+    ) -> BoxFuture<'a, Result<(), SourceError>> {
         Box::pin(Self::transition_ticket(self, key, to_status))
     }
 }
@@ -155,14 +155,14 @@ pub(super) trait ErasedReviewSharer: Send + Sync {
     fn share_for_review<'a>(
         &'a self,
         pr: &'a SharePullRequest,
-    ) -> BoxFuture<'a, std::result::Result<(), SourceError>>;
+    ) -> BoxFuture<'a, Result<(), SourceError>>;
 }
 
 impl<T: ReviewSharer> ErasedReviewSharer for T {
     fn share_for_review<'a>(
         &'a self,
         pr: &'a SharePullRequest,
-    ) -> BoxFuture<'a, std::result::Result<(), SourceError>> {
+    ) -> BoxFuture<'a, Result<(), SourceError>> {
         Box::pin(Self::share_for_review(self, pr))
     }
 }

@@ -3,7 +3,12 @@ use crate::{
     sync::{SourceOutcome, SyncService},
 };
 use std::{collections::BTreeMap, time::Duration};
-use tokio::{sync::watch, task::JoinHandle, time::Instant};
+use tokio::{
+    spawn,
+    sync::watch,
+    task::JoinHandle,
+    time::{self, Instant},
+};
 
 /// Schedule and backoff configuration for background polling
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +107,7 @@ impl SyncService {
     pub fn start_polling(&self, config: PollConfig) -> PollHandle {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let service = self.clone();
-        let task = tokio::spawn(run_poll_loop(service, config, shutdown_rx));
+        let task = spawn(run_poll_loop(service, config, shutdown_rx));
         PollHandle {
             shutdown: shutdown_tx,
             task: Some(task),
@@ -158,7 +163,7 @@ async fn run_poll_loop(
         if earliest > now {
             let wait = earliest.saturating_duration_since(now);
             tokio::select! {
-                () = tokio::time::sleep(wait) => {}
+                () = time::sleep(wait) => {}
                 changed = shutdown_rx.changed() => {
                     if changed.is_err() || *shutdown_rx.borrow() {
                         break;
@@ -252,11 +257,13 @@ mod tests {
             atomic::{AtomicI64, AtomicUsize, Ordering},
         },
     };
+    use tempfile::{TempDir, tempdir};
+    use tokio::task;
 
     struct ScriptedSource {
         source: Source,
         calls: Arc<AtomicUsize>,
-        responses: Mutex<VecDeque<std::result::Result<SourceFetch, SourceError>>>,
+        responses: Mutex<VecDeque<Result<SourceFetch, SourceError>>>,
     }
 
     impl ContextSource for ScriptedSource {
@@ -264,7 +271,7 @@ mod tests {
             self.source
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> impl Future<Output = Result<SourceFetch, SourceError>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let next = self
                 .responses
@@ -276,8 +283,8 @@ mod tests {
         }
     }
 
-    async fn temp_store() -> (tempfile::TempDir, Store) {
-        let dir = assert_ok!(tempfile::tempdir());
+    async fn temp_store() -> (TempDir, Store) {
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         (dir, store)
     }
@@ -292,7 +299,7 @@ mod tests {
 
     async fn park_poller() {
         for _ in 0..4 {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
     }
 
@@ -356,7 +363,7 @@ mod tests {
         let mut sub = service.subscribe();
         assert_eq!(sub.current().revision, 0);
 
-        tokio::time::pause();
+        time::pause();
 
         let config = PollConfig::new(Duration::from_secs(60))
             .with_initial_backoff(Duration::from_secs(120))
@@ -369,31 +376,31 @@ mod tests {
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        tokio::time::advance(Duration::from_secs(119)).await;
+        time::advance(Duration::from_secs(119)).await;
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // At 120s, second refresh runs and fails with retry_after=300s (beats 240s backoff).
-        tokio::time::advance(Duration::from_secs(1)).await;
+        time::advance(Duration::from_secs(1)).await;
         assert_some!(sub.next_change().await);
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-        tokio::time::advance(Duration::from_secs(299)).await;
+        time::advance(Duration::from_secs(299)).await;
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
         // At +300s, third refresh succeeds -> resets to normal 60s interval.
-        tokio::time::advance(Duration::from_secs(1)).await;
+        time::advance(Duration::from_secs(1)).await;
         assert_some!(sub.next_change().await);
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
-        tokio::time::advance(Duration::from_secs(59)).await;
+        time::advance(Duration::from_secs(59)).await;
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
-        tokio::time::advance(Duration::from_secs(1)).await;
+        time::advance(Duration::from_secs(1)).await;
         assert_some!(sub.next_change().await);
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 4);
@@ -401,7 +408,7 @@ mod tests {
         handle.stop().await;
 
         // After clean stop, advancing the clock triggers no further refreshes.
-        tokio::time::advance(Duration::from_secs(600)).await;
+        time::advance(Duration::from_secs(600)).await;
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 4);
     }
@@ -437,7 +444,7 @@ mod tests {
         let mut sub = service.subscribe();
         assert_eq!(sub.current().revision, 0);
 
-        tokio::time::pause();
+        time::pause();
 
         let handle = service.start_polling(
             PollConfig::new(Duration::from_secs(60))
@@ -451,20 +458,20 @@ mod tests {
         assert_eq!(github_calls.load(Ordering::SeqCst), 1);
 
         // At 60s and 120s, GitHub refreshes while Jira waits for its 180s retry_after.
-        tokio::time::advance(Duration::from_secs(60)).await;
+        time::advance(Duration::from_secs(60)).await;
         assert_some!(sub.next_change().await);
         park_poller().await;
         assert_eq!(jira_calls.load(Ordering::SeqCst), 1);
         assert_eq!(github_calls.load(Ordering::SeqCst), 2);
 
-        tokio::time::advance(Duration::from_secs(60)).await;
+        time::advance(Duration::from_secs(60)).await;
         assert_some!(sub.next_change().await);
         park_poller().await;
         assert_eq!(jira_calls.load(Ordering::SeqCst), 1);
         assert_eq!(github_calls.load(Ordering::SeqCst), 3);
 
         // At 180s, Jira is due again alongside GitHub.
-        tokio::time::advance(Duration::from_secs(60)).await;
+        time::advance(Duration::from_secs(60)).await;
         assert_some!(sub.next_change().await);
         park_poller().await;
         assert_eq!(jira_calls.load(Ordering::SeqCst), 2);

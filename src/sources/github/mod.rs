@@ -13,7 +13,7 @@ use crate::{
 };
 use dioxus::logger::tracing::warn;
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
-use reqwest::StatusCode;
+use reqwest::{Client, StatusCode};
 use std::{
     collections::{BTreeMap, HashSet},
     time::Duration,
@@ -112,7 +112,7 @@ impl GitHubClient {
     }
 
     pub(crate) fn from_owned_config_with_http_client(
-        http: reqwest::Client,
+        http: Client,
         token: &str,
         api_base: &str,
         organization: String,
@@ -415,7 +415,7 @@ impl Search {
 mod tests {
     use super::*;
     use crate::domain::{Checks, PrState, ReviewDecision, Staging, TicketKey};
-    use claims::{assert_err, assert_ok};
+    use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
     use std::assert_matches;
@@ -607,9 +607,9 @@ mod tests {
             "*Why*\n\nRetries *failed* deliveries"
         );
         assert_eq!(pull_requests[1].description, "");
-        claims::assert_some_eq!(
+        assert_some_eq!(
             pull_requests[1].ticket.as_ref(),
-            &claims::assert_some!(TicketKey::parse("APP-215"))
+            &assert_some!(TicketKey::parse("APP-215"))
         );
     }
 
@@ -840,6 +840,6 @@ mod tests {
 
         let pull_requests = assert_ok!(client.fetch_since(cutoff).await);
         assert_eq!(pull_requests[0].staging, Staging::Untracked);
-        claims::assert_some_eq!(pull_requests[0].merged_at, assert_ok!(MERGED_AT.parse()));
+        assert_some_eq!(pull_requests[0].merged_at, assert_ok!(MERGED_AT.parse()));
     }
 }

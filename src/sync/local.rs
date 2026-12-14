@@ -139,10 +139,11 @@ impl SyncService {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Context, StatusCategory, ThreadState, Ticket, TicketKey},
+        domain::{Context, Discussion, Relations, StatusCategory, ThreadState, Ticket, TicketKey},
         store::{Source, Store},
     };
     use claims::{assert_none, assert_ok, assert_some};
+    use tempfile::tempdir;
 
     fn ts(raw: &str) -> Timestamp {
         assert_ok!(raw.parse())
@@ -156,14 +157,14 @@ mod tests {
             category: StatusCategory::InProgress,
             url: format!("https://jira.example.test/browse/{key}"),
             updated_at: at,
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         })
     }
 
     #[tokio::test]
     async fn marks_and_notes_update_store_rebuild_and_notify_once_each() {
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let now = ts("2026-12-11T10:00:00Z");
         let until = ts("2026-12-11T14:00:00Z");

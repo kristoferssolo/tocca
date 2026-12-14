@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use crate::config::LoginKeychain;
 use crate::{
     backend::{Backend, FIXTURES_VAR, Live},
     config::{
@@ -12,6 +14,7 @@ use crate::{
     store::Store,
     sync::{GitHubSource, GitHubSourceConfig, JiraSource, PollConfig, SyncService},
 };
+use reqwest::{Client, redirect::Policy};
 use std::{env, io, time::Duration};
 
 /// Per-request timeout shared by every external source client
@@ -36,7 +39,7 @@ pub async fn start() -> Backend {
 
 #[cfg(target_os = "macos")]
 fn read_keychain() -> Tokens {
-    match crate::config::LoginKeychain::open() {
+    match LoginKeychain::open() {
         Ok(keychain) => Tokens::read(&keychain),
         Err(error) => Tokens::unavailable(&error.to_string()),
     }
@@ -167,15 +170,15 @@ pub async fn connect(config: Config, tokens: Tokens) -> Backend {
     }
 }
 
-fn shared_http_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
+fn shared_http_client() -> Result<Client, reqwest::Error> {
+    Client::builder()
         .user_agent("tocca")
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(Policy::none())
         .timeout(HTTP_TIMEOUT)
         .build()
 }
 
-fn jira_source(http: reqwest::Client, config: &JiraConfig, token: &SecretToken) -> JiraSource {
+fn jira_source(http: Client, config: &JiraConfig, token: &SecretToken) -> JiraSource {
     let client = JiraClient::with_http_client(
         http,
         &config.site_url,
@@ -186,7 +189,7 @@ fn jira_source(http: reqwest::Client, config: &JiraConfig, token: &SecretToken) 
 }
 
 fn github_source(
-    http: reqwest::Client,
+    http: Client,
     config: &Config,
     token: &SecretToken,
 ) -> Result<GitHubSource, GitHubError> {
@@ -210,7 +213,7 @@ fn github_source(
     )
 }
 
-fn slack_source(http: reqwest::Client, config: &Config, token: &SecretToken) -> SlackSource {
+fn slack_source(http: Client, config: &Config, token: &SecretToken) -> SlackSource {
     let SlackConfig {
         api_base,
         user_id,
@@ -239,11 +242,25 @@ fn capitalize(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::Source;
+    use crate::{
+        domain::{
+            ChannelKind, Checks, Context, Discussion, Message, Person, PrRole, PrState,
+            PullRequest, Relations, ReviewDecision, SlackThread, Staging, StatusCategory, Ticket,
+            TicketKey,
+        },
+        store::Source,
+    };
     use claims::{assert_err, assert_ok, assert_some};
+    use jiff::Timestamp;
+    use reqwest::Url;
     use rstest::{fixture, rstest};
-    use std::{assert_matches, collections::HashMap, path::Path};
-    use tempfile::TempDir;
+    use serde_json::json;
+    use std::{assert_matches, collections::HashMap, fs, path::Path, time::Instant};
+    use tempfile::{TempDir, tempdir};
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{header, method, path},
+    };
 
     struct MemorySecrets(HashMap<TokenKind, &'static str>);
 
@@ -260,7 +277,7 @@ mod tests {
 
     #[fixture]
     fn temp() -> TempDir {
-        assert_ok!(tempfile::tempdir())
+        assert_ok!(tempdir())
     }
 
     fn config(database_path: &Path) -> Config {
@@ -329,7 +346,7 @@ mod tests {
     #[tokio::test]
     async fn a_database_that_cannot_open_is_a_setup_problem(temp: TempDir) {
         let blocker = temp.path().join("file");
-        assert_ok!(std::fs::write(&blocker, ""));
+        assert_ok!(fs::write(&blocker, ""));
         let tokens = Tokens::read(&secrets(&[]));
 
         let backend = connect(config(&blocker.join("tocca.sqlite3")), tokens).await;
@@ -348,17 +365,8 @@ mod tests {
         );
     }
 
-    fn bench_contexts_500() -> (
-        Vec<crate::domain::Context>,
-        Vec<crate::domain::Context>,
-        Vec<crate::domain::Context>,
-        jiff::Timestamp,
-    ) {
-        use crate::domain::{
-            ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest,
-            ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
-        };
-        let at: jiff::Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
+    fn bench_contexts_500() -> (Vec<Context>, Vec<Context>, Vec<Context>, Timestamp) {
+        let at: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         let jira = (1_u32..=150)
             .map(|idx| {
                 Context::Ticket(Ticket {
@@ -368,8 +376,8 @@ mod tests {
                     category: StatusCategory::InProgress,
                     url: format!("https://jira.example.test/browse/OPS-{idx}"),
                     updated_at: at,
-                    discussion: crate::domain::Discussion::default(),
-                    relations: crate::domain::Relations::default(),
+                    discussion: Discussion::default(),
+                    relations: Relations::default(),
                 })
             })
             .collect();
@@ -458,11 +466,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "manual performance benchmark"]
     async fn benchmark_startup_500_contexts() {
-        use std::time::Instant;
-
         const ITERATIONS: usize = 25;
 
-        let temp = assert_ok!(tempfile::tempdir());
+        let temp = assert_ok!(tempdir());
         let db_path = temp.path().join("tocca.sqlite3");
         let (jira, github, slack, at) = bench_contexts_500();
 
@@ -556,12 +562,6 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn shared_http_client_keeps_per_source_auth_isolated(temp: TempDir) {
-        use serde_json::json;
-        use wiremock::{
-            Mock, MockServer, ResponseTemplate,
-            matchers::{header, method, path},
-        };
-
         let server = MockServer::start().await;
         // Jira uses Basic auth, GitHub uses Bearer github-secret, Slack uses Bearer xoxp-secret.
         Mock::given(method("POST"))
@@ -616,10 +616,10 @@ mod tests {
             .await;
 
         let mut cfg = config(&temp.path().join("tocca.sqlite3"));
-        cfg.jira.site_url = assert_ok!(reqwest::Url::parse(&server.uri()));
+        cfg.jira.site_url = assert_ok!(Url::parse(&server.uri()));
         cfg.jira.account_email = "dev@example.com".to_owned();
-        cfg.github.api_base = assert_ok!(reqwest::Url::parse(&server.uri()));
-        cfg.slack.api_base = assert_ok!(reqwest::Url::parse(&format!("{}/slack", server.uri())));
+        cfg.github.api_base = assert_ok!(Url::parse(&server.uri()));
+        cfg.slack.api_base = assert_ok!(Url::parse(&format!("{}/slack", server.uri())));
 
         let tokens = Tokens::read(&secrets(&[
             (TokenKind::Jira, "jira-secret"),

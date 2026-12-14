@@ -2,15 +2,19 @@
 //! own, so this one leaves room for the traffic lights, moves the window when
 //! dragged, and zooms it on a double click.
 
-use dioxus::prelude::*;
-use std::{cell::Cell, rc::Rc};
+#[cfg(feature = "desktop")]
+use dioxus::desktop;
+use dioxus::{html::input_data::MouseButton, prelude::*};
+#[cfg(feature = "desktop")]
+use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 /// Room the macOS traffic lights take at the left of the bar.
 const TRAFFIC_LIGHTS: &str = "pl-[84px]";
 
 /// Two presses this close together zoom the window.
 #[cfg(feature = "desktop")]
-const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 #[component]
 pub fn TitleBar() -> Element {
@@ -19,8 +23,7 @@ pub fn TitleBar() -> Element {
         header {
             class: "flex h-9 shrink-0 items-center bg-canvas select-none {TRAFFIC_LIGHTS}",
             onmousedown: move |event| {
-                if event.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary)
-                {
+                if event.trigger_button() == Some(MouseButton::Primary) {
                     press(&last_press);
                 }
             },
@@ -35,12 +38,12 @@ pub fn TitleBar() -> Element {
 /// The drag holds the mouse until release, so the webview may never see the
 /// second press as a double click.
 #[cfg(feature = "desktop")]
-fn press(last: &Cell<Option<std::time::Instant>>) {
-    let now = std::time::Instant::now();
+fn press(last: &Cell<Option<Instant>>) {
+    let now = Instant::now();
     let double = last
         .replace(Some(now))
         .is_some_and(|before| now.duration_since(before) < DOUBLE_CLICK);
-    let window = dioxus::desktop::window();
+    let window = desktop::window();
     if double {
         last.set(None);
         window.toggle_maximized();
@@ -51,4 +54,4 @@ fn press(last: &Cell<Option<std::time::Instant>>) {
 
 /// Only the desktop app owns its window.
 #[cfg(not(feature = "desktop"))]
-const fn press(_last: &Cell<Option<std::time::Instant>>) {}
+const fn press(_last: &Cell<Option<Instant>>) {}

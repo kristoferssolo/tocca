@@ -19,11 +19,18 @@ pub use crate::store::{
     source::Source,
     sync_state::SyncState,
 };
+#[cfg(test)]
+use claims::assert_ok;
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
+#[cfg(test)]
+use std::path::PathBuf;
 use std::{path::Path, str::FromStr, time::Duration};
+#[cfg(test)]
+use tempfile::{TempDir, tempdir};
+use tokio::fs;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const FILE_POOL_MAX_CONNECTIONS: u32 = 4;
@@ -129,23 +136,23 @@ async fn create_parent_dir(path: &Path) -> Result<()> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        tokio::fs::create_dir_all(parent).await?;
+        fs::create_dir_all(parent).await?;
     }
     Ok(())
 }
 
 #[cfg(test)]
 struct TempStore {
-    _dir: tempfile::TempDir,
-    path: std::path::PathBuf,
+    _dir: TempDir,
+    path: PathBuf,
     store: Store,
 }
 
 #[cfg(test)]
 async fn open_temp_store() -> TempStore {
-    let dir = claims::assert_ok!(tempfile::tempdir());
+    let dir = assert_ok!(tempdir());
     let path = dir.path().join("tocca.sqlite3");
-    let store = claims::assert_ok!(Store::open(&path).await);
+    let store = assert_ok!(Store::open(&path).await);
     TempStore {
         _dir: dir,
         path,
@@ -157,14 +164,15 @@ async fn open_temp_store() -> TempStore {
 mod tests {
     use super::*;
     use crate::domain::{
-        ChannelKind, Checks, Context, Message, Person, PrRole, PrState, PullRequest,
-        ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
+        ChannelKind, Checks, Context, Discussion, Message, Person, PrRole, PrState, PullRequest,
+        Relations, ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
     };
     use claims::{assert_ok, assert_ok_eq, assert_some_eq};
     use jiff::Timestamp;
     use rstest::{fixture, rstest};
     use std::{
         collections::HashMap,
+        fs as std_fs,
         time::{Duration, Instant},
     };
 
@@ -271,7 +279,7 @@ mod tests {
 
     #[tokio::test]
     async fn open_creates_missing_parent_directories_and_reopens_cleanly() {
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let nested_path = dir.path().join("nested/state/tocca.sqlite3");
 
         let first = assert_ok!(Store::open(&nested_path).await);
@@ -284,7 +292,7 @@ mod tests {
 
     #[tokio::test]
     async fn connect_supports_file_urls_and_in_memory_databases() {
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let file_url = format!(
             "sqlite://{}",
             dir.path().join("nested/url.sqlite3").display()
@@ -306,8 +314,8 @@ mod tests {
             category: StatusCategory::InProgress,
             url: format!("https://jira.example.test/browse/OPS-{idx}"),
             updated_at: at,
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         })
     }
 
@@ -475,7 +483,7 @@ mod tests {
         }
         single_db.store.close().await;
 
-        let db_bytes = assert_ok!(std::fs::metadata(&mixed_db.path)).len();
+        let db_bytes = assert_ok!(std_fs::metadata(&mixed_db.path)).len();
         println!("BENCHMARK_500_CONTEXTS db_bytes={db_bytes}");
         print_bench_stats("replace_500_single_source_ms", replace_single_500);
         print_bench_stats("replace_500_across_3_sources_ms", replace_3_sources);

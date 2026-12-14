@@ -2,10 +2,13 @@
 use crate::sources::github::GitHubError;
 #[cfg(feature = "jira")]
 use crate::sources::jira::JiraError;
-use crate::store::{Source, StoreError};
+use crate::{
+    domain::ThreadId,
+    store::{Source, StoreError},
+};
 #[cfg(feature = "github")]
 use jiff::Timestamp;
-use std::{sync::Arc, time::Duration};
+use std::{error::Error as StdError, sync::Arc, time::Duration};
 use thiserror::Error;
 
 /// Error returned by an external source adapter
@@ -15,7 +18,7 @@ pub struct SourceError {
     message: String,
     retry_after: Option<Duration>,
     #[source]
-    source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    source: Option<Box<dyn StdError + Send + Sync + 'static>>,
 }
 
 impl SourceError {
@@ -50,14 +53,14 @@ impl SourceError {
 
     /// Wrap an underlying source client error, preserving its error chain
     #[must_use]
-    pub fn with_source(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+    pub fn with_source(error: impl StdError + Send + Sync + 'static) -> Self {
         Self::from_error_with_retry_after(error, None)
     }
 
     /// Wrap an underlying source client error together with a rate-limit retry hint
     #[must_use]
     pub fn from_error_with_retry_after(
-        error: impl std::error::Error + Send + Sync + 'static,
+        error: impl StdError + Send + Sync + 'static,
         retry_after: Option<Duration>,
     ) -> Self {
         Self {
@@ -157,7 +160,7 @@ pub enum SyncError {
 
     /// No current thread has this id
     #[error("that work item is no longer in the inbox")]
-    UnknownThread(crate::domain::ThreadId),
+    UnknownThread(ThreadId),
 }
 
 impl From<StoreError> for SyncError {

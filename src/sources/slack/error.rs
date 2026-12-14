@@ -2,13 +2,14 @@ use jiff::Timestamp;
 use reqwest::StatusCode;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::time::Duration;
+use thiserror::Error;
 
 /// Everything that can go wrong while reading Slack or posting to it.
 ///
 /// Slack reports most failures with HTTP 200 and `{"ok": false, "error":
 /// "<code>"}`; the variants that carry a `method` name the Web API method
 /// that failed, such as `conversations.history`.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Error)]
 pub enum SlackError {
     /// The request did not complete: no connection, a TLS failure, or a
     /// timeout.

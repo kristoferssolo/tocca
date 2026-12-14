@@ -5,6 +5,7 @@ use crate::{
         time::{format_timestamp, parse_timestamp},
     },
 };
+use sqlx::SqliteExecutor;
 use std::collections::HashMap;
 
 const MARK_KIND_SNOOZED: &str = "snoozed";
@@ -74,7 +75,7 @@ impl Store {
 
     pub(super) async fn load_marks_with<'e, E>(executor: E) -> Result<HashMap<ThreadId, Mark>>
     where
-        E: sqlx::SqliteExecutor<'e>,
+        E: SqliteExecutor<'e>,
     {
         let rows = sqlx::query!(
             r#"
@@ -123,7 +124,7 @@ mod tests {
         domain::TicketKey,
         store::{TempStore, open_temp_store},
     };
-    use claims::{assert_err, assert_ok, assert_ok_eq};
+    use claims::{assert_err, assert_ok, assert_ok_eq, assert_some};
     use jiff::Timestamp;
     use rstest::{fixture, rstest};
 
@@ -137,7 +138,7 @@ mod tests {
     }
 
     fn ticket_thread(key: &str) -> ThreadId {
-        ThreadId::for_ticket(&claims::assert_some!(TicketKey::parse(key)))
+        ThreadId::for_ticket(&assert_some!(TicketKey::parse(key)))
     }
 
     #[rstest]

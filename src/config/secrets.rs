@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use rpassword::{Config, ConfigBuilder, prompt_password_with_config};
 use std::{fmt, io, str::FromStr};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -158,7 +160,7 @@ pub enum SecretError {
 /// Returns a credential error if input is unreadable, invalid, or the write fails.
 #[cfg(unix)]
 pub fn authenticate(store: &impl SecretStore, kind: TokenKind) -> Result<(), SecretError> {
-    let input = rpassword::ConfigBuilder::new()
+    let input = ConfigBuilder::new()
         .input_file_path("/dev/stdin")
         .output_writer(io::stderr())
         .build();
@@ -169,10 +171,10 @@ pub fn authenticate(store: &impl SecretStore, kind: TokenKind) -> Result<(), Sec
 fn read_and_store(
     store: &impl SecretStore,
     kind: TokenKind,
-    input: rpassword::Config,
+    input: Config,
 ) -> Result<(), SecretError> {
     let prompt = format!("Enter {kind} token: ");
-    let value = rpassword::prompt_password_with_config(prompt, input)
+    let value = prompt_password_with_config(prompt, input)
         .map_err(|source| SecretError::Input { kind, source })?;
     let token = SecretToken::new(kind, value)?;
     store.write(&token)
@@ -248,7 +250,7 @@ mod tests {
     #[rstest]
     fn auth_reads_and_replaces_only_the_named_token(store: MemoryStore) {
         let input = |line: &'static str| {
-            rpassword::ConfigBuilder::new()
+            ConfigBuilder::new()
                 .input_data(line.as_bytes())
                 .output_discard()
                 .build()

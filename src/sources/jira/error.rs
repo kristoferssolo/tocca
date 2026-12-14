@@ -1,11 +1,12 @@
 use crate::domain::TicketKey;
-use jiff::Timestamp;
+use jiff::{Timestamp, fmt::rfc2822};
 use reqwest::StatusCode;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fmt, time::Duration};
+use thiserror::Error;
 
 /// Everything that can go wrong while reading tickets or moving one.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Error)]
 pub enum JiraError {
     /// The request did not complete: no connection, a TLS failure, or a
     /// timeout.
@@ -132,7 +133,7 @@ fn parse_retry_after(value: &str, now: Timestamp) -> Option<Duration> {
     if let Ok(seconds) = value.parse() {
         return Some(Duration::from_secs(seconds));
     }
-    let at = jiff::fmt::rfc2822::parse(value).ok()?.timestamp();
+    let at = rfc2822::parse(value).ok()?.timestamp();
     Some(Duration::try_from(now.duration_until(at)).unwrap_or(Duration::ZERO))
 }
 

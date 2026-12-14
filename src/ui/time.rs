@@ -52,6 +52,7 @@ pub fn snooze_until(now: Timestamp, zone: &TimeZone) -> Result<Timestamp, jiff::
 mod tests {
     use super::*;
     use claims::{assert_ok, assert_ok_eq};
+    use jiff::tz::offset;
     use rstest::rstest;
 
     fn ts(text: &str) -> Timestamp {
@@ -84,7 +85,7 @@ mod tests {
     #[test]
     fn snooze_lasts_until_the_next_local_morning() {
         // 00:30 on Dec 11 in UTC+2, so the next morning is Dec 12
-        let zone = TimeZone::fixed(jiff::tz::offset(2));
+        let zone = TimeZone::fixed(offset(2));
         let until = snooze_until(ts("2026-12-10T22:30:00Z"), &zone);
         assert_ok_eq!(until, ts("2026-12-12T07:00:00Z"));
     }

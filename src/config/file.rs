@@ -16,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use toml::de::Deserializer;
 use url::Url;
 
 const JIRA_DONE_DAYS: u32 = 14;
@@ -43,7 +44,7 @@ pub(super) struct FileConfig {
 
 impl FileConfig {
     pub(super) fn parse(path: &Path, input: &str) -> Result<Self, ConfigError> {
-        let decoder = toml::de::Deserializer::parse(input).map_err(|error| {
+        let decoder = Deserializer::parse(input).map_err(|error| {
             let start = error.span().map_or(0, |span| span.start);
             let prefix = input.get(..input.floor_char_boundary(start)).unwrap_or("");
             ConfigError::Syntax {

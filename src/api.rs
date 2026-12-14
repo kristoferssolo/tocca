@@ -5,6 +5,8 @@
 //! the `server` feature, so tokens and source clients stay out of client-only
 //! builds. The bodies delegate to [`crate::backend`].
 
+#[cfg(feature = "server")]
+use crate::backend;
 use crate::domain::{Action, ContextStatus, Note, NoteId, Thread, ThreadId};
 use dioxus::prelude::*;
 use jiff::Timestamp;
@@ -81,7 +83,7 @@ impl StandupDraft {
 /// Fails when the server cannot be reached from a client-only build.
 #[get("/api/inbox")]
 pub async fn inbox() -> Result<Inbox, ServerFnError> {
-    Ok(crate::backend::shared().await.inbox())
+    Ok(backend::shared().await.inbox())
 }
 
 /// Waits for an inbox newer than `since` and returns it
@@ -95,7 +97,7 @@ pub async fn inbox() -> Result<Inbox, ServerFnError> {
 /// Fails when the server cannot be reached from a client-only build.
 #[post("/api/inbox/wait")]
 pub async fn wait_for_change(since: u64) -> Result<Option<Inbox>, ServerFnError> {
-    Ok(crate::backend::shared().await.wait_for_change(since).await)
+    Ok(backend::shared().await.wait_for_change(since).await)
 }
 
 /// Fetches every configured source now
@@ -106,7 +108,7 @@ pub async fn wait_for_change(since: u64) -> Result<Option<Inbox>, ServerFnError>
 /// fetch is reported in [`SourceStatus::last_error`] instead.
 #[post("/api/refresh")]
 pub async fn refresh() -> Result<Inbox, ServerFnError> {
-    crate::backend::shared()
+    backend::shared()
         .await
         .refresh()
         .await
@@ -120,7 +122,7 @@ pub async fn refresh() -> Result<Inbox, ServerFnError> {
 /// Fails when the mark cannot be saved.
 #[post("/api/threads/snooze")]
 pub async fn snooze(thread: ThreadId, until: Timestamp) -> Result<Inbox, ServerFnError> {
-    crate::backend::shared()
+    backend::shared()
         .await
         .snooze(&thread, until)
         .await
@@ -134,7 +136,7 @@ pub async fn snooze(thread: ThreadId, until: Timestamp) -> Result<Inbox, ServerF
 /// Fails when the mark cannot be saved.
 #[post("/api/threads/settle")]
 pub async fn settle(thread: ThreadId) -> Result<Inbox, ServerFnError> {
-    crate::backend::shared()
+    backend::shared()
         .await
         .settle(&thread)
         .await
@@ -148,7 +150,7 @@ pub async fn settle(thread: ThreadId) -> Result<Inbox, ServerFnError> {
 /// Fails when the mark cannot be removed.
 #[post("/api/threads/clear-mark")]
 pub async fn clear_mark(thread: ThreadId) -> Result<Inbox, ServerFnError> {
-    crate::backend::shared()
+    backend::shared()
         .await
         .clear_mark(&thread)
         .await
@@ -162,7 +164,7 @@ pub async fn clear_mark(thread: ThreadId) -> Result<Inbox, ServerFnError> {
 /// Fails when the note is blank or cannot be saved.
 #[post("/api/notes/add")]
 pub async fn add_note(thread: Option<ThreadId>, text: String) -> Result<NoteAdded, ServerFnError> {
-    crate::backend::shared()
+    backend::shared()
         .await
         .add_note(thread.as_ref(), &text)
         .await
@@ -176,7 +178,7 @@ pub async fn add_note(thread: Option<ThreadId>, text: String) -> Result<NoteAdde
 /// Fails when the note is blank, no longer exists, or cannot be saved.
 #[post("/api/notes/edit")]
 pub async fn edit_note(id: NoteId, text: String) -> Result<Inbox, ServerFnError> {
-    crate::backend::shared()
+    backend::shared()
         .await
         .edit_note(&id, &text)
         .await
@@ -190,7 +192,7 @@ pub async fn edit_note(id: NoteId, text: String) -> Result<Inbox, ServerFnError>
 /// Fails when the note no longer exists or cannot be deleted.
 #[post("/api/notes/delete")]
 pub async fn delete_note(id: NoteId) -> Result<Inbox, ServerFnError> {
-    crate::backend::shared()
+    backend::shared()
         .await
         .delete_note(&id)
         .await
@@ -204,7 +206,7 @@ pub async fn delete_note(id: NoteId) -> Result<Inbox, ServerFnError> {
 /// Fails when the source is not set up or rejects the change.
 #[post("/api/actions")]
 pub async fn perform_action(action: Action) -> Result<Inbox, ServerFnError> {
-    crate::backend::shared()
+    backend::shared()
         .await
         .perform_action(&action)
         .await
@@ -222,7 +224,7 @@ pub async fn set_context_status(
     context: String,
     status: Option<ContextStatus>,
 ) -> Result<Inbox, ServerFnError> {
-    crate::backend::shared()
+    backend::shared()
         .await
         .set_context_status(&context, status)
         .await
@@ -238,7 +240,7 @@ pub async fn set_context_status(
 /// be saved. Nothing changes here when the move fails.
 #[post("/api/threads/start")]
 pub async fn start(thread: ThreadId) -> Result<Inbox, ServerFnError> {
-    crate::backend::shared()
+    backend::shared()
         .await
         .start(&thread)
         .await
@@ -252,7 +254,7 @@ pub async fn start(thread: ThreadId) -> Result<Inbox, ServerFnError> {
 /// Fails when the app is not set up or the CLI does not return a reply.
 #[post("/api/standup")]
 pub async fn draft_standup() -> Result<StandupDraft, ServerFnError> {
-    crate::backend::shared()
+    backend::shared()
         .await
         .draft_standup()
         .await

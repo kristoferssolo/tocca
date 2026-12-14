@@ -1,11 +1,12 @@
 use crate::{
     domain::{Note, NoteId, ThreadId},
     store::{
-        Result, Store,
+        Result, Store, StoreError,
         time::{format_timestamp, parse_timestamp},
     },
 };
 use jiff::Timestamp;
+use sqlx::SqliteExecutor;
 
 #[derive(Debug)]
 struct NoteRow {
@@ -16,7 +17,7 @@ struct NoteRow {
 }
 
 impl TryFrom<NoteRow> for Note {
-    type Error = crate::store::StoreError;
+    type Error = StoreError;
 
     fn try_from(row: NoteRow) -> Result<Self> {
         Ok(Self {
@@ -162,7 +163,7 @@ impl Store {
 
     pub(super) async fn list_notes_with<'e, E>(executor: E) -> Result<Vec<Note>>
     where
-        E: sqlx::SqliteExecutor<'e>,
+        E: SqliteExecutor<'e>,
     {
         let rows = sqlx::query_as!(
             NoteRow,
@@ -193,7 +194,7 @@ mod tests {
         domain::TicketKey,
         store::{TempStore, open_temp_store},
     };
-    use claims::{assert_none, assert_ok, assert_ok_eq, assert_some_eq};
+    use claims::{assert_none, assert_ok, assert_ok_eq, assert_some, assert_some_eq};
     use rstest::{fixture, rstest};
 
     #[fixture]
@@ -206,7 +207,7 @@ mod tests {
     }
 
     fn ticket_thread(key: &str) -> ThreadId {
-        ThreadId::for_ticket(&claims::assert_some!(TicketKey::parse(key)))
+        ThreadId::for_ticket(&assert_some!(TicketKey::parse(key)))
     }
 
     #[rstest]

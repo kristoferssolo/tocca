@@ -4,6 +4,7 @@ use crate::store::{
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use sqlx::SqliteExecutor;
 use std::collections::HashMap;
 
 /// Persisted sync status for one external source
@@ -58,7 +59,7 @@ impl Store {
         error: &str,
     ) -> Result<()>
     where
-        E: sqlx::SqliteExecutor<'e>,
+        E: SqliteExecutor<'e>,
     {
         let source_name = source.as_str();
 
@@ -120,7 +121,7 @@ impl Store {
         executor: E,
     ) -> Result<HashMap<Source, SyncState>>
     where
-        E: sqlx::SqliteExecutor<'e>,
+        E: SqliteExecutor<'e>,
     {
         let rows = sqlx::query!(
             r#"

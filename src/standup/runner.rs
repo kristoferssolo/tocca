@@ -116,11 +116,11 @@ mod tests {
     use claims::{assert_err, assert_ok, assert_ok_eq};
     use rstest::{fixture, rstest};
     use std::{assert_matches, fs, os::unix::fs::PermissionsExt, path::Path};
-    use tempfile::TempDir;
+    use tempfile::{TempDir, tempdir_in};
 
     #[fixture]
     fn temp() -> TempDir {
-        assert_ok!(tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")))
+        assert_ok!(tempdir_in(env!("CARGO_MANIFEST_DIR")))
     }
 
     fn stub(directory: &Path, script: &str) -> Claude {

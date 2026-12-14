@@ -3,6 +3,7 @@ use crate::store::{
     time::{format_timestamp, parse_timestamp},
 };
 use jiff::Timestamp;
+use sqlx::SqliteExecutor;
 use std::collections::HashMap;
 
 impl Store {
@@ -86,7 +87,7 @@ impl Store {
         executor: E,
     ) -> Result<HashMap<(String, u64), Timestamp>>
     where
-        E: sqlx::SqliteExecutor<'e>,
+        E: SqliteExecutor<'e>,
     {
         let rows = sqlx::query!(
             r#"

@@ -1,9 +1,10 @@
 //! Constructors that keep the fixture threads short.
 
 use crate::domain::{
-    ChannelKind, Checks, Context, LinkDirection, LinkType, Message, Person, PrRole, PrState,
-    PullRequest, RelatedTicket, ReviewDecision, SlackThread, Staging, StatusCategory, Thread,
-    ThreadContext, ThreadId, ThreadState, Ticket, TicketKey, TicketLink, Turn,
+    ChannelKind, Checks, Context, Discussion, LinkDirection, LinkType, Message, Person, PrRole,
+    PrState, PullRequest, RelatedTicket, Relations, ReviewDecision, SlackThread, Staging,
+    StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket, TicketKey, TicketLink,
+    Turn,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -141,8 +142,8 @@ pub fn ticket(
         category,
         url: format!("https://brightmoor.jira.example/browse/{key}"),
         updated_at,
-        discussion: crate::domain::Discussion::default(),
-        relations: crate::domain::Relations::default(),
+        discussion: Discussion::default(),
+        relations: Relations::default(),
     })
 }
 

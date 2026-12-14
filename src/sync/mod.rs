@@ -246,14 +246,16 @@ impl fmt::Debug for SyncService {
 mod tests {
     use super::*;
     use crate::domain::{
-        Checks, Context, Mark, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging,
-        StatusCategory, ThreadId, ThreadState, Ticket, TicketKey,
+        Checks, Context, Discussion, Mark, Person, PrRole, PrState, PullRequest, Relations,
+        ReviewDecision, Staging, StatusCategory, ThreadId, ThreadState, Ticket, TicketKey,
     };
     use claims::{assert_ok, assert_some, assert_some_eq};
     use std::{
         future::{Future, ready},
         sync::atomic::{AtomicUsize, Ordering},
     };
+    use tempfile::tempdir;
+    use tokio::{spawn, task};
 
     fn ts(raw: &str) -> Timestamp {
         assert_ok!(raw.parse())
@@ -283,8 +285,8 @@ mod tests {
             category: StatusCategory::InProgress,
             url: format!("https://jira.example.test/browse/{key}"),
             updated_at: at,
-            discussion: crate::domain::Discussion::default(),
-            relations: crate::domain::Relations::default(),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
         });
         let pr = Context::PullRequest(PullRequest {
             repo: "acme/api".to_owned(),
@@ -311,7 +313,7 @@ mod tests {
 
     #[tokio::test]
     async fn builds_startup_snapshot_from_store_without_network_calls() {
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let at = ts("2026-12-11T09:00:00Z");
         let snooze_until = ts("2026-12-11T15:00:00Z");
@@ -380,7 +382,7 @@ mod tests {
 
     #[tokio::test]
     async fn wait_for_change_notifies_once_per_change_and_returns_immediately_when_behind() {
-        let dir = assert_ok!(tempfile::tempdir());
+        let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let at = ts("2026-12-11T10:00:00Z");
 
@@ -390,11 +392,11 @@ mod tests {
                 .build()
                 .await
         );
-        let waiter = tokio::spawn({
+        let waiter = spawn({
             let service = service.clone();
             async move { service.wait_for_change(0).await }
         });
-        tokio::task::yield_now().await;
+        task::yield_now().await;
 
         assert_ok!(service.add_note(None, "First standalone note").await);
         let received = assert_some!(assert_ok!(waiter.await));
