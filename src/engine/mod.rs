@@ -20,6 +20,19 @@
 //! mentions the user, after the user's last reply makes it a new ask again.
 //! Attached notes are informational. Standalone notes are the user's move.
 //!
+//! The user can place a context by hand, which overrides the grouping above. A
+//! moved ticket takes its whole work item along: everything grouped under it,
+//! including attached notes, joins the target. The target's own snooze or
+//! settled mark and tab order win; the merged item's mark stays saved and
+//! applies again once the ticket goes back. Context statuses travel with their
+//! contexts. Any other moved context goes alone.
+//!
+//! A work item with several tickets takes its title and status actions from the
+//! ticket it is named after, or else from the first one. A ticket the user
+//! added by hand that is assigned to someone else is someone else's move until
+//! done, never offers status actions, and asks only through a comment that
+//! mentions the user after it was added.
+//!
 //! A context carries an ask while it is a new ask, or while a ticket comment
 //! or review comment mentions the user after the user's last comment there.
 //! A status the user set on a context replaces its turn and clears its ask
@@ -66,9 +79,9 @@ mod stacks;
 
 use crate::{
     domain::{
-        Action, ChannelKind, Checks, Context, ContextMark, ContextStatus, Mark, Message, PrRole,
-        PrState, PullRequest, ReviewDecision, SlackThread, Staging, StatusCategory, Thread,
-        ThreadContext, ThreadId, ThreadState, Ticket, TicketKey, Turn,
+        Action, ChannelKind, Checks, Context, ContextMark, ContextStatus, Mark, Message, Placed,
+        Placement, PrRole, PrState, PullRequest, ReviewDecision, SlackThread, Staging,
+        StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket, TicketKey, Turn,
     },
     engine::{
         grouping::group_contexts,
@@ -116,6 +129,8 @@ pub struct Input<'a> {
     pub auto_transitions: &'a HashMap<TicketKey, Timestamp>,
     /// Settle a thread when its authored pull requests merge
     pub auto_settle_on_merge: bool,
+    /// Where the user put contexts by hand, by [`Context::key`]
+    pub placements: &'a HashMap<String, Placement>,
 }
 
 /// Builds the current threads. Pass the snapshot time to evaluate snoozes
@@ -123,7 +138,7 @@ pub struct Input<'a> {
 pub fn build_threads(input: &Input<'_>, now: Timestamp) -> Vec<Thread> {
     let mut key_buf = String::new();
     let share_stacks = share_stack_actions(input.contexts, input.shared_for_review);
-    let mut threads: Vec<_> = group_contexts(input.contexts, input.jira_projects)
+    let mut threads: Vec<_> = group_contexts(input.contexts, input.jira_projects, input.placements)
         .into_iter()
         .map(|(id, contexts)| build_thread(id, &contexts, input, &share_stacks, now, &mut key_buf))
         .collect();
@@ -234,25 +249,44 @@ fn build_thread(
     now: Timestamp,
     key_buf: &mut String,
 ) -> Thread {
-    let ticket = contexts.iter().find_map(|context| match context {
-        Context::Ticket(ticket) => Some(ticket),
-        _ => None,
-    });
+    let tickets = || {
+        contexts.iter().filter_map(|context| match context {
+            Context::Ticket(ticket) => Some(ticket),
+            _ => None,
+        })
+    };
+    let ticket = tickets()
+        .find(|ticket| id.as_str().strip_prefix("ticket:") == Some(ticket.key.as_str()))
+        .or_else(|| tickets().next());
     let authored = AuthoredPrSummary::of(contexts);
-    let step = ticket.map_or(TicketStep::None, |ticket| {
-        ticket_step(ticket, &authored, input)
-    });
+    let step = ticket
+        .filter(|ticket| !ticket.not_mine)
+        .map_or(TicketStep::None, |ticket| {
+            ticket_step(ticket, &authored, input)
+        });
     let thread_contexts: Vec<_> = contexts
         .iter()
         .map(|&context| {
-            let auto = context_turn(context, &id, authored.has_open_pr(), &step);
-            let mark = if input.context_marks.is_empty() {
-                None
-            } else {
-                context.write_key(key_buf);
-                input.context_marks.get(key_buf.as_str())
+            let primary = match context {
+                Context::Ticket(this) => ticket.is_some_and(|ticket| ticket.key == this.key),
+                _ => false,
             };
-            with_mark(context, auto, mark)
+            let auto = context_turn(
+                context,
+                &id,
+                authored.has_open_pr(),
+                if primary { &step } else { &TicketStep::None },
+            );
+            if input.context_marks.is_empty() && input.placements.is_empty() {
+                return with_mark(context, auto, None, None);
+            }
+            context.write_key(key_buf);
+            with_mark(
+                context,
+                auto,
+                input.context_marks.get(key_buf.as_str()),
+                input.placements.get(key_buf.as_str()),
+            )
         })
         .collect();
     let (manual, automatic) = match step {
@@ -351,6 +385,7 @@ fn context_turn(context: &Context, id: &ThreadId, has_open_pr: bool, step: &Tick
     match context {
         Context::Ticket(ticket) => match (ticket.category, step) {
             (StatusCategory::Done, _) => Turn::Done,
+            _ if ticket.not_mine => Turn::Theirs,
             (_, TicketStep::Manual(_)) => Turn::Mine,
             (StatusCategory::InProgress, TicketStep::None) if !has_open_pr => Turn::Mine,
             (StatusCategory::ToDo, TicketStep::None) if !has_open_pr => Turn::New,
@@ -410,10 +445,16 @@ fn unanswered_mention(messages: &[Message]) -> Option<Timestamp> {
         .max()
 }
 
-/// When `context`, whose derived turn is `auto`, started asking the user
-fn ask_at(context: &Context, auto: Turn) -> Option<Timestamp> {
+/// When `context`, whose derived turn is `auto`, started asking the user.
+/// `placement` is where the user put it by hand, if they did.
+fn ask_at(context: &Context, auto: Turn, placement: Option<&Placement>) -> Option<Timestamp> {
     let new = auto == Turn::New;
     match context {
+        Context::Ticket(ticket) if ticket.not_mine => {
+            let added_at = placement.and_then(|placement| placement.added_at);
+            unanswered_mention(&ticket.discussion.comments)
+                .filter(|&at| added_at.is_none_or(|added_at| at > added_at))
+        }
         Context::Ticket(ticket) => new
             .then_some(ticket.updated_at)
             .max(unanswered_mention(&ticket.discussion.comments)),
@@ -453,7 +494,12 @@ pub fn mark_holds(context: &Context, auto: Turn, mark: &ContextMark) -> bool {
         && incoming_at(context).is_none_or(|incoming| incoming <= mark.at)
 }
 
-fn with_mark(context: &Context, auto: Turn, mark: Option<&ContextMark>) -> ThreadContext {
+fn with_mark(
+    context: &Context,
+    auto: Turn,
+    mark: Option<&ContextMark>,
+    placement: Option<&Placement>,
+) -> ThreadContext {
     let manual = mark
         .filter(|mark| mark_holds(context, auto, mark))
         .map(|mark| mark.status);
@@ -464,8 +510,15 @@ fn with_mark(context: &Context, auto: Turn, mark: Option<&ContextMark>) -> Threa
         ask: if manual.is_some() {
             None
         } else {
-            ask_at(context, auto)
+            ask_at(context, auto, placement)
         },
+        placed: placement.map(|placement| {
+            if placement.added_at.is_some() {
+                Placed::Added
+            } else {
+                Placed::Moved
+            }
+        }),
     }
 }
 
@@ -653,6 +706,8 @@ mod tests {
             updated_at: time(8),
             discussion: Discussion::default(),
             relations: Relations::default(),
+            not_mine: false,
+            unavailable: None,
         })
     }
 
@@ -674,6 +729,7 @@ mod tests {
                 workflow: &WorkflowConfig::default(),
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
+                placements: &HashMap::new(),
             },
             time(20),
         );
@@ -765,6 +821,7 @@ mod tests {
                 workflow: &WorkflowConfig::default(),
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
+                placements: &HashMap::new(),
             },
             time(20),
         );
@@ -883,6 +940,7 @@ mod tests {
                 },
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
+                placements: &HashMap::new(),
             },
             time(20),
         );
@@ -979,6 +1037,7 @@ mod tests {
                 workflow: &WorkflowConfig::default(),
                 auto_transitions: &auto_transitions,
                 auto_settle_on_merge: on_merge,
+                placements: &HashMap::new(),
             },
             time(20),
         );
@@ -1111,6 +1170,7 @@ mod tests {
                 workflow: &WorkflowConfig::default(),
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
+                placements: &HashMap::new(),
             },
             time(20),
         );
@@ -1160,6 +1220,7 @@ mod tests {
                 workflow: &WorkflowConfig::default(),
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
+                placements: &HashMap::new(),
             },
             time(20),
         );

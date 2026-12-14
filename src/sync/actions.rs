@@ -220,6 +220,8 @@ mod tests {
             updated_at: at,
             discussion: Discussion::default(),
             relations: Relations::default(),
+            not_mine: false,
+            unavailable: None,
         })
     }
 

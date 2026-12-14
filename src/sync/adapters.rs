@@ -1,7 +1,7 @@
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::domain::Context;
 #[cfg(feature = "jira")]
-use crate::domain::{LinkType, TicketKey};
+use crate::domain::{LinkType, Ticket, TicketKey};
 #[cfg(feature = "github")]
 use crate::sources::github::{GitHubClient, GitHubError};
 #[cfg(feature = "jira")]
@@ -13,7 +13,7 @@ use crate::sync::error::SourceError;
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::sync::source::{ContextSource, SourceFetch};
 #[cfg(feature = "jira")]
-use crate::sync::source::{TicketLinker, TicketTransitioner};
+use crate::sync::source::{TicketFetcher, TicketLinker, TicketTransitioner};
 #[cfg(feature = "github")]
 use reqwest::Client;
 #[cfg(feature = "github")]
@@ -72,6 +72,13 @@ impl TicketTransitioner for JiraSource {
     async fn transition_ticket(&self, key: &TicketKey, to_status: &str) -> Result<(), SourceError> {
         self.client.transition(key, to_status).await?;
         Ok(())
+    }
+}
+
+#[cfg(feature = "jira")]
+impl TicketFetcher for JiraSource {
+    async fn fetch_tickets(&self, keys: &[TicketKey]) -> Result<Vec<Ticket>, SourceError> {
+        Ok(self.client.tickets(keys).await?)
     }
 }
 

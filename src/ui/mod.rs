@@ -408,6 +408,25 @@ impl AppState {
         });
     }
 
+    /// Moves the context `key` into the work item `target`, or into one of
+    /// its own for `None`, and shows that work item open
+    fn move_context(self, key: String, target: Option<ThreadId>) {
+        let shown = target
+            .clone()
+            .unwrap_or_else(|| ThreadId::from_stored(key.clone()));
+        spawn_forever(async move {
+            if self.finish(api::move_context(key, target).await) {
+                let mut state = self;
+                state.expanded.write().insert(shown);
+            }
+        });
+    }
+
+    /// Takes back how the user placed the context `key`
+    fn clear_placement(self, key: String) {
+        self.request(api::clear_placement(key));
+    }
+
     fn edit_note(self, id: NoteId, text: String) {
         self.request(api::edit_note(id, text));
     }
@@ -614,10 +633,13 @@ mod tests {
                                 updated_at: at,
                                 discussion: Discussion::default(),
                                 relations: Relations::default(),
+                                not_mine: false,
+                                unavailable: None,
                             }),
                             turn: Turn::Mine,
                             manual: None,
                             ask: None,
+                            placed: None,
                         },
                         ThreadContext {
                             context: Context::PullRequest(PullRequest {
@@ -657,6 +679,7 @@ mod tests {
                             turn: Turn::Mine,
                             manual: None,
                             ask: None,
+                            placed: None,
                         },
                     ],
                     state,

@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Context, LinkType, ThreadId, TicketKey},
+    domain::{Context, LinkType, ThreadId, Ticket, TicketKey},
     store::Source,
     sync::error::SourceError,
 };
@@ -129,6 +129,17 @@ pub trait TicketLinker: Send + Sync {
     ) -> impl Future<Output = Result<(), SourceError>> + Send;
 }
 
+/// External source that can read Jira tickets by key, whoever they are
+/// assigned to
+pub trait TicketFetcher: Send + Sync {
+    /// The tickets `keys`, in order. A key Jira does not return comes back as
+    /// a placeholder with [`Ticket::unavailable`] set.
+    fn fetch_tickets(
+        &self,
+        keys: &[TicketKey],
+    ) -> impl Future<Output = Result<Vec<Ticket>, SourceError>> + Send;
+}
+
 /// External target that can post pull requests to the review channel
 pub trait ReviewSharer: Send + Sync {
     /// Post `prs` to the review channel in one message. Several pull requests
@@ -171,6 +182,22 @@ impl<T: TicketTransitioner> ErasedTicketTransitioner for T {
         to_status: &'a str,
     ) -> BoxFuture<'a, Result<(), SourceError>> {
         Box::pin(Self::transition_ticket(self, key, to_status))
+    }
+}
+
+pub(super) trait ErasedTicketFetcher: Send + Sync {
+    fn fetch_tickets<'a>(
+        &'a self,
+        keys: &'a [TicketKey],
+    ) -> BoxFuture<'a, Result<Vec<Ticket>, SourceError>>;
+}
+
+impl<T: TicketFetcher> ErasedTicketFetcher for T {
+    fn fetch_tickets<'a>(
+        &'a self,
+        keys: &'a [TicketKey],
+    ) -> BoxFuture<'a, Result<Vec<Ticket>, SourceError>> {
+        Box::pin(Self::fetch_tickets(self, keys))
     }
 }
 

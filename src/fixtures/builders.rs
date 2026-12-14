@@ -83,6 +83,7 @@ pub const fn mine(context: Context) -> ThreadContext {
         turn: Turn::Mine,
         manual: None,
         ask: None,
+        placed: None,
     }
 }
 
@@ -92,6 +93,7 @@ pub const fn theirs(context: Context) -> ThreadContext {
         turn: Turn::Theirs,
         manual: None,
         ask: None,
+        placed: None,
     }
 }
 
@@ -144,6 +146,8 @@ pub fn ticket(
         updated_at,
         discussion: Discussion::default(),
         relations: Relations::default(),
+        not_mine: false,
+        unavailable: None,
     })
 }
 
@@ -238,6 +242,7 @@ pub fn slack_thread(
             turn,
             manual: None,
             ask: None,
+            placed: None,
         }],
         state,
     )

@@ -212,6 +212,16 @@ pub struct Ticket {
     /// before relations were read have none.
     #[serde(default, skip_serializing_if = "Relations::is_empty")]
     pub relations: Relations,
+    /// Assigned to someone else or to no one, which only a ticket the user
+    /// added by hand can be. It asks nothing of the user unless a comment
+    /// mentions them.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub not_mine: bool,
+    /// Why Jira did not return a ticket the user added, such as a key that
+    /// does not exist or that the account may not see. The other fields are
+    /// then placeholders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 impl Ticket {
@@ -572,6 +582,21 @@ pub struct ThreadContext {
     /// mention after the user's last reply. Such a thread also shows in Todo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Timestamp>,
+    /// How the user put the context in this work item by hand, if they did
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<Placed>,
+}
+
+/// The Jira link type a ticket the user adds is linked with, when they ask
+pub const RELATES: &str = "Relates";
+
+/// How a context came to be where it is, when the user placed it by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Placed {
+    /// The user moved it here from where tocca grouped it.
+    Moved,
+    /// The user added the ticket here by its key.
+    Added,
 }
 
 /// Whose move a conversation is, as the user set it by hand.
@@ -670,6 +695,23 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automatic: Vec<Action>,
     pub updated_at: Timestamp,
+}
+
+impl Thread {
+    /// The ticket the work item is named after, or else its first ticket
+    #[must_use]
+    pub fn ticket_key(&self) -> Option<TicketKey> {
+        self.id
+            .as_str()
+            .strip_prefix("ticket:")
+            .and_then(TicketKey::parse)
+            .or_else(|| {
+                self.contexts.iter().find_map(|entry| match &entry.context {
+                    Context::Ticket(ticket) => Some(ticket.key.clone()),
+                    _ => None,
+                })
+            })
+    }
 }
 
 #[cfg(test)]
@@ -807,6 +849,8 @@ mod tests {
                 links: vec![link(name, inward, direction, category)],
                 ..Relations::default()
             },
+            not_mine: false,
+            unavailable: None,
         };
         assert_eq!(ticket.unresolved_blockers().count() == 1, blocked);
     }

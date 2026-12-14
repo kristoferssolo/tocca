@@ -1,20 +1,52 @@
-use crate::domain::{Context, PullRequest, ThreadId, TicketKey, pull_request_url};
+use crate::domain::{Context, Placement, PullRequest, ThreadId, TicketKey, pull_request_url};
 use std::collections::{BTreeMap, HashMap};
 
 /// Groups contexts by ticket, pull request, Slack conversation, or note.
+///
+/// A placement overrides where its context would go. A ticket's placement
+/// carries the ticket's whole work item along, so anything grouped under
+/// `ticket:KEY`, including attached notes, follows it; any other context moves
+/// alone. A ticket assigned to someone else stays out unless the user added it.
 pub(super) fn group_contexts<'a>(
     contexts: &'a [Context],
     jira_projects: &[&str],
+    placements: &HashMap<String, Placement>,
 ) -> HashMap<ThreadId, Vec<&'a Context>> {
     let mut pull_requests: Option<HashMap<u64, Vec<&'a PullRequest>>> = None;
+    let aliases = TicketAliases::new(placements);
 
     let mut groups = HashMap::<_, Vec<_>>::with_capacity(contexts.len().div_ceil(2));
     let mut notes = BTreeMap::new();
+    let mut key_buf = String::new();
     for context in contexts {
-        let id = match context {
-            Context::Ticket(ticket) => ThreadId::for_ticket(&ticket.key),
-            Context::PullRequest(pr) => pull_request_thread(pr, jira_projects),
-            Context::Slack(slack) => slack
+        let placement = if placements.is_empty() {
+            None
+        } else {
+            context.write_key(&mut key_buf);
+            placements.get(key_buf.as_str())
+        };
+        let id = match (context, placement) {
+            (Context::Ticket(ticket), _)
+                if ticket.not_mine && placement.is_none_or(|placed| placed.added_at.is_none()) =>
+            {
+                continue;
+            }
+            (Context::Ticket(ticket), _) => ThreadId::for_ticket(&ticket.key),
+            (Context::Note(note), _) => {
+                let target =
+                    placement.map_or(note.thread.as_ref(), |placed| placed.target.as_ref());
+                notes.insert(
+                    ThreadId::for_note(&note.id),
+                    (target.map(|target| aliases.resolve(target)), context),
+                );
+                continue;
+            }
+            (_, Some(placed)) => placed
+                .target
+                .clone()
+                .unwrap_or_else(|| ThreadId::from_stored(key_buf.clone())),
+            (Context::PullRequest(pr), None) => pull_request_thread(pr, jira_projects),
+            (Context::Slack(slack), None) => slack
                 .ticket
                 .as_ref()
                 .map(ThreadId::for_ticket)
@@ -52,15 +84,11 @@ pub(super) fn group_contexts<'a>(
                         .map(|pr| pull_request_thread(pr, jira_projects))
                 })
                 .unwrap_or_else(|| ThreadId::for_slack_thread(&slack.channel_id, &slack.thread_ts)),
-            Context::Note(note) => {
-                notes.insert(
-                    ThreadId::for_note(&note.id),
-                    (note.thread.as_ref(), context),
-                );
-                continue;
-            }
         };
-        groups.entry(id).or_default().push(context);
+        groups
+            .entry(aliases.resolve(&id))
+            .or_default()
+            .push(context);
     }
 
     // Resolve note targets first so a note can attach to a standalone note in
@@ -70,11 +98,13 @@ pub(super) fn group_contexts<'a>(
     while let Some(first) = notes.pop_first() {
         let mut next = Some(first);
         while let Some((id, (target, context))) = next {
+            next = target
+                .as_ref()
+                .and_then(|target| notes.remove_entry(target));
             chain.push((id, target, context));
-            next = target.and_then(|target| notes.remove_entry(target));
         }
         while let Some((id, target, context)) = chain.pop() {
-            if let Some(group) = target.and_then(|target| groups.get_mut(target)) {
+            if let Some(group) = target.as_ref().and_then(|target| groups.get_mut(target)) {
                 group.push(context);
             } else {
                 groups.entry(id).or_default().push(context);
@@ -83,6 +113,36 @@ pub(super) fn group_contexts<'a>(
     }
 
     groups
+}
+
+/// Where each moved ticket took its work item
+struct TicketAliases<'a>(HashMap<&'a str, &'a ThreadId>);
+
+impl<'a> TicketAliases<'a> {
+    fn new(placements: &'a HashMap<String, Placement>) -> Self {
+        Self(
+            placements
+                .iter()
+                .filter(|(key, _)| key.starts_with("ticket:"))
+                .filter_map(|(key, placed)| Some((key.as_str(), placed.target.as_ref()?)))
+                .collect(),
+        )
+    }
+
+    /// Follows ticket moves from `id` to the work item they end in. Moves that
+    /// form a cycle leave `id` where it is.
+    fn resolve(&self, id: &ThreadId) -> ThreadId {
+        let mut current = id;
+        let mut seen = Vec::new();
+        while let Some(&next) = self.0.get(current.as_str()) {
+            if next == id || seen.contains(&next) {
+                return id.clone();
+            }
+            seen.push(next);
+            current = next;
+        }
+        current.clone()
+    }
 }
 
 fn pull_request_thread(pr: &PullRequest, jira_projects: &[&str]) -> ThreadId {
@@ -151,9 +211,9 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Checks, Discussion, Mark, Message, Note, NoteId, Person, PrRole, PrState,
-            Relations, ReviewDecision, SlackThread, Staging, StatusCategory, Thread, ThreadState,
-            Ticket, Turn,
+            Action, ChannelKind, Checks, Discussion, Mark, Message, Note, NoteId, Person, Placed,
+            PrRole, PrState, Relations, ReviewDecision, SlackThread, Staging, StatusCategory,
+            Thread, ThreadState, Ticket, Turn,
         },
         engine::{Input, WorkflowConfig, build_threads},
     };
@@ -167,6 +227,14 @@ mod tests {
     }
 
     fn snapshot(contexts: &[Context], marks: &HashMap<ThreadId, Mark>) -> Vec<Thread> {
+        placed(contexts, marks, &HashMap::new())
+    }
+
+    fn placed(
+        contexts: &[Context],
+        marks: &HashMap<ThreadId, Mark>,
+        placements: &HashMap<String, Placement>,
+    ) -> Vec<Thread> {
         build_threads(
             &Input {
                 contexts,
@@ -177,6 +245,7 @@ mod tests {
                 workflow: &WorkflowConfig::default(),
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
+                placements,
             },
             time(20),
         )
@@ -231,6 +300,32 @@ mod tests {
                 .collect(),
             ticket,
         })
+    }
+
+    fn ticket(key: &str, summary: &str, category: StatusCategory) -> Ticket {
+        Ticket {
+            key: assert_some!(TicketKey::parse(key)),
+            summary: summary.to_owned(),
+            status: "Building".to_owned(),
+            category,
+            url: format!("https://example.test/browse/{key}"),
+            updated_at: time(12),
+            discussion: Discussion::default(),
+            relations: Relations::default(),
+            not_mine: false,
+            unavailable: None,
+        }
+    }
+
+    fn moved(target: Option<&ThreadId>) -> Placement {
+        Placement {
+            target: target.cloned(),
+            added_at: None,
+        }
+    }
+
+    fn thread<'a>(threads: &'a [Thread], id: &str) -> &'a Thread {
+        assert_some!(threads.iter().find(|thread| thread.id.as_str() == id))
     }
 
     fn note(id: &str, thread: Option<ThreadId>, text: &str, second: i64) -> Context {
@@ -301,6 +396,8 @@ mod tests {
                 updated_at: time(12),
                 discussion: Discussion::default(),
                 relations: Relations::default(),
+                not_mine: false,
+                unavailable: None,
             }));
         }
 
@@ -439,5 +536,229 @@ mod tests {
         let marks = HashMap::from([(id, Mark::Settled { at: time(12) })]);
         let settled = snapshot(&contexts, &marks);
         assert_eq!(settled[0].state, ThreadState::Settled { at: time(12) });
+    }
+
+    /// A ticket with a PR, a Slack thread, and a note, plus a second ticket
+    fn two_items() -> Vec<Context> {
+        let key = assert_some!(TicketKey::parse("TWR-17"));
+        vec![
+            Context::Ticket(ticket(
+                "TWR-17",
+                "Build a tower",
+                StatusCategory::InProgress,
+            )),
+            pr("example/blocks", 42, "Stack the blocks", Some(key.clone())),
+            slack("1.000000", &["Changes for twr-17"], None),
+            note(
+                "attached",
+                Some(ThreadId::for_ticket(&key)),
+                "Wider base",
+                11,
+            ),
+            Context::Ticket(ticket(
+                "TWR-18",
+                "Paint the tower",
+                StatusCategory::InProgress,
+            )),
+        ]
+    }
+
+    #[rstest]
+    #[case::into_another_item(Some("ticket:TWR-18"), "ticket:TWR-18")]
+    #[case::own_item(None, "pr:example/blocks#42")]
+    fn moving_a_pull_request_moves_only_it(#[case] target: Option<&str>, #[case] id: &str) {
+        let target = target.map(|target| ThreadId::from_stored(target.to_owned()));
+        let placements =
+            HashMap::from([("pr:example/blocks#42".to_owned(), moved(target.as_ref()))]);
+        let threads = placed(&two_items(), &HashMap::new(), &placements);
+
+        let ticket_item = thread(&threads, "ticket:TWR-17");
+        assert_eq!(ticket_item.contexts.len(), 3);
+        assert!(
+            ticket_item
+                .contexts
+                .iter()
+                .all(|entry| !matches!(entry.context, Context::PullRequest(_)))
+        );
+        let pr_item = thread(&threads, id);
+        let entry = assert_some!(
+            pr_item
+                .contexts
+                .iter()
+                .find(|entry| matches!(entry.context, Context::PullRequest(_)))
+        );
+        assert_some_eq!(entry.placed, Placed::Moved);
+        assert!(
+            ticket_item
+                .contexts
+                .iter()
+                .all(|entry| entry.placed.is_none())
+        );
+    }
+
+    #[test]
+    fn moving_a_ticket_merges_its_whole_item_and_back_to_automatic_splits_it() {
+        let contexts = two_items();
+        let merged_away = ThreadId::from_stored("ticket:TWR-17".to_owned());
+        let target = ThreadId::from_stored("ticket:TWR-18".to_owned());
+        let marks = HashMap::from([
+            (merged_away, Mark::Settled { at: time(30) }),
+            (target.clone(), Mark::Snoozed { until: time(40) }),
+        ]);
+        let placements = HashMap::from([("ticket:TWR-17".to_owned(), moved(Some(&target)))]);
+
+        let threads = placed(&contexts, &marks, &placements);
+        assert_eq!(threads.len(), 1);
+        let merged = &threads[0];
+        assert_eq!(merged.id, target);
+        assert_eq!(merged.contexts.len(), contexts.len());
+        assert_eq!(merged.title, "Paint the tower");
+        assert_eq!(merged.state, ThreadState::Snoozed { until: time(40) });
+        let moved_ticket = assert_some!(merged.contexts.iter().find(|entry| {
+            matches!(&entry.context, Context::Ticket(ticket) if ticket.key.as_str() == "TWR-17")
+        }));
+        assert_some_eq!(moved_ticket.placed, Placed::Moved);
+        // Only the item's own ticket offers the move to review
+        assert_eq!(moved_ticket.turn, Turn::Theirs);
+        let review = Action::TransitionTicket {
+            key: assert_some!(TicketKey::parse("TWR-18")),
+            to_status: "In review".to_owned(),
+        };
+        assert_some_eq!(merged.actions.first(), &review);
+
+        let threads = snapshot(&contexts, &marks);
+        assert_eq!(threads.len(), 2);
+        assert_eq!(
+            thread(&threads, "ticket:TWR-17").state,
+            ThreadState::Settled { at: time(30) }
+        );
+        assert_eq!(thread(&threads, "ticket:TWR-17").contexts.len(), 4);
+    }
+
+    #[rstest]
+    #[case::chain(&[("TWR-17", "TWR-18"), ("TWR-18", "TWR-19")], &["ticket:TWR-19"])]
+    #[case::cycle(&[("TWR-17", "TWR-18"), ("TWR-18", "TWR-17")], &["ticket:TWR-17", "ticket:TWR-18"])]
+    fn ticket_moves_follow_chains_and_ignore_cycles(
+        #[case] moves: &[(&str, &str)],
+        #[case] ids: &[&str],
+    ) {
+        let contexts = ["TWR-17", "TWR-18", "TWR-19"]
+            .map(|key| Context::Ticket(ticket(key, key, StatusCategory::InProgress)));
+        let placements = moves
+            .iter()
+            .map(|(from, to)| {
+                let target = ThreadId::from_stored(format!("ticket:{to}"));
+                (format!("ticket:{from}"), moved(Some(&target)))
+            })
+            .collect();
+        let threads = placed(&contexts, &HashMap::new(), &placements);
+        for id in ids {
+            thread(&threads, id);
+        }
+        assert_eq!(
+            threads
+                .iter()
+                .map(|thread| thread.contexts.len())
+                .sum::<usize>(),
+            contexts.len()
+        );
+    }
+
+    #[test]
+    fn a_moved_note_leaves_its_ticket() {
+        let target = ThreadId::from_stored("ticket:TWR-18".to_owned());
+        let placements = HashMap::from([("note:attached".to_owned(), moved(Some(&target)))]);
+        let threads = placed(&two_items(), &HashMap::new(), &placements);
+        assert_eq!(thread(&threads, "ticket:TWR-17").contexts.len(), 3);
+        assert_eq!(thread(&threads, "ticket:TWR-18").contexts.len(), 2);
+    }
+
+    fn not_mine(mentioned_at: Option<i64>) -> Context {
+        let mut other = ticket("TWR-40", "Someone else's tower", StatusCategory::ToDo);
+        other.not_mine = true;
+        other.discussion.comments = mentioned_at
+            .map(|second| Message {
+                author: Person {
+                    id: "sam".to_owned(),
+                    name: "Sam".to_owned(),
+                },
+                from_me: false,
+                text: "@me can you check?".to_owned(),
+                at: time(second),
+                url: None,
+                mentions_me: true,
+            })
+            .into_iter()
+            .collect();
+        Context::Ticket(other)
+    }
+
+    #[test]
+    fn a_ticket_assigned_to_someone_else_stays_out_unless_added() {
+        let moved_only = HashMap::from([(
+            "ticket:TWR-40".to_owned(),
+            moved(Some(&ThreadId::from_stored("ticket:TWR-18".to_owned()))),
+        )]);
+        for placements in [HashMap::new(), moved_only] {
+            assert_eq!(
+                placed(&[not_mine(Some(16))], &HashMap::new(), &placements),
+                []
+            );
+        }
+    }
+
+    #[rstest]
+    #[case::quiet(None, None)]
+    #[case::mentioned_before_adding(Some(14), None)]
+    #[case::mentioned_after_adding(Some(16), Some(16))]
+    fn an_added_ticket_assigned_to_someone_else_asks_only_through_mentions(
+        #[case] mentioned_at: Option<i64>,
+        #[case] ask: Option<i64>,
+    ) {
+        let placements = HashMap::from([(
+            "ticket:TWR-40".to_owned(),
+            Placement {
+                target: Some(ThreadId::from_stored("ticket:TWR-18".to_owned())),
+                added_at: Some(time(15)),
+            },
+        )]);
+        let contexts = [
+            not_mine(mentioned_at),
+            Context::Ticket(ticket("TWR-18", "Paint the tower", StatusCategory::Done)),
+        ];
+
+        let threads = placed(&contexts, &HashMap::new(), &placements);
+        assert_eq!(threads.len(), 1);
+        let item = &threads[0];
+        let added = assert_some!(item.contexts.iter().find(|entry| {
+            matches!(&entry.context, Context::Ticket(ticket) if ticket.key.as_str() == "TWR-40")
+        }));
+        assert_some_eq!(added.placed, Placed::Added);
+        assert_eq!(added.turn, Turn::Theirs);
+        assert_eq!(added.ask, ask.map(time));
+        assert_eq!(
+            item.state,
+            if ask.is_some() {
+                ThreadState::Todo
+            } else {
+                ThreadState::Waiting
+            }
+        );
+    }
+
+    #[test]
+    fn an_added_ticket_in_its_own_item_offers_no_status_actions() {
+        let placements = HashMap::from([(
+            "ticket:TWR-40".to_owned(),
+            Placement {
+                target: None,
+                added_at: Some(time(5)),
+            },
+        )]);
+        let threads = placed(&[not_mine(None)], &HashMap::new(), &placements);
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].id.as_str(), "ticket:TWR-40");
+        assert_eq!(threads[0].actions, []);
+        assert_eq!(threads[0].state, ThreadState::Waiting);
     }
 }

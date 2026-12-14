@@ -320,6 +320,57 @@ impl Backend {
         Ok(live.inbox(&snapshot))
     }
 
+    /// Adds the ticket `key`, as the user typed it, to the work item
+    /// `thread`. With `link`, also links the item's ticket to it in Jira.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a key that does not parse, without a live backend or Jira,
+    /// when the work item is gone or already has the ticket, or when Jira
+    /// does not return the ticket or refuses the link.
+    pub async fn add_ticket(
+        &self,
+        thread: &ThreadId,
+        key: &str,
+        link: bool,
+    ) -> Result<Inbox, ApiError> {
+        // The key ends up in JQL and request paths
+        let key = key.trim();
+        let parsed = TicketKey::parse(&key.to_ascii_uppercase())
+            .ok_or_else(|| ApiError::InvalidTicketKey(key.to_owned()))?;
+        let live = self.live()?;
+        let snapshot = live.service.add_ticket(thread, &parsed, link).await?;
+        Ok(live.inbox(&snapshot))
+    }
+
+    /// Moves the context with `context_key` into the work item `thread`, or
+    /// into a work item of its own for `None`
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend, when the context or work item is gone,
+    /// or when the placement cannot be saved.
+    pub async fn move_context(
+        &self,
+        context_key: &str,
+        thread: Option<&ThreadId>,
+    ) -> Result<Inbox, ApiError> {
+        let live = self.live()?;
+        let snapshot = live.service.move_context(context_key, thread).await?;
+        Ok(live.inbox(&snapshot))
+    }
+
+    /// Takes back how the user placed the context with `context_key`
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend or when the placement cannot be removed.
+    pub async fn clear_placement(&self, context_key: &str) -> Result<Inbox, ApiError> {
+        let live = self.live()?;
+        let snapshot = live.service.clear_placement(context_key).await?;
+        Ok(live.inbox(&snapshot))
+    }
+
     /// Drafts a standup update from the current threads with the Claude CLI
     ///
     /// # Errors
@@ -567,6 +618,32 @@ mod tests {
         assert_matches!(error, ApiError::InvalidTicketKey(key) if key == forged.as_str());
     }
 
+    #[rstest]
+    #[case::path("../rest/api/3/myself", "../rest/api/3/myself")]
+    #[case::jql(" OPS-7) OR key in (OPS-8 ", "OPS-7) OR key in (OPS-8")]
+    #[case::blank("  ", "")]
+    #[tokio::test]
+    async fn added_tickets_reject_keys_that_do_not_parse(#[case] typed: &str, #[case] shown: &str) {
+        let thread = ThreadId::from_stored("ticket:OPS-1".to_owned());
+
+        let error = assert_err!(Backend::Fixtures.add_ticket(&thread, typed, true).await);
+
+        assert_matches!(error, ApiError::InvalidTicketKey(key) if key == shown);
+    }
+
+    #[tokio::test]
+    async fn added_tickets_accept_lowercase_keys() {
+        let thread = ThreadId::from_stored("ticket:OPS-1".to_owned());
+
+        let error = assert_err!(
+            Backend::Fixtures
+                .add_ticket(&thread, " ops-7 ", false)
+                .await
+        );
+
+        assert_matches!(error, ApiError::Fixtures);
+    }
+
     fn bench_contexts_500() -> (Vec<Context>, Vec<Context>, Vec<Context>, Timestamp) {
         let at: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         let jira = (1_u32..=150)
@@ -580,6 +657,8 @@ mod tests {
                     updated_at: at,
                     discussion: Discussion::default(),
                     relations: Relations::default(),
+                    not_mine: false,
+                    unavailable: None,
                 })
             })
             .collect();

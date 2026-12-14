@@ -1,10 +1,10 @@
 use crate::{
-    domain::ContextMark,
+    domain::{Context, ContextMark, TicketKey},
     store::{Source, SourceSyncWrite, StoreError},
     sync::{
         RefreshReport, SourceOutcome, SyncServiceInner,
         error::{Result, SourceError, SyncError},
-        source::{ErasedContextSource, SourceFetch},
+        source::{ErasedContextSource, ErasedTicketFetcher, SourceFetch},
         state::AppliedSourceUpdate,
     },
 };
@@ -100,7 +100,16 @@ impl SyncServiceInner {
             });
         }
 
-        let fetched = fetch_sources_concurrently(adapters, self.source_timeout).await;
+        let added = self
+            .ticket_fetcher
+            .as_ref()
+            .filter(|_| target_sources.contains(&Source::Jira))
+            .map(|fetcher| {
+                let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                (Arc::clone(fetcher), state.added_ticket_keys())
+            })
+            .filter(|(_, keys)| !keys.is_empty());
+        let fetched = fetch_sources_concurrently(adapters, added, self.source_timeout).await;
         let RefreshPlan {
             outcomes,
             updates,
@@ -239,8 +248,12 @@ struct RefreshPlan {
     carried_marks: Vec<(String, ContextMark)>,
 }
 
+/// The tickets the user added by hand and what reads them
+type AddedTickets = (Arc<dyn ErasedTicketFetcher>, Vec<TicketKey>);
+
 async fn fetch_sources_concurrently(
     adapters: Vec<Arc<dyn ErasedContextSource>>,
+    mut added: Option<AddedTickets>,
     timeout: Duration,
 ) -> Vec<(Source, std::result::Result<SourceFetch, SourceError>)> {
     let mut join_set = JoinSet::new();
@@ -248,8 +261,13 @@ async fn fetch_sources_concurrently(
 
     for adapter in adapters {
         let source = adapter.source();
+        let added = if source == Source::Jira {
+            added.take()
+        } else {
+            None
+        };
         let handle = join_set.spawn(async move {
-            let outcome = time::timeout(timeout, adapter.fetch())
+            let outcome = time::timeout(timeout, fetch_with_added(&*adapter, added))
                 .await
                 .unwrap_or_else(|_| Err(SourceError::timeout(source, timeout)));
             (source, outcome)
@@ -280,6 +298,31 @@ async fn fetch_sources_concurrently(
     fetched
 }
 
+/// Fetches `adapter`, then the tickets in `added` it did not return. Either
+/// failing fails the whole fetch, so the cached tickets stay.
+async fn fetch_with_added(
+    adapter: &dyn ErasedContextSource,
+    added: Option<AddedTickets>,
+) -> std::result::Result<SourceFetch, SourceError> {
+    let mut fetch = adapter.fetch().await?;
+    let Some((fetcher, mut keys)) = added else {
+        return Ok(fetch);
+    };
+    keys.retain(|key| {
+        !fetch
+            .contexts
+            .iter()
+            .any(|context| matches!(context, Context::Ticket(ticket) if ticket.key == *key))
+    });
+    if !keys.is_empty() {
+        let tickets = fetcher.fetch_tickets(&keys).await?;
+        fetch
+            .contexts
+            .extend(tickets.into_iter().map(Context::Ticket));
+    }
+    Ok(fetch)
+}
+
 async fn wait_for_refresh(mut rx: watch::Receiver<Option<RefreshResult>>) -> Result<RefreshReport> {
     loop {
         let value = rx.borrow_and_update().clone();
@@ -295,18 +338,21 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Checks, Context, Discussion, Message, Person, PrRole, PrState,
+            ChannelKind, Checks, Context, Discussion, Message, Person, Placement, PrRole, PrState,
             PullRequest, Relations, ReviewDecision, SlackThread, Staging, StatusCategory, ThreadId,
             Ticket, TicketKey,
         },
         store::Store,
-        sync::{ContextSource, PullRequestRef, SourceFetch, SyncService},
+        sync::{ContextSource, PullRequestRef, SourceFetch, SyncService, TicketFetcher},
     };
     use claims::{assert_ok, assert_some, assert_some_eq};
     use jiff::Timestamp;
     use std::{
         future::{Future, pending, ready},
-        sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+        sync::{
+            Mutex as StdMutex,
+            atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+        },
         time::Instant,
     };
     use tempfile::{TempDir, tempdir};
@@ -329,6 +375,8 @@ mod tests {
             updated_at: at,
             discussion: Discussion::default(),
             relations: Relations::default(),
+            not_mine: false,
+            unavailable: None,
         })
     }
 
@@ -390,6 +438,113 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Reads every key it is asked for as someone else's ticket, unless it fails
+    struct FakeFetcher {
+        asked: Arc<StdMutex<Vec<Vec<String>>>>,
+        fails: bool,
+    }
+
+    impl TicketFetcher for FakeFetcher {
+        fn fetch_tickets(
+            &self,
+            keys: &[TicketKey],
+        ) -> impl Future<Output = std::result::Result<Vec<Ticket>, SourceError>> + Send {
+            let asked = keys.iter().map(|key| key.as_str().to_owned()).collect();
+            self.asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(asked);
+            let tickets = keys
+                .iter()
+                .map(|key| {
+                    let Context::Ticket(mut ticket) =
+                        ticket(key.as_str(), "Added", Timestamp::UNIX_EPOCH)
+                    else {
+                        panic!("ticket() builds a ticket");
+                    };
+                    ticket.not_mine = true;
+                    ticket
+                })
+                .collect();
+            ready(if self.fails {
+                Err(SourceError::new("Jira is down"))
+            } else {
+                Ok(tickets)
+            })
+        }
+    }
+
+    /// Refreshes Jira, which returns OPS-1, with OPS-1 and OPS-9 added by hand
+    /// and a pull request only moved
+    async fn refresh_with_added(fails: bool) -> (Vec<Vec<String>>, RefreshReport) {
+        let (_dir, store) = temp_store().await;
+        let at = ts("2026-12-11T10:00:00Z");
+        let added = Placement {
+            target: None,
+            added_at: Some(at),
+        };
+        for key in ["ticket:OPS-9", "ticket:OPS-1"] {
+            assert_ok!(store.set_placement(key, &added).await);
+        }
+        let moved = Placement {
+            target: None,
+            added_at: None,
+        };
+        assert_ok!(store.set_placement("ticket:OPS-5", &moved).await);
+        let asked = Arc::new(StdMutex::new(Vec::new()));
+        let service = assert_ok!(
+            SyncService::builder(store)
+                .with_clock(move || at)
+                .with_source(FakeSource(
+                    Source::Jira,
+                    FakeBehavior::Ok(SourceFetch::contexts(vec![ticket("OPS-1", "T1", at)])),
+                ))
+                .with_ticket_fetcher(FakeFetcher {
+                    asked: Arc::clone(&asked),
+                    fails,
+                })
+                .build()
+                .await
+        );
+
+        let report = assert_ok!(service.refresh_source(Source::Jira).await);
+        let asked = asked.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        (asked, report)
+    }
+
+    #[tokio::test]
+    async fn jira_refresh_reads_added_tickets_it_did_not_return() {
+        let (asked, report) = refresh_with_added(false).await;
+
+        assert_eq!(asked, [["OPS-9"]]);
+        let mut keys: Vec<&str> = report
+            .snapshot
+            .threads
+            .iter()
+            .flat_map(|thread| &thread.contexts)
+            .filter_map(|entry| match &entry.context {
+                Context::Ticket(ticket) => Some(ticket.key.as_str()),
+                _ => None,
+            })
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["OPS-1", "OPS-9"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_of_added_tickets_fails_the_jira_refresh() {
+        let (_, report) = refresh_with_added(true).await;
+
+        assert_some_eq!(
+            report.outcomes.get(&Source::Jira),
+            &SourceOutcome::Failed {
+                error: "Jira is down".to_owned(),
+                retry_after: None,
+            }
+        );
+        assert_eq!(report.snapshot.threads.len(), 0);
     }
 
     async fn temp_store() -> (TempDir, Store) {

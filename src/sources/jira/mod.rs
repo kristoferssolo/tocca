@@ -5,8 +5,8 @@
 //! account email and a classic API token (basic auth), so it acts with that
 //! account's project permissions:
 //!
-//! - `POST /rest/api/3/search/jql` needs *Browse projects*.
-//! - `GET /rest/api/3/issue/{key}` needs *Browse projects*.
+//! - `POST /rest/api/3/search/jql` and `GET /rest/api/3/issue/{key}` need
+//!   *Browse projects*. `GET /rest/api/3/myself` needs only a signed-in account.
 //! - `GET` and `POST /rest/api/3/issue/{key}/transitions` need *Browse
 //!   projects* and *Transition issues*. Without the latter, Jira lists no
 //!   transitions, which surfaces as [`JiraError::NoMatchingTransition`] with
@@ -27,17 +27,20 @@ use crate::{
     domain::{LinkType, Ticket, TicketKey},
     sources::jira::{
         links::{IssueLinkTypes, LinkRequest, ParentRequest},
-        search::{SEARCH_PATH, SearchPage, SearchRequest},
+        search::{Issue, Myself, SEARCH_PATH, SearchPage, SearchRequest},
         transitions::{IssueStatus, Transition, TransitionRequest, Transitions},
     },
 };
+use dioxus::logger::tracing::warn;
 use jiff::Timestamp;
 use reqwest::{
-    Client, RequestBuilder, Response, Url,
+    Client, RequestBuilder, Response, StatusCode, Url,
     header::{ACCEPT, RETRY_AFTER},
 };
 use serde::de::DeserializeOwned;
-use std::{fmt, time::Duration};
+use std::{fmt, sync::OnceLock, time::Duration};
+
+const MYSELF_PATH: &str = "/rest/api/3/myself";
 
 /// A whole search can take several requests, but no single one should hang.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,6 +56,8 @@ pub struct JiraClient {
     site: String,
     email: String,
     api_token: String,
+    /// The signed-in account's id, read once from `/myself`
+    account_id: OnceLock<String>,
 }
 
 impl JiraClient {
@@ -86,6 +91,7 @@ impl JiraClient {
             site: site.as_str().trim_end_matches('/').to_owned(),
             email: email.into(),
             api_token: api_token.into(),
+            account_id: OnceLock::new(),
         }
     }
 
@@ -98,17 +104,100 @@ impl JiraClient {
     ///
     /// Returns a [`JiraError`] if a request fails or its page cannot be decoded.
     pub async fn assigned_tickets(&self, done_within_days: u32) -> Result<Vec<Ticket>, JiraError> {
-        let jql = search::assigned_jql(done_within_days);
+        self.search(&search::assigned_jql(done_within_days), None)
+            .await
+    }
+
+    /// The tickets `keys`, whoever they are assigned to, in the order of
+    /// `keys`. A ticket that is not the account's own is marked
+    /// [`Ticket::not_mine`]. A key that does not exist or that the account may
+    /// not see comes back as a placeholder with [`Ticket::unavailable`] set.
+    ///
+    /// One search reads them all. Jira rejects a search that names a missing
+    /// key, so then each ticket is read on its own.
+    ///
+    /// # Errors
+    ///
+    /// Any [`JiraError`] from a request other than a missing or hidden key.
+    pub async fn tickets(&self, keys: &[TicketKey]) -> Result<Vec<Ticket>, JiraError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let me = self.account_id().await?;
+        let found = match self.search(&search::keys_jql(keys), Some(me)).await {
+            Ok(found) => found,
+            Err(JiraError::Status {
+                status: StatusCode::BAD_REQUEST,
+                ..
+            }) => {
+                let mut found = Vec::with_capacity(keys.len());
+                for key in keys {
+                    let path = search::issue_path(key);
+                    let issue: Issue =
+                        match self.send_for_json(self.http.get(self.url(&path))).await {
+                            Ok(issue) => issue,
+                            Err(JiraError::NotFound(_) | JiraError::Forbidden(_)) => continue,
+                            Err(error) => return Err(error),
+                        };
+                    match search::ticket(&self.site, issue, Some(me)) {
+                        Ok(ticket) => found.push(ticket),
+                        Err(error) => {
+                            warn!(
+                                issue_key = key.as_str(),
+                                ?error,
+                                "Skipping malformed Jira issue"
+                            );
+                        }
+                    }
+                }
+                found
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(keys
+            .iter()
+            .map(|key| {
+                found
+                    .iter()
+                    .find(|ticket| ticket.key == *key)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        search::unavailable(
+                            &self.site,
+                            key.clone(),
+                            format!(
+                                "Jira did not return {key}. It may not exist, or this account \
+                                 may not see it."
+                            ),
+                        )
+                    })
+            })
+            .collect())
+    }
+
+    /// The signed-in account's id, asked of Jira once
+    async fn account_id(&self) -> Result<&str, JiraError> {
+        if let Some(id) = self.account_id.get() {
+            return Ok(id);
+        }
+        let myself: Myself = self
+            .send_for_json(self.http.get(self.url(MYSELF_PATH)))
+            .await?;
+        Ok(self.account_id.get_or_init(|| myself.account_id))
+    }
+
+    /// Every page of the search `jql`, read as the account `me` when given
+    async fn search(&self, jql: &str, me: Option<&str>) -> Result<Vec<Ticket>, JiraError> {
         let mut tickets = Vec::new();
         let mut next_page_token: Option<String> = None;
         loop {
-            let request = SearchRequest::new(&jql, next_page_token.as_deref());
+            let request = SearchRequest::new(jql, next_page_token.as_deref());
             let page: SearchPage = self
                 .send_for_json(self.http.post(self.url(SEARCH_PATH)).json(&request))
                 .await?;
             next_page_token = page.next_page_token().map(str::to_owned);
             tickets.reserve(page.issue_count());
-            tickets.extend(page.into_tickets(&self.site));
+            tickets.extend(page.into_tickets(&self.site, me));
             if next_page_token.is_none() {
                 return Ok(tickets);
             }
@@ -816,5 +905,154 @@ mod tests {
             client(&server).assigned_tickets(14).await,
             Err(JiraError::Decode(_))
         );
+    }
+
+    fn keys(raw: &[&str]) -> Vec<TicketKey> {
+        raw.iter()
+            .map(|key| assert_some!(TicketKey::parse(key)))
+            .collect()
+    }
+
+    async fn mount_myself(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/myself"))
+            .and(header("authorization", BASIC_AUTH))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "accountId": "557058:me" })),
+            )
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    fn summary(ticket: &Ticket) -> (&str, bool, Option<&str>) {
+        (
+            ticket.key.as_str(),
+            ticket.not_mine,
+            ticket.unavailable.as_deref(),
+        )
+    }
+
+    const MISSING: &str =
+        "Jira did not return DEMO-7. It may not exist, or this account may not see it.";
+
+    #[rstest]
+    #[tokio::test]
+    async fn tickets_searches_the_keys_and_marks_others_and_missing_ones(
+        #[future(awt)] server: MockServer,
+    ) {
+        mount_myself(&server).await;
+        let mut page = fixture_json("search_page_1.json");
+        page["isLast"] = json!(true);
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/search/jql"))
+            .and(header("authorization", BASIC_AUTH))
+            .and(body_json(json!({
+                "jql": "key in (DEMO-57, DEMO-7, DEMO-42)",
+                "fields": search::FIELDS,
+                "maxResults": 100,
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let requested = keys(&["DEMO-57", "DEMO-7", "DEMO-42"]);
+
+        let tickets = assert_ok!(client.tickets(&requested).await);
+        assert_ok!(client.tickets(&requested).await);
+
+        let summaries: Vec<_> = tickets.iter().map(summary).collect();
+        assert_eq!(
+            summaries,
+            [
+                ("DEMO-57", true, None),
+                ("DEMO-7", true, Some(MISSING)),
+                ("DEMO-42", false, None),
+            ]
+        );
+        assert_eq!(tickets[1].url, format!("{}/browse/DEMO-7", server.uri()));
+        assert!(
+            tickets[2]
+                .discussion
+                .comments
+                .iter()
+                .any(|comment| comment.from_me)
+        );
+    }
+
+    #[rstest]
+    #[case::not_found(404)]
+    #[case::forbidden(403)]
+    #[tokio::test]
+    async fn tickets_reads_each_key_when_the_search_names_a_missing_one(
+        #[future(awt)] server: MockServer,
+        #[case] missing_status: u16,
+    ) {
+        mount_myself(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/search/jql"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "errorMessages": ["An issue with key 'DEMO-7' does not exist for field 'key'."],
+                "errors": {},
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let page = fixture_json("search_page_1.json");
+        let issue = assert_some!(page.pointer("/issues/0")).clone();
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/issue/DEMO-42"))
+            .and(query_param("fields", search::FIELDS.join(",")))
+            .and(header("authorization", BASIC_AUTH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(issue))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/issue/DEMO-7"))
+            .respond_with(
+                ResponseTemplate::new(missing_status)
+                    .set_body_json(fixture_json("error_not_found.json")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let tickets = assert_ok!(client(&server).tickets(&keys(&["DEMO-42", "DEMO-7"])).await);
+
+        let summaries: Vec<_> = tickets.iter().map(summary).collect();
+        assert_eq!(
+            summaries,
+            [("DEMO-42", false, None), ("DEMO-7", true, Some(MISSING))]
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn tickets_fails_when_jira_fails(#[future(awt)] server: MockServer) {
+        mount_myself(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/search/jql"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+
+        assert_matches!(
+            client(&server).tickets(&keys(&["DEMO-42"])).await,
+            Err(JiraError::Status { status, .. }) if status == StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn tickets_sends_nothing_without_keys(#[future(awt)] server: MockServer) {
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        assert_eq!(assert_ok!(client(&server).tickets(&[]).await), []);
     }
 }

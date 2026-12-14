@@ -159,6 +159,7 @@ mod tests {
                 workflow: &WorkflowConfig::default(),
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
+                placements: &HashMap::new(),
             },
             time(20),
         );

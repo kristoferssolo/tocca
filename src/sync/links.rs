@@ -67,7 +67,7 @@ impl SyncService {
         Ok(self.snapshot())
     }
 
-    fn linker(&self) -> Result<Arc<dyn ErasedTicketLinker>> {
+    pub(super) fn linker(&self) -> Result<Arc<dyn ErasedTicketLinker>> {
         self.inner
             .ticket_linker
             .as_ref()
@@ -76,7 +76,7 @@ impl SyncService {
     }
 
     /// Runs one Jira request within the source timeout.
-    async fn call_jira<T>(
+    pub(super) async fn call_jira<T>(
         &self,
         call: impl Future<Output = std::result::Result<T, SourceError>>,
     ) -> Result<T> {
@@ -193,6 +193,8 @@ mod tests {
                 updated_at: Timestamp::UNIX_EPOCH,
                 discussion: Discussion::default(),
                 relations: self.relations(),
+                not_mine: false,
+                unavailable: None,
             })])))
         }
     }

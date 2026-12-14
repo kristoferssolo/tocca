@@ -200,13 +200,16 @@ impl SyncService {
     }
 }
 
-/// Tickets of `thread` that are still to do
+/// The user's tickets of `thread` that are still to do. A ticket added by
+/// hand that is assigned to someone else stays where it is.
 fn tickets_to_start(thread: &Thread) -> Vec<TicketKey> {
     thread
         .contexts
         .iter()
         .filter_map(|context| match &context.context {
-            Context::Ticket(ticket) if ticket.category == StatusCategory::ToDo => {
+            Context::Ticket(ticket)
+                if ticket.category == StatusCategory::ToDo && !ticket.not_mine =>
+            {
                 Some(ticket.key.clone())
             }
             _ => None,
@@ -219,7 +222,8 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Discussion, Message, Person, Relations, SlackThread, ThreadState, Ticket,
+            ChannelKind, Discussion, Message, Person, Relations, SlackThread, ThreadContext,
+            ThreadState, Ticket,
         },
         store::Store,
         sync::{ContextSource, SourceFetch, TicketTransitioner},
@@ -259,6 +263,8 @@ mod tests {
             updated_at: at,
             discussion: Discussion::default(),
             relations: Relations::default(),
+            not_mine: false,
+            unavailable: None,
         })
     }
 
@@ -403,6 +409,36 @@ mod tests {
             .iter()
             .map(|context| (context.turn, context.manual))
             .collect()
+    }
+
+    #[test]
+    fn start_leaves_added_tickets_of_others_alone() {
+        let entry = |context| ThreadContext {
+            context,
+            turn: Turn::New,
+            manual: None,
+            ask: None,
+            placed: None,
+        };
+        let mut theirs = ticket("To Do", ts("2026-12-14T09:00:00Z"));
+        if let Context::Ticket(ticket) = &mut theirs {
+            ticket.key = assert_some!(TicketKey::parse("OPS-8"));
+            ticket.not_mine = true;
+        }
+        let thread = Thread {
+            id: ThreadId::for_ticket(&key()),
+            title: "Rotate callback tokens".to_owned(),
+            project: None,
+            contexts: vec![
+                entry(ticket("To Do", ts("2026-12-14T09:00:00Z"))),
+                entry(theirs),
+            ],
+            state: ThreadState::Todo,
+            actions: Vec::new(),
+            automatic: Vec::new(),
+            updated_at: ts("2026-12-14T09:00:00Z"),
+        };
+        assert_eq!(tickets_to_start(&thread), [key()]);
     }
 
     #[tokio::test]

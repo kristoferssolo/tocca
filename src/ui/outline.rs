@@ -6,7 +6,7 @@ use crate::{
     domain::{Thread, ThreadId, ThreadState},
     ui::{
         AppState, Standup, Starting,
-        detail::{Composer, ContextPanel, StandupPanel},
+        detail::{AddTicketForm, Composer, ContextPanel, StandupPanel},
         icons::{Glyph, Icon},
         time, use_replay,
         view::{self, Groups, SearchQuery, Section, Tab},
@@ -465,29 +465,42 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
         .collect();
     let saved_order: Option<Arc<[String]>> = saved.map(Arc::from);
     let asks = view::asks(&thread);
+    let mut adding = use_signal(|| false);
+    let add_ticket = rsx! {
+        button {
+            r#type: "button",
+            class: if multi { "work-tab work-tab-add" } else { "btn-text text-xs" },
+            aria_expanded: if adding() { "true" } else { "false" },
+            onclick: move |_| adding.toggle(),
+            "Add ticket…"
+        }
+    };
     rsx! {
         div { id: "{id}", class: "work-detail",
             div { class: if multi { "work-inner" },
                 if multi {
-                    div {
-                        role: "tablist",
-                        aria_label: "{thread.title}",
-                        aria_orientation: "vertical",
-                        class: "work-tabs",
-                        for (index, tab) in tabs.iter().enumerate() {
-                            TabButton {
-                                key: "{tab.key}",
-                                thread: thread.id.clone(),
-                                tab: tab.clone(),
-                                dom_id: tab_id(tab),
-                                panel: format!("{id}-panel"),
-                                selected: index == active,
-                                index,
-                                all: Arc::clone(&tab_ids),
-                                saved: saved_order.clone(),
-                                dragging,
+                    div { class: "work-side",
+                        div {
+                            role: "tablist",
+                            aria_label: "{thread.title}",
+                            aria_orientation: "vertical",
+                            class: "work-tabs",
+                            for (index, tab) in tabs.iter().enumerate() {
+                                TabButton {
+                                    key: "{tab.key}",
+                                    thread: thread.id.clone(),
+                                    tab: tab.clone(),
+                                    dom_id: tab_id(tab),
+                                    panel: format!("{id}-panel"),
+                                    selected: index == active,
+                                    index,
+                                    all: Arc::clone(&tab_ids),
+                                    saved: saved_order.clone(),
+                                    dragging,
+                                }
                             }
                         }
+                        {add_ticket.clone()}
                     }
                 }
                 div { class: "min-w-0",
@@ -517,6 +530,12 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                             }
                             MarkButtons { id: thread.id.clone(), state: thread.state }
                         }
+                        if !multi {
+                            {add_ticket}
+                        }
+                    }
+                    if adding() {
+                        AddTicketForm { thread: Arc::clone(&thread), adding }
                     }
                     StartFailure { id: thread.id.clone() }
                 }

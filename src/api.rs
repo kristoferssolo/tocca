@@ -283,6 +283,61 @@ pub async fn add_relation(
         .map_err(ServerFnError::new)
 }
 
+/// Adds the Jira ticket `ticket`, as the user typed it, to the work item
+/// `thread`, whoever the ticket is assigned to. With `link`, also links the
+/// item's ticket to it in Jira with the "Relates" type.
+///
+/// # Errors
+///
+/// Fails for a key that does not parse, when Jira does not return the
+/// ticket or refuses the link, or when the work item is gone. Nothing
+/// changes here then.
+#[post("/api/threads/tickets")]
+pub async fn add_ticket(
+    thread: ThreadId,
+    ticket: String,
+    link: bool,
+) -> Result<Inbox, ServerFnError> {
+    backend::shared()
+        .await
+        .add_ticket(&thread, &ticket, link)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Moves the context `context`, a [`crate::domain::Context::key`], into the
+/// work item `thread`, or into a work item of its own for `None`
+///
+/// # Errors
+///
+/// Fails when the context or work item is gone, or the move cannot be saved.
+#[post("/api/contexts/move")]
+pub async fn move_context(
+    context: String,
+    thread: Option<ThreadId>,
+) -> Result<Inbox, ServerFnError> {
+    backend::shared()
+        .await
+        .move_context(&context, thread.as_ref())
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Takes back how the user placed the context `context`: a moved one goes
+/// back where tocca groups it, and an added ticket leaves
+///
+/// # Errors
+///
+/// Fails when the change cannot be saved.
+#[post("/api/contexts/placement/clear")]
+pub async fn clear_placement(context: String) -> Result<Inbox, ServerFnError> {
+    backend::shared()
+        .await
+        .clear_placement(&context)
+        .await
+        .map_err(ServerFnError::new)
+}
+
 /// Drafts a standup update from the inbox with the Claude CLI
 ///
 /// # Errors

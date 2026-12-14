@@ -14,6 +14,7 @@ mod builder;
 mod error;
 mod links;
 mod local;
+mod placements;
 mod polling;
 mod refresh;
 mod snooze;
@@ -33,8 +34,8 @@ pub use crate::sync::{
     error::{Result, SourceError, SyncError},
     polling::{PollConfig, PollHandle},
     source::{
-        ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceFetch, TicketLinker,
-        TicketTransitioner,
+        ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceFetch, TicketFetcher,
+        TicketLinker, TicketTransitioner,
     },
     state::{InboxSnapshot, InboxSubscription},
 };
@@ -43,7 +44,8 @@ use crate::{
     sync::{
         refresh::RefreshSlot,
         source::{
-            ErasedContextSource, ErasedReviewSharer, ErasedTicketLinker, ErasedTicketTransitioner,
+            ErasedContextSource, ErasedReviewSharer, ErasedTicketFetcher, ErasedTicketLinker,
+            ErasedTicketTransitioner,
         },
         state::{CachedInputs, RebuildConfig},
     },
@@ -123,6 +125,7 @@ struct SyncServiceInner {
     sources: BTreeMap<Source, Arc<dyn ErasedContextSource>>,
     ticket_transitioner: Option<Arc<dyn ErasedTicketTransitioner>>,
     ticket_linker: Option<Arc<dyn ErasedTicketLinker>>,
+    ticket_fetcher: Option<Arc<dyn ErasedTicketFetcher>>,
     review_sharer: Option<Arc<dyn ErasedReviewSharer>>,
     clock: Arc<ClockFn>,
     state: StdMutex<CachedInputs>,
@@ -291,6 +294,8 @@ mod tests {
             updated_at: at,
             discussion: Discussion::default(),
             relations: Relations::default(),
+            not_mine: false,
+            unavailable: None,
         });
         let pr = Context::PullRequest(PullRequest {
             repo: "acme/api".to_owned(),

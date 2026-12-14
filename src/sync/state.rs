@@ -1,7 +1,7 @@
 use crate::{
     domain::{
-        Context, ContextMark, ContextStatus, Mark, Note, NoteId, PullRequest, StatusCategory,
-        Thread, ThreadId, ThreadState, TicketKey, Turn,
+        Context, ContextMark, ContextStatus, Mark, Note, NoteId, Placement, PullRequest,
+        StatusCategory, Thread, ThreadId, ThreadState, Ticket, TicketKey, Turn,
     },
     engine::{Input, WorkflowConfig, build_threads, incoming_at, slack_turn},
     store::{Source, Store, SyncState},
@@ -98,6 +98,7 @@ pub(super) struct CachedInputs {
     context_marks: HashMap<String, ContextMark>,
     shared_for_review: HashSet<ThreadId>,
     auto_transitions: HashMap<TicketKey, Timestamp>,
+    placements: HashMap<String, Placement>,
     sync_states: HashMap<Source, SyncState>,
     dirty_threads: bool,
 }
@@ -124,9 +125,23 @@ impl CachedInputs {
             context_marks: loaded.context_marks,
             shared_for_review,
             auto_transitions: loaded.auto_transitions,
+            placements: loaded.placements,
             sync_states: loaded.sync_states,
             dirty_threads: false,
         })
+    }
+
+    /// The tickets the user added by hand, which Jira refreshes read, in key
+    /// order so unchanged results compare equal
+    pub(super) fn added_ticket_keys(&self) -> Vec<TicketKey> {
+        let mut keys: Vec<_> = self
+            .placements
+            .iter()
+            .filter(|(_, placement)| placement.added_at.is_some())
+            .filter_map(|(key, _)| TicketKey::parse(key.strip_prefix("ticket:")?))
+            .collect();
+        keys.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+        keys
     }
 
     /// Derive the current sorted thread list from in-memory inputs
@@ -142,6 +157,7 @@ impl CachedInputs {
                 workflow: &config.workflow,
                 auto_transitions: &self.auto_transitions,
                 auto_settle_on_merge: config.auto_settle_on_merge,
+                placements: &self.placements,
             },
             now,
         )
@@ -364,6 +380,40 @@ impl CachedInputs {
         !self.context_marks.is_empty()
     }
 
+    pub(super) fn placement(&self, context_key: &str) -> Option<&Placement> {
+        self.placements.get(context_key)
+    }
+
+    pub(super) fn set_placement(&mut self, context_key: String, placement: Placement) {
+        self.dirty_threads = true;
+        self.placements.insert(context_key, placement);
+    }
+
+    pub(super) fn remove_placement(&mut self, context_key: &str) {
+        if self.placements.remove(context_key).is_some() {
+            self.dirty_threads = true;
+        }
+    }
+
+    /// The cached Jira tickets with `ticket` in place of the one with its key,
+    /// or added after them
+    pub(super) fn jira_contexts_with(&self, ticket: &Ticket) -> Vec<Context> {
+        let mut contexts: Vec<Context> = self
+            .contexts
+            .iter()
+            .filter(|context| context_source(context) == Some(Source::Jira))
+            .cloned()
+            .collect();
+        upsert_ticket(&mut contexts, ticket.clone());
+        contexts
+    }
+
+    /// Puts `ticket` in place of the cached ticket with its key, or adds it
+    pub(super) fn upsert_ticket(&mut self, ticket: Ticket) {
+        self.dirty_threads = true;
+        upsert_ticket(&mut self.contexts, ticket);
+    }
+
     pub(super) fn remove_context_mark(&mut self, context_key: &str) -> bool {
         let removed = self.context_marks.remove(context_key).is_some();
         if removed {
@@ -561,6 +611,16 @@ const fn source_bit(source: Source) -> u8 {
     }
 }
 
+fn upsert_ticket(contexts: &mut Vec<Context>, ticket: Ticket) {
+    let cached = contexts
+        .iter_mut()
+        .find(|context| matches!(context, Context::Ticket(cached) if cached.key == ticket.key));
+    match cached {
+        Some(cached) => *cached = Context::Ticket(ticket),
+        None => contexts.push(Context::Ticket(ticket)),
+    }
+}
+
 const fn context_source(context: &Context) -> Option<Source> {
     match context {
         Context::Ticket(_) => Some(Source::Jira),
@@ -600,6 +660,8 @@ mod tests {
             updated_at: at,
             discussion: Discussion::default(),
             relations: Relations::default(),
+            not_mine: false,
+            unavailable: None,
         })
     }
 
@@ -709,6 +771,7 @@ mod tests {
             context_marks: HashMap::new(),
             shared_for_review: HashSet::new(),
             auto_transitions: HashMap::new(),
+            placements: HashMap::new(),
             sync_states: HashMap::new(),
             dirty_threads: false,
         };
@@ -773,6 +836,7 @@ mod tests {
             context_marks: HashMap::new(),
             shared_for_review: HashSet::new(),
             auto_transitions: HashMap::new(),
+            placements: HashMap::new(),
             sync_states: HashMap::new(),
             dirty_threads: false,
         };

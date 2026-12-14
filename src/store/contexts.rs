@@ -233,6 +233,8 @@ mod tests {
             updated_at: ts("2026-04-08T10:00:00Z"),
             discussion: Discussion::default(),
             relations: Relations::default(),
+            not_mine: false,
+            unavailable: None,
         })
     }
 

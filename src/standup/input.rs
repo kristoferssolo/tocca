@@ -249,10 +249,13 @@ mod tests {
                     updated_at,
                     discussion: Discussion::default(),
                     relations: Relations::default(),
+                    not_mine: false,
+                    unavailable: None,
                 }),
                 turn: Turn::Mine,
                 manual: None,
                 ask: None,
+                placed: None,
             }],
             state: ThreadState::Inbox,
             actions: Vec::new(),
@@ -380,6 +383,7 @@ mod tests {
             turn,
             manual: None,
             ask: None,
+            placed: None,
         }
     }
 
@@ -441,6 +445,7 @@ mod tests {
             turn: Turn::Done,
             manual: None,
             ask: None,
+            placed: None,
         });
         let input = build_input(slice::from_ref(&thread), &window, THRESHOLD);
         let data = include_str!("../../tests/fixtures/standup/prompt-data.txt");

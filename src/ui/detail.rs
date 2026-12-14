@@ -4,15 +4,15 @@
 use crate::{
     api::{self, StandupDraft},
     domain::{
-        Action, Context, ContextStatus, Discussion, Message, Note, SlackThread, StatusCategory,
-        Thread, ThreadId, TicketKey, Turn,
+        Action, Context, ContextStatus, Discussion, Message, Note, Placed, SlackThread,
+        StatusCategory, Thread, ThreadId, TicketKey, Turn,
     },
     mrkdwn::{self, Block, Span},
     ui::{
         AppState, Standup, error_message,
         icons::{Glyph, Icon},
         time,
-        view::{self, ContextIcon, LinkForm, RelationChoice, RelationRow},
+        view::{self, ContextIcon, LinkForm, MoveTarget, RelationChoice, RelationRow, TicketForm},
     },
 };
 use dioxus::prelude::*;
@@ -29,14 +29,33 @@ pub fn ContextPanel(
     show_icon: bool,
 ) -> Element {
     let linking = use_signal(|| false);
+    let moving = use_signal(|| false);
     let Some(thread_context) = thread.contexts.get(index) else {
         return rsx! {};
     };
     let context = &thread_context.context;
     let icon = ContextIcon::for_context(context);
+    let placed = thread_context.placed;
+    let move_form = moving().then(|| {
+        rsx! {
+            MoveForm {
+                from: thread.id.clone(),
+                context_key: context_key.clone(),
+                moving,
+            }
+        }
+    });
     if let Context::Note(note) = context {
         return rsx! {
-            NoteRow { icon, note: note.clone(), show_icon }
+            NoteRow {
+                icon,
+                note: note.clone(),
+                show_icon,
+                placed,
+                context_key,
+                moving,
+            }
+            {move_form}
         };
     }
     let header = rsx! {
@@ -50,21 +69,29 @@ pub fn ContextPanel(
             done: thread_context.turn == Turn::Done,
             action: view::context_action(context, &thread.actions).cloned(),
             show_icon,
-            linking: matches!(context, Context::Ticket(_)).then_some(linking),
+            linking: matches!(context, Context::Ticket(ticket) if ticket.unavailable.is_none())
+                .then_some(linking),
+            placed,
+            moving,
         }
+        {move_form}
     };
     match context {
         Context::Ticket(ticket) => rsx! {
             div {
                 {header}
-                if linking() {
-                    AddLinkForm { ticket: ticket.key.clone(), linking }
-                }
-                TicketRelations { rows: view::relation_rows(&ticket.relations) }
-                TicketDiscussion {
-                    discussion: ticket.discussion.clone(),
-                    url: ticket.url.clone(),
-                    fold_key: context_key,
+                if let Some(reason) = &ticket.unavailable {
+                    p { class: "link-problem", "{reason}" }
+                } else {
+                    if linking() {
+                        AddLinkForm { ticket: ticket.key.clone(), linking }
+                    }
+                    TicketRelations { rows: view::relation_rows(&ticket.relations) }
+                    TicketDiscussion {
+                        discussion: ticket.discussion.clone(),
+                        url: ticket.url.clone(),
+                        fold_key: context_key,
+                    }
                 }
             }
         },
@@ -270,10 +297,17 @@ fn TicketRelations(rows: Vec<RelationRow>) -> Element {
     }
 }
 
-/// A note with Edit and Delete on hover; Edit swaps the text for an input
-/// that saves on Enter and cancels on Escape.
+/// A note with Edit, Delete, and Move… on hover; Edit swaps the text for
+/// an input that saves on Enter and cancels on Escape.
 #[component]
-fn NoteRow(icon: ContextIcon, note: Note, show_icon: bool) -> Element {
+fn NoteRow(
+    icon: ContextIcon,
+    note: Note,
+    show_icon: bool,
+    placed: Option<Placed>,
+    context_key: String,
+    moving: Signal<bool>,
+) -> Element {
     let state = use_context::<AppState>();
     let mut draft = use_signal(|| None::<String>);
     let day = time::day(
@@ -325,6 +359,7 @@ fn NoteRow(icon: ContextIcon, note: Note, show_icon: bool) -> Element {
                         onclick: move |_| state.delete_note(delete_id.clone()),
                         "Delete"
                     }
+                    PlacementButtons { context_key, placed, moving }
                 }
             }
             span { class: "text-xs", "{day}" }
@@ -347,9 +382,14 @@ fn ContextHeader(
     show_icon: bool,
     /// Opens the add-link form, for a ticket
     linking: Option<Signal<bool>>,
+    /// How the user placed the context by hand, if they did
+    placed: Option<Placed>,
+    /// Opens the move form
+    moving: Signal<bool>,
 ) -> Element {
     let state = use_context::<AppState>();
     let pending = action.is_some() && *state.pending_action.read() == action;
+    let placement_key = context_key.clone();
     rsx! {
         div { class: "flex min-h-[28px] flex-wrap items-center gap-x-2 gap-y-1 pt-3 text-xs text-muted",
             if show_icon {
@@ -394,6 +434,261 @@ fn ContextHeader(
                     "Add link…"
                 }
             }
+            PlacementButtons { context_key: placement_key, placed, moving }
+        }
+    }
+}
+
+/// Move… for any context, and Remove for a ticket the user added or Back
+/// to automatic for a context they moved
+#[component]
+fn PlacementButtons(context_key: String, placed: Option<Placed>, moving: Signal<bool>) -> Element {
+    let state = use_context::<AppState>();
+    let mut moving = moving;
+    let (undo, tip) = match placed {
+        Some(Placed::Added) => (Some("Remove"), "Take this ticket out of the work item"),
+        Some(Placed::Moved) => (Some("Back to automatic"), "Group it the way tocca would"),
+        None => (None, ""),
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn-text text-xs",
+            aria_expanded: if moving() { "true" } else { "false" },
+            onclick: move |_| moving.toggle(),
+            "Move…"
+        }
+        if let Some(undo) = undo {
+            button {
+                r#type: "button",
+                class: "btn-text text-xs",
+                "data-tip": tip,
+                onclick: move |_| state.clear_placement(context_key.clone()),
+                "{undo}"
+            }
+        }
+    }
+}
+
+/// Picks the work item a context moves to: its own, or another open one
+/// found by typing part of its title, project, or ticket key. Enter takes
+/// the first match and Escape closes.
+#[component]
+fn MoveForm(from: ThreadId, context_key: String, moving: Signal<bool>) -> Element {
+    let state = use_context::<AppState>();
+    let mut query = use_signal(String::new);
+    let threads = use_memo(move || Arc::clone(&state.inbox.read().threads));
+    let targets = view::move_targets(&threads.read(), &from, &query.read());
+    rsx! {
+        MoveFields {
+            query: query(),
+            own: from.as_str() != context_key,
+            targets,
+            onquery: move |text| query.set(text),
+            onchoose: move |target| {
+                state.move_context(context_key.clone(), target);
+                moving.set(false);
+            },
+            oncancel: move |()| moving.set(false),
+        }
+    }
+}
+
+/// The move form's filter and the work items it finds. Choosing `None`
+/// picks the context's own item.
+#[component]
+fn MoveFields(
+    query: String,
+    own: bool,
+    targets: Vec<MoveTarget>,
+    onquery: EventHandler<String>,
+    onchoose: EventHandler<Option<ThreadId>>,
+    oncancel: EventHandler<()>,
+) -> Element {
+    let first = targets.first().map(|target| target.id.clone());
+    let nothing_found = targets.is_empty() && !query.trim().is_empty();
+    rsx! {
+        div { class: "link-form",
+            input {
+                class: "move-filter",
+                r#type: "text",
+                aria_label: "Find a work item",
+                placeholder: "Find a work item",
+                spellcheck: "false",
+                autocomplete: "off",
+                autofocus: true,
+                value: "{query}",
+                oninput: move |event| onquery.call(event.value()),
+                onkeydown: move |event| match event.key() {
+                    Key::Enter => {
+                        if let Some(first) = first.clone() {
+                            onchoose.call(Some(first));
+                        }
+                    }
+                    Key::Escape => oncancel.call(()),
+                    _ => {}
+                },
+            }
+            button {
+                r#type: "button",
+                class: "btn-text text-xs",
+                onclick: move |_| oncancel.call(()),
+                "Cancel"
+            }
+        }
+        ul { class: "move-targets",
+            if own {
+                li {
+                    button {
+                        r#type: "button",
+                        class: "move-target",
+                        onclick: move |_| onchoose.call(None),
+                        "Own item"
+                    }
+                }
+            }
+            for target in targets {
+                li { key: "{target.id}",
+                    button {
+                        r#type: "button",
+                        class: "move-target",
+                        onclick: {
+                            let id = target.id;
+                            move |_| onchoose.call(Some(id.clone()))
+                        },
+                        span { class: "min-w-0 truncate", "{target.title}" }
+                        if let Some(project) = &target.project {
+                            span { class: "text-muted", "{project}" }
+                        }
+                    }
+                }
+            }
+            if nothing_found {
+                li { class: "text-muted", "No open work item matches" }
+            }
+        }
+    }
+}
+
+/// Adds a Jira ticket to the work item by its key, whoever it is assigned
+/// to, then closes. "Also link in Jira" shows when the item has a ticket and
+/// the site has a Relates link type. A failure stays in the form with the
+/// typed key.
+#[component]
+pub fn AddTicketForm(thread: Arc<Thread>, adding: Signal<bool>) -> Element {
+    let state = use_context::<AppState>();
+    let has_ticket = thread.ticket_key().is_some();
+    let types = use_resource(move || async move {
+        if !has_ticket {
+            return Ok(Vec::new());
+        }
+        api::jira_link_types().await
+    });
+    let mut form = use_signal(TicketForm::default);
+    let can_link = matches!(&*types.read(), Some(Ok(types)) if view::can_link_added(types));
+    let id = thread.id.clone();
+    let submit = use_callback(move |()| {
+        let Some(key) = form.write().submit() else {
+            return;
+        };
+        let link = can_link && form.peek().link;
+        let id = id.clone();
+        spawn(async move {
+            match api::add_ticket(id, key.to_string(), link).await {
+                Ok(inbox) => {
+                    state.finish(Ok(inbox));
+                    adding.set(false);
+                }
+                Err(error) => form.write().fail(error_message(&error)),
+            }
+        });
+    });
+    rsx! {
+        TicketFields {
+            id: format!("add-ticket-{}", thread.id),
+            form: form(),
+            can_link,
+            oninput: move |input| form.write().edit(input),
+            onlink: move |link| form.write().link = link,
+            onsubmit: move |()| submit.call(()),
+            oncancel: move |()| {
+                if !form.peek().sending() {
+                    adding.set(false);
+                }
+            },
+        }
+    }
+}
+
+/// The add-ticket form's fields for one state of [`TicketForm`].
+#[component]
+fn TicketFields(
+    id: String,
+    form: TicketForm,
+    can_link: bool,
+    oninput: EventHandler<String>,
+    onlink: EventHandler<bool>,
+    onsubmit: EventHandler<()>,
+    oncancel: EventHandler<()>,
+) -> Element {
+    let sending = form.sending();
+    let problem = form.problem().map(ToOwned::to_owned);
+    let problem_id = format!("{id}-problem");
+    let invalid = problem.is_some().then_some("true");
+    let described_by = problem.is_some().then(|| problem_id.clone());
+    rsx! {
+        div { class: "link-form",
+            input {
+                class: "link-key",
+                r#type: "text",
+                aria_label: "Ticket key",
+                aria_invalid: invalid,
+                aria_describedby: described_by,
+                placeholder: "OPS-123",
+                spellcheck: "false",
+                autocomplete: "off",
+                autofocus: true,
+                disabled: sending,
+                value: "{form.input}",
+                oninput: move |event| oninput.call(event.value()),
+                onkeydown: move |event| match event.key() {
+                    Key::Enter => onsubmit.call(()),
+                    Key::Escape => oncancel.call(()),
+                    _ => {}
+                },
+            }
+            if can_link {
+                label { class: "flex items-center gap-1.5 text-muted",
+                    input {
+                        r#type: "checkbox",
+                        checked: form.link,
+                        disabled: sending,
+                        onchange: move |event| onlink.call(event.checked()),
+                    }
+                    "Also link in Jira"
+                }
+            }
+            button {
+                r#type: "button",
+                class: "btn btn-primary btn-small",
+                disabled: sending,
+                onclick: move |_| onsubmit.call(()),
+                if sending {
+                    "Adding…"
+                } else {
+                    "Add ticket"
+                }
+            }
+            button {
+                r#type: "button",
+                class: "btn-text text-xs",
+                disabled: sending,
+                onclick: move |_| oncancel.call(()),
+                "Cancel"
+            }
+        }
+        if let Some(problem) = problem {
+            p { id: problem_id, class: "link-problem", role: "alert", "{problem}" }
         }
     }
 }

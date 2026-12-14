@@ -172,6 +172,7 @@ fn legacy_hold_flags(at: Clock) -> Thread {
             turn: Turn::Done,
             manual: None,
             ask: None,
+            placed: None,
         }],
         ThreadState::Settled {
             at: at.hours_ago(48),
@@ -194,6 +195,7 @@ fn statement_dates(at: Clock, key: &TicketKey) -> Thread {
             turn: Turn::Done,
             manual: None,
             ask: None,
+            placed: None,
         }],
         ThreadState::Settled {
             at: at.hours_ago(72),
@@ -316,6 +318,7 @@ fn payment_holds(at: Clock, key: &TicketKey) -> Option<Thread> {
                     turn: Turn::Done,
                     manual: None,
                     ask: None,
+                    placed: None,
                 },
             ],
             ThreadState::Inbox,
@@ -423,6 +426,7 @@ fn invoice_footer(at: Clock, key: &TicketKey) -> Thread {
                     turn: Turn::Done,
                     manual: None,
                     ask: None,
+                    placed: None,
                 },
             ],
             ThreadState::Inbox,

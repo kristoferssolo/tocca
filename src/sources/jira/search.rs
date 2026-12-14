@@ -17,11 +17,10 @@ use std::fmt;
 
 pub const SEARCH_PATH: &str = "/rest/api/3/search/jql";
 
-/// The issue fields [`ticket`] reads. Every issue the search returns is
-/// assigned to the user, so the assignee tells their own comments apart.
-/// `parent`, `subtasks`, and `issuelinks` carry the related tickets' key,
-/// summary, and status, so they need no requests of their own.
-const FIELDS: [&str; 9] = [
+/// The issue fields [`ticket`] reads. `assignee` tells whether a ticket is
+/// the user's. `parent`, `subtasks`, and `issuelinks` carry the related
+/// tickets' key, summary, and status, so they need no requests of their own.
+pub const FIELDS: [&str; 9] = [
     "summary",
     "status",
     "updated",
@@ -47,6 +46,25 @@ pub fn assigned_jql(done_within_days: u32) -> String {
         "assignee = currentUser() AND (statusCategory != Done OR \
          statusCategoryChangedDate >= -{done_within_days}d) ORDER BY updated DESC"
     )
+}
+
+/// The issues `keys`. Ticket keys hold only letters, digits, and one dash,
+/// so they need no quoting.
+pub fn keys_jql(keys: &[TicketKey]) -> String {
+    let mut jql = "key in (".to_owned();
+    for (index, key) in keys.iter().enumerate() {
+        if index > 0 {
+            jql.push_str(", ");
+        }
+        jql.push_str(key.as_str());
+    }
+    jql.push(')');
+    jql
+}
+
+/// Path of `GET /rest/api/3/issue/{key}` with the fields [`ticket`] reads
+pub fn issue_path(key: &TicketKey) -> String {
+    format!("/rest/api/3/issue/{key}?fields={}", FIELDS.join(","))
 }
 
 /// Body of `POST /rest/api/3/search/jql`. The first page has no token.
@@ -97,8 +115,14 @@ impl SearchPage {
         self.next_page_token.as_deref()
     }
 
-    /// Converts valid issues to tickets and warns about skipped issues
-    pub fn into_tickets(self, site: &str) -> impl Iterator<Item = Ticket> {
+    /// Converts valid issues to tickets and warns about skipped issues.
+    /// `me` is the user's account id, or `None` when every issue is assigned
+    /// to the user.
+    pub fn into_tickets<'a>(
+        self,
+        site: &'a str,
+        me: Option<&'a str>,
+    ) -> impl Iterator<Item = Ticket> + 'a {
         #[derive(Deserialize)]
         struct IssueKey<'a> {
             key: Option<&'a str>,
@@ -107,7 +131,7 @@ impl SearchPage {
         self.issues.into_iter().filter_map(move |raw| {
             let result = serde_json::from_str::<Issue>(raw.get())
                 .map_err(JiraError::Decode)
-                .and_then(|issue| ticket(site, issue));
+                .and_then(|issue| ticket(site, issue, me));
             match result {
                 Ok(ticket) => Some(ticket),
                 Err(error) => {
@@ -123,7 +147,7 @@ impl SearchPage {
 }
 
 #[derive(Debug, Deserialize)]
-struct Issue {
+pub struct Issue {
     key: String,
     fields: IssueFields,
 }
@@ -248,9 +272,34 @@ struct StatusCategoryRef {
     key: String,
 }
 
+/// The account Jira signed in as (`GET /rest/api/3/myself`)
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Myself {
+    pub account_id: String,
+}
+
+/// Stands in for the ticket `key` the user added when Jira does not return
+/// it, saying why in `reason`
+pub fn unavailable(site: &str, key: TicketKey, reason: String) -> Ticket {
+    Ticket {
+        url: format!("{site}/browse/{key}"),
+        summary: key.to_string(),
+        key,
+        status: "Unavailable".to_owned(),
+        category: StatusCategory::ToDo,
+        updated_at: Timestamp::UNIX_EPOCH,
+        discussion: Discussion::default(),
+        relations: Relations::default(),
+        not_mine: true,
+        unavailable: Some(reason),
+    }
+}
+
 /// Maps a search result to a ticket. `site` is the base URL without a
-/// trailing slash, used to build the ticket's browser link.
-fn ticket(site: &str, issue: Issue) -> Result<Ticket, JiraError> {
+/// trailing slash, used to build the ticket's browser link. `me` is the
+/// user's account id; without it the assignee stands for the user.
+pub fn ticket(site: &str, issue: Issue, me: Option<&str>) -> Result<Ticket, JiraError> {
     let Issue { key, fields } = issue;
     let key = TicketKey::parse(&key).ok_or(JiraError::InvalidTicketKey(key))?;
     let Some(category) = category(&fields.status.status_category.key) else {
@@ -260,12 +309,13 @@ fn ticket(site: &str, issue: Issue) -> Result<Ticket, JiraError> {
         });
     };
     let url = format!("{site}/browse/{key}");
-    let me = fields.assignee.map(|user| user.account_id);
+    let assignee = fields.assignee.map(|user| user.account_id);
+    let not_mine = me.is_some_and(|me| assignee.as_deref() != Some(me));
     let discussion = discussion(
         &url,
         &fields.description,
         fields.comment.unwrap_or_default(),
-        me.as_deref(),
+        me.or(assignee.as_deref()),
     );
     let relations = relations(
         site,
@@ -283,6 +333,8 @@ fn ticket(site: &str, issue: Issue) -> Result<Ticket, JiraError> {
         updated_at: fields.updated,
         discussion,
         relations,
+        not_mine,
+        unavailable: None,
     })
 }
 
@@ -517,7 +569,7 @@ mod tests {
     #[test]
     fn issues_map_to_tickets() {
         let page: SearchPage = serde_json::from_str(PAGE_1).unwrap();
-        let tickets: Vec<Ticket> = page.into_tickets(SITE).collect();
+        let tickets: Vec<Ticket> = page.into_tickets(SITE, None).collect();
         assert_eq!(
             tickets,
             [
@@ -551,6 +603,8 @@ mod tests {
                         earlier: 0,
                     },
                     relations: Relations::default(),
+                    not_mine: false,
+                    unavailable: None,
                 },
                 Ticket {
                     key: TicketKey::parse("DEMO-57").unwrap(),
@@ -561,6 +615,8 @@ mod tests {
                     updated_at: "2026-12-08T07:30:00Z".parse().unwrap(),
                     discussion: Discussion::default(),
                     relations: Relations::default(),
+                    not_mine: false,
+                    unavailable: None,
                 },
             ]
         );
@@ -569,7 +625,7 @@ mod tests {
     #[test]
     fn done_issues_keep_their_status_name() {
         let page: SearchPage = serde_json::from_str(PAGE_2).unwrap();
-        let ticket = assert_some!(page.into_tickets(SITE).next());
+        let ticket = assert_some!(page.into_tickets(SITE, None).next());
         assert_eq!(ticket.status, "Done");
         assert_eq!(ticket.category, StatusCategory::Done);
     }
@@ -590,7 +646,7 @@ mod tests {
     #[test]
     fn unknown_status_categories_are_rejected() {
         assert_matches!(
-            ticket(SITE, issue("DEMO-1", "undefined")),
+            ticket(SITE, issue("DEMO-1", "undefined"), None),
             Err(JiraError::UnknownStatusCategory { category, .. }) if category == "undefined"
         );
     }
@@ -598,7 +654,7 @@ mod tests {
     #[test]
     fn keys_that_are_not_ticket_keys_are_rejected() {
         assert_matches!(
-            ticket(SITE, issue("DEMO_OPS-1", "new")),
+            ticket(SITE, issue("DEMO_OPS-1", "new"), None),
             Err(JiraError::InvalidTicketKey(key)) if key == "DEMO_OPS-1"
         );
     }
@@ -644,7 +700,7 @@ mod tests {
             issue["fields"][field] = value;
         }
         let issue: Issue = serde_json::from_value(issue).unwrap();
-        ticket(SITE, issue).unwrap().relations
+        ticket(SITE, issue, None).unwrap().relations
     }
 
     #[test]

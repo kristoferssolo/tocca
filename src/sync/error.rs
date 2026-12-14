@@ -165,6 +165,18 @@ pub enum SyncError {
     /// A ticket cannot be related to itself
     #[error("{0} cannot be related to itself")]
     SelfRelation(TicketKey),
+
+    /// The ticket the user tried to add is already in that work item
+    #[error("{0} is already in this work item")]
+    AlreadyInItem(TicketKey),
+
+    /// Jira did not return the ticket the user tried to add, for this reason
+    #[error("{0}")]
+    TicketUnavailable(String),
+
+    /// A link was asked for, but the work item has no ticket to link to
+    #[error("this work item has no ticket to link to")]
+    NoTicketToLink,
 }
 
 impl From<StoreError> for SyncError {

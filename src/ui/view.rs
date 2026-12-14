@@ -5,9 +5,9 @@ use crate::{
     api::SourceStatus,
     domain::{
         Action, ChannelKind, Checks, Context, ContextStatus, LinkDirection, LinkType, Message,
-        NewRelation, PrRole, PrState, PullRequest, RelatedTicket, Relations, ReviewDecision,
-        SlackThread, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket,
-        TicketKey, Turn, pull_request_url,
+        NewRelation, PrRole, PrState, PullRequest, RELATES, RelatedTicket, Relations,
+        ReviewDecision, SlackThread, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState,
+        Ticket, TicketKey, Turn, pull_request_url,
     },
     mrkdwn::{self, Block},
     ui::time,
@@ -684,17 +684,132 @@ pub fn relation_choices(types: &[LinkType]) -> Vec<RelationChoice> {
 ///
 /// Why the text cannot be sent: it is empty, not a ticket key, or `this`.
 pub fn other_ticket_key(input: &str, this: &TicketKey) -> Result<TicketKey, String> {
-    let typed = input.trim().to_ascii_uppercase();
-    if typed.is_empty() {
-        return Err("Enter a ticket key, such as OPS-123".to_owned());
-    }
-    let Some(key) = TicketKey::parse(&typed) else {
-        return Err(format!("{typed} is not a ticket key"));
-    };
+    let key = typed_ticket_key(input)?;
     if key == *this {
         return Err(format!("{key} cannot be related to itself"));
     }
     Ok(key)
+}
+
+/// The key the user typed, in any case, or why it is not one
+///
+/// # Errors
+///
+/// A message for blank text or text that is not a ticket key.
+pub fn typed_ticket_key(input: &str) -> Result<TicketKey, String> {
+    let typed = input.trim().to_ascii_uppercase();
+    if typed.is_empty() {
+        return Err("Enter a ticket key, such as OPS-123".to_owned());
+    }
+    TicketKey::parse(&typed).ok_or_else(|| format!("{typed} is not a ticket key"))
+}
+
+/// Whether the Jira site has the link type an added ticket is linked with
+#[must_use]
+pub fn can_link_added(types: &[LinkType]) -> bool {
+    types
+        .iter()
+        .any(|kind| kind.name.eq_ignore_ascii_case(RELATES))
+}
+
+/// The add-ticket form: the typed key, whether to link it in Jira too, and
+/// where the request stands.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TicketForm {
+    pub input: String,
+    pub link: bool,
+    pub phase: LinkPhase,
+}
+
+impl TicketForm {
+    #[must_use]
+    pub const fn sending(&self) -> bool {
+        matches!(self.phase, LinkPhase::Sending)
+    }
+
+    /// The message to show, if the last try failed
+    #[must_use]
+    pub fn problem(&self) -> Option<&str> {
+        match &self.phase {
+            LinkPhase::Invalid(message) | LinkPhase::Failed(message) => Some(message),
+            LinkPhase::Editing | LinkPhase::Sending => None,
+        }
+    }
+
+    /// Takes new text, clearing the last problem
+    pub fn edit(&mut self, input: String) {
+        if self.sending() {
+            return;
+        }
+        self.input = input;
+        self.phase = LinkPhase::Editing;
+    }
+
+    /// Validates the key and returns it to send, or keeps the reason it
+    /// cannot be sent. Sends nothing while a request runs.
+    pub fn submit(&mut self) -> Option<TicketKey> {
+        if self.sending() {
+            return None;
+        }
+        match typed_ticket_key(&self.input) {
+            Ok(key) => {
+                self.phase = LinkPhase::Sending;
+                Some(key)
+            }
+            Err(message) => {
+                self.phase = LinkPhase::Invalid(message);
+                None
+            }
+        }
+    }
+
+    /// Shows why the request failed, keeping the typed key.
+    pub fn fail(&mut self, message: String) {
+        self.phase = LinkPhase::Failed(message);
+    }
+}
+
+/// A work item a context can move to
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveTarget {
+    pub id: ThreadId,
+    pub title: String,
+    pub project: Option<String>,
+}
+
+/// How many work items the move form lists
+const MOVE_TARGETS: usize = 8;
+
+/// The work items a context of `from` can move to: the others that are not
+/// settled, in inbox order, whose title, project, or id has every word of
+/// `query`, ignoring case
+#[must_use]
+pub fn move_targets(threads: &[Arc<Thread>], from: &ThreadId, query: &str) -> Vec<MoveTarget> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    threads
+        .iter()
+        .filter(|thread| thread.id != *from)
+        .filter(|thread| !matches!(thread.state, ThreadState::Settled { .. }))
+        .filter(|thread| {
+            if words.is_empty() {
+                return true;
+            }
+            let haystack = format!(
+                "{} {} {}",
+                thread.title,
+                thread.project.as_deref().unwrap_or_default(),
+                thread.id
+            )
+            .to_lowercase();
+            words.iter().all(|word| haystack.contains(word.as_str()))
+        })
+        .take(MOVE_TARGETS)
+        .map(|thread| MoveTarget {
+            id: thread.id.clone(),
+            title: thread.title.clone(),
+            project: thread.project.clone(),
+        })
+        .collect()
 }
 
 /// The add-link form: the chosen relation, the typed key, and where the
@@ -1186,6 +1301,7 @@ fn mentions(rest: &str, name: &str) -> bool {
 #[must_use]
 pub fn place(context: &Context) -> String {
     match context {
+        Context::Ticket(ticket) if ticket.unavailable.is_some() => ticket.key.to_string(),
         Context::Ticket(ticket) => format!("{} · {}", ticket.key, ticket.summary),
         Context::PullRequest(pr) => {
             let place = format!("{}#{} · {}", repo_name(&pr.repo), pr.number, pr.title);
@@ -2406,10 +2522,13 @@ mod tests {
                                 updated_at: at,
                                 discussion: Discussion::default(),
                                 relations: Relations::default(),
+                                not_mine: false,
+                                unavailable: None,
                             }),
                             turn: Turn::Mine,
                             manual: None,
                             ask: None,
+                            placed: None,
                         },
                         ThreadContext {
                             context: Context::PullRequest(PullRequest {
@@ -2449,6 +2568,7 @@ mod tests {
                             turn: Turn::Mine,
                             manual: None,
                             ask: None,
+                            placed: None,
                         },
                     ],
                     state,
@@ -2508,5 +2628,110 @@ mod tests {
         println!("BENCHMARK_UI_VIEW_200_THREADS threads=200 inbox=50");
         print("groups_of_200_ms", groups_of);
         print("row_prep_50_ms", row_prep_50);
+    }
+
+    fn fixture_threads() -> Vec<Arc<Thread>> {
+        assert_some!(fixtures::threads(ts("2026-12-10T12:00:00Z")))
+            .into_iter()
+            .map(Arc::new)
+            .collect()
+    }
+
+    #[test]
+    fn move_targets_leave_out_the_item_itself_and_settled_items() {
+        let threads = fixture_threads();
+        let from = threads[0].id.clone();
+
+        let targets = move_targets(&threads, &from, "");
+
+        assert_eq!(targets.len(), MOVE_TARGETS);
+        assert!(targets.iter().all(|target| target.id != from));
+        let settled = Groups::of(&threads).settled;
+        assert!(
+            move_targets(&threads, &from, "refund limit")
+                .iter()
+                .all(|target| settled.iter().all(|thread| thread.id != target.id))
+        );
+    }
+
+    #[rstest]
+    #[case::title_words("phone NUMBERS", &["Normalize stored phone numbers"])]
+    #[case::nothing("no such work", &[])]
+    fn move_targets_match_every_word(#[case] query: &str, #[case] titles: &[&str]) {
+        let threads = fixture_threads();
+        let from = ThreadId::from_stored("none".to_owned());
+
+        let found: Vec<String> = move_targets(&threads, &from, query)
+            .into_iter()
+            .map(|target| target.title)
+            .collect();
+
+        assert_eq!(found, titles);
+    }
+
+    #[test]
+    fn move_targets_match_ticket_keys() {
+        let threads = fixture_threads();
+        let from = ThreadId::from_stored("none".to_owned());
+        let ticket = assert_some!(
+            threads
+                .iter()
+                .find(|thread| thread.id.as_str().starts_with("ticket:"))
+        );
+        let key = assert_some!(ticket.id.as_str().strip_prefix("ticket:")).to_lowercase();
+
+        let found = move_targets(&threads, &from, &key);
+
+        assert!(found.iter().any(|target| target.id == ticket.id));
+    }
+
+    #[rstest]
+    #[case::blank("  ", Err("Enter a ticket key, such as OPS-123"))]
+    #[case::not_a_key("ops 7", Err("OPS 7 is not a ticket key"))]
+    #[case::lowercase(" ops-7 ", Ok("OPS-7"))]
+    fn the_ticket_form_sends_only_keys(#[case] typed: &str, #[case] outcome: Result<&str, &str>) {
+        let mut form = TicketForm::default();
+        form.edit(typed.to_owned());
+
+        let sent = form.submit();
+
+        assert_eq!(
+            sent.as_ref()
+                .map(TicketKey::as_str)
+                .ok_or_else(|| form.problem()),
+            outcome.map_err(Some)
+        );
+        assert_eq!(form.input, typed);
+        assert_eq!(form.sending(), outcome.is_ok());
+        assert_eq!(form.submit(), None);
+    }
+
+    #[test]
+    fn a_failed_add_keeps_the_key_until_it_is_edited() {
+        let mut form = TicketForm::default();
+        form.edit("OPS-7".to_owned());
+        assert_some!(form.submit());
+
+        form.fail("Jira did not return OPS-7".to_owned());
+
+        assert_eq!(form.problem(), Some("Jira did not return OPS-7"));
+        assert_eq!(form.input, "OPS-7");
+        form.edit("OPS-8".to_owned());
+        assert_eq!(form.problem(), None);
+    }
+
+    #[rstest]
+    #[case::relates(&["Blocks", "relates"], true)]
+    #[case::none(&["Blocks"], false)]
+    fn added_tickets_link_only_where_relates_exists(#[case] names: &[&str], #[case] can: bool) {
+        let types: Vec<LinkType> = names
+            .iter()
+            .map(|name| LinkType {
+                name: (*name).to_owned(),
+                inward: String::new(),
+                outward: String::new(),
+            })
+            .collect();
+        assert_eq!(can_link_added(&types), can);
     }
 }
