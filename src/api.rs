@@ -338,6 +338,37 @@ pub async fn clear_placement(context: String) -> Result<Inbox, ServerFnError> {
         .map_err(ServerFnError::new)
 }
 
+/// Marks each context in `seen`, by [`crate::domain::Context::key`], read
+/// through the latest activity the user saw in it, as
+/// [`crate::engine::latest_activity`] gives it. Newer activity stays unread.
+///
+/// # Errors
+///
+/// Fails when the reads cannot be saved.
+#[post("/api/reads/read")]
+pub async fn mark_read(seen: Vec<(String, Option<Timestamp>)>) -> Result<Inbox, ServerFnError> {
+    backend::shared()
+        .await
+        .mark_read(&seen)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Marks the contexts with `contexts`, by [`crate::domain::Context::key`],
+/// unread until the user reads them again
+///
+/// # Errors
+///
+/// Fails when the marks cannot be saved.
+#[post("/api/reads/unread")]
+pub async fn mark_unread(contexts: Vec<String>) -> Result<Inbox, ServerFnError> {
+    backend::shared()
+        .await
+        .mark_unread(&contexts)
+        .await
+        .map_err(ServerFnError::new)
+}
+
 /// Drafts a standup update from the inbox with the Claude CLI
 ///
 /// # Errors

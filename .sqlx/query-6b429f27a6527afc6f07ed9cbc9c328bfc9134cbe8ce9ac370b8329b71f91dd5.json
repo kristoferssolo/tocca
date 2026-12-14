@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            UPDATE\n                read_baseline\n            SET\n                since = ?1\n            WHERE\n                id = 1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "6b429f27a6527afc6f07ed9cbc9c328bfc9134cbe8ce9ac370b8329b71f91dd5"
+}

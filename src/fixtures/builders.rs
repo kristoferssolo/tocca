@@ -84,6 +84,7 @@ pub const fn mine(context: Context) -> ThreadContext {
         manual: None,
         ask: None,
         placed: None,
+        unread: None,
     }
 }
 
@@ -94,6 +95,7 @@ pub const fn theirs(context: Context) -> ThreadContext {
         manual: None,
         ask: None,
         placed: None,
+        unread: None,
     }
 }
 
@@ -206,6 +208,7 @@ pub fn pull_request(
         checks: Checks::Passing,
         review: ReviewDecision::Pending,
         unanswered: Vec::new(),
+        reviewed_at: None,
         ticket: None,
         updated_at,
         merged_at: None,
@@ -243,6 +246,7 @@ pub fn slack_thread(
             manual: None,
             ask: None,
             placed: None,
+            unread: None,
         }],
         state,
     )

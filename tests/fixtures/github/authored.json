@@ -94,6 +94,38 @@
                 }
               }
             ]
+          },
+          "latestReviews": {
+            "nodes": [
+              {
+                "author": {
+                  "login": "moss-tern",
+                  "name": null
+                },
+                "submittedAt": "2026-07-26T10:30:00Z"
+              },
+              {
+                "author": {
+                  "login": "reed-heron",
+                  "name": "Reed Heron"
+                },
+                "submittedAt": "2026-07-26T11:00:00Z"
+              },
+              {
+                "author": {
+                  "login": "Fern-Owl",
+                  "name": "Fern Owl"
+                },
+                "submittedAt": "2026-07-26T12:00:00Z"
+              },
+              {
+                "author": {
+                  "login": "pine-wren",
+                  "name": null
+                },
+                "submittedAt": null
+              }
+            ]
           }
         }
       ]

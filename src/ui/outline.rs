@@ -10,12 +10,18 @@ use crate::{
         detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
         icons::{Glyph, Icon},
         time, use_replay,
-        view::{self, SearchQuery, Section, Shelf, StartKind, Tab},
+        view::{self, Dwell, READ_DWELL_MS, SearchQuery, Section, Shelf, StartKind, Tab},
     },
 };
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
-use std::{cmp::Reverse, iter, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    cmp::Reverse,
+    iter,
+    rc::Rc,
+    sync::Arc,
+};
 
 #[component]
 pub fn Outline() -> Element {
@@ -23,11 +29,12 @@ pub fn Outline() -> Element {
     // A refresh that only updates sync states keeps the same threads, so
     // search results skip the re-render too.
     let threads = use_memo(move || Arc::clone(&state.inbox.read().threads));
+    let any_unread = use_memo(move || threads.read().iter().any(|thread| view::is_unread(thread)));
     let active_query = use_memo(move || state.query.read().as_deref().and_then(SearchQuery::new));
     let groups = state.groups.read();
     let section = (state.section)();
     let query = active_query.read();
-    let shown: Vec<Arc<Thread>> = query.as_ref().map_or_else(
+    let mut shown: Vec<Arc<Thread>> = query.as_ref().map_or_else(
         || groups.section(section).to_vec(),
         |query| {
             let mut found: Vec<Arc<Thread>> = threads
@@ -40,6 +47,10 @@ pub fn Outline() -> Element {
             found
         },
     );
+    let unread_only = (state.unread_only)();
+    if unread_only {
+        shown.retain(|thread| view::is_unread(thread));
+    }
     let (title, list_id) = match &*query {
         Some(_) => ("Results", "results"),
         None => (section.title(), section.title()),
@@ -47,7 +58,9 @@ pub fn Outline() -> Element {
     let count = shown.len();
     let pop = use_replay(count).class("pop-a", "pop-b");
     let empty = match (&*query, section) {
+        (Some(_), _) if unread_only => "No unread matching work",
         (Some(_), _) => "No matching work",
+        (None, _) if unread_only => "Nothing unread.",
         (None, Section::Inbox) => "Nothing needs you.",
         (None, _) => "Nothing here.",
     };
@@ -59,6 +72,7 @@ pub fn Outline() -> Element {
                 pop,
                 searching: query.is_some(),
                 todo: groups.todo.clone(),
+                any_unread: any_unread(),
             }
             SearchBar {}
             Notices {}
@@ -81,6 +95,7 @@ pub fn Outline() -> Element {
                 p { class: "px-1 py-6 text-muted", "{empty}" }
             }
             UndoToast {}
+            ReadMenu {}
         }
     }
 }
@@ -118,17 +133,14 @@ fn Header(
     pop: &'static str,
     searching: bool,
     todo: Vec<Arc<Thread>>,
+    any_unread: bool,
 ) -> Element {
     let state = use_context::<AppState>();
     let section = (state.section)();
     let search_open = use_memo(move || state.query.read().is_some())();
     let drafting = use_memo(move || *state.standup.read() == Standup::Drafting)();
-    let new_count = {
-        let seen = state.todo_seen.read();
-        todo.iter()
-            .filter(|thread| seen.as_ref().is_some_and(|seen| seen.is_new(thread)))
-            .count()
-    };
+    let new_count = view::unread_count(&todo);
+    let unread_only = (state.unread_only)();
     let todo_count = todo.len();
     let standup_label = if drafting {
         "Drafting standup…"
@@ -137,10 +149,31 @@ fn Header(
     };
     let away = searching || section != Section::Inbox;
     rsx! {
-        header { class: "flex items-center gap-2.5 px-1 pb-3",
-            h1 { class: "text-[19px] font-[620] tracking-[-0.5px] text-text", "{title}" }
+        header { class: "flex flex-wrap items-center gap-x-2.5 gap-y-1 px-1 pb-3",
+            h1 { class: "text-[19px] font-[620] tracking-[-0.5px] whitespace-nowrap text-text",
+                "{title}"
+            }
             span { class: "text-xs text-muted {pop}", "{count}" }
             div { class: "ml-auto flex items-center gap-1",
+                if any_unread {
+                    button {
+                        r#type: "button",
+                        class: "btn-text",
+                        onclick: move |_| state.mark_all_read(),
+                        "Mark all read"
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "btn-text",
+                    class: if unread_only { "text-text" },
+                    aria_pressed: unread_only,
+                    onclick: move |_| {
+                        let mut unread_only = state.unread_only;
+                        unread_only.toggle();
+                    },
+                    "Unread"
+                }
                 if away {
                     button {
                         r#type: "button",
@@ -153,10 +186,7 @@ fn Header(
                         r#type: "button",
                         class: "btn-text",
                         class: if new_count > 0 { "new-count text-blue hover:text-blue" },
-                        onclick: move |_| {
-                            state.show(Section::Todo);
-                            state.open_todo();
-                        },
+                        onclick: move |_| state.show(Section::Todo),
                         if new_count > 0 {
                             "{new_count} new"
                         } else {
@@ -274,7 +304,9 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
     // Rows are keyed by thread id, so a memo per row means expanding one item
     // re-renders only that row.
     let expanded = use_memo(move || state.expanded.read().contains(&expanded_id))();
-    let has_ask = view::asks(&thread);
+    let unread = view::is_unread(&thread);
+    let readable = view::readable_keys(&thread, 0..thread.contexts.len());
+    let menu_keys = readable.clone();
     let now = Timestamp::now();
     let next = if is_marked(thread.state) {
         view::next_step(&thread, now, &TimeZone::system())
@@ -295,13 +327,28 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
                     class: "work-toggle",
                     aria_expanded: expanded,
                     aria_controls: "{detail_id}",
+                    aria_keyshortcuts: "U",
                     onclick: move |_| state.toggle(&toggle_id),
+                    oncontextmenu: move |event| {
+                        event.prevent_default();
+                        let at = event.client_coordinates();
+                        state.open_menu(at.x, at.y, menu_keys.clone(), unread);
+                    },
+                    onkeydown: move |event| {
+                        if is_unread_key(&event) {
+                            event.prevent_default();
+                            state.mark_unread(readable.clone());
+                        }
+                    },
                     span { class: "chevron work-chevron",
                         Icon { glyph: Glyph::ChevronRight }
                     }
-                    span { class: "work-title",
-                        if has_ask {
-                            FreshDot { thread: Arc::clone(&thread) }
+                    span {
+                        class: "work-title",
+                        class: if unread { "work-title-unread" },
+                        if unread {
+                            span { class: "new-dot", "aria-hidden": "true" }
+                            span { class: "sr-only", "Unread: " }
                         }
                         "{thread.title}"
                     }
@@ -405,25 +452,6 @@ const fn is_marked(state: ThreadState) -> bool {
     )
 }
 
-/// Unopened indicator for a work item with an active ask, isolated from
-/// `Outline` and `WorkItem` so clearing a Todo dot never re-renders the list.
-#[component]
-fn FreshDot(thread: Arc<Thread>) -> Element {
-    let state = use_context::<AppState>();
-    let unopened = state
-        .todo_seen
-        .read()
-        .as_ref()
-        .is_some_and(|seen| seen.is_unopened(&thread));
-    if !unopened {
-        return rsx! {};
-    }
-    rsx! {
-        span { class: "new-dot", "aria-hidden": "true" }
-        span { class: "sr-only", "New: " }
-    }
-}
-
 /// An expanded item: side tabs when it has more than one source, the open
 /// tab's conversation, and a note composer with Start, Snooze, and Settle.
 #[component]
@@ -480,6 +508,15 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
     let saved_order: Option<Arc<[String]>> = saved.map(Arc::from);
     let start = view::start_kind(&thread);
     let mut adding = use_signal(|| false);
+    let shown_contexts = active_tab.map_or_default(|tab| tab.contexts.clone());
+    let shown_keys = view::readable_keys(&thread, shown_contexts.iter().copied());
+    let activity = view::latest_activity(&thread, &shown_contexts);
+    use_read_after_dwell(
+        thread.id.clone(),
+        format!("{id}-panel"),
+        shown_keys,
+        activity,
+    );
     let add_ticket = rsx! {
         button {
             r#type: "button",
@@ -698,6 +735,9 @@ fn TabButton(
     let enter_key = tab.key.clone();
     let enter_all = Arc::clone(&all);
     let enter_saved = saved.clone();
+    let readable = tab.readable_keys();
+    let menu_keys = readable.clone();
+    let unread = tab.unread;
     let is_dragged = drag.dragging.read().as_deref() == Some(tab.key.as_str());
     let hint = if tab.title == tab.label {
         None
@@ -722,7 +762,7 @@ fn TabButton(
                 "data-tip": hint,
                 aria_selected: selected,
                 aria_controls: "{panel}",
-                aria_keyshortcuts: "Alt+ArrowUp Alt+ArrowDown",
+                aria_keyshortcuts: "Alt+ArrowUp Alt+ArrowDown U",
                 tabindex: if selected { "0" } else { "-1" },
                 draggable: "true",
                 ondragstart: move |_| drag.start(drag_key.clone()),
@@ -732,7 +772,17 @@ fn TabButton(
                     drag.finish();
                 },
                 onclick: move |_| state.choose_tab(click_thread.clone(), click_key.clone()),
+                oncontextmenu: move |event| {
+                    event.prevent_default();
+                    let at = event.client_coordinates();
+                    state.open_menu(at.x, at.y, menu_keys.clone(), unread);
+                },
                 onkeydown: move |event| {
+                    if is_unread_key(&event) {
+                        event.prevent_default();
+                        state.mark_unread(readable.clone());
+                        return;
+                    }
                     let key = event.key();
                     let back = matches!(key, Key::ArrowUp | Key::ArrowLeft);
                     let forward = matches!(key, Key::ArrowDown | Key::ArrowRight);
@@ -769,9 +819,12 @@ fn TabButton(
                     span { class: "work-tab-blocked", "data-tip": "{blocked}", "Blocked" }
                     span { class: "sr-only", ", {blocked}" }
                 }
-                if tab.ask {
-                    span { class: "new-dot work-tab-ask", "aria-hidden": "true" }
-                    span { class: "sr-only", ", asks you" }
+                if tab.unread {
+                    span {
+                        class: "new-dot work-tab-unread",
+                        "aria-hidden": "true",
+                    }
+                    span { class: "sr-only", ", unread" }
                 } else if tab.done {
                     span { class: "work-tab-done text-ok",
                         Icon { glyph: Glyph::Check }
@@ -797,6 +850,153 @@ fn focus_after_render(dom_id: String) {
         let _ = eval.send(dom_id);
         let _ = eval.join::<bool>().await;
     });
+}
+
+/// `u` without modifiers, which marks the focused item or tab unread
+fn is_unread_key(event: &KeyboardEvent) -> bool {
+    event.modifiers().is_empty() && event.key() == Key::Character("u".to_owned())
+}
+
+/// Resolves `true` once the element whose id it receives has been on screen
+/// in a visible window for the milliseconds it receives next, without a
+/// break, or `false` when it receives anything after that.
+const READ_AFTER_DWELL_SCRIPT: &str = r#"
+const [id, ms] = await dioxus.recv();
+const panel = document.getElementById(id);
+if (!panel) return false;
+return await new Promise((done) => {
+  let inView = false;
+  let timer;
+  const arm = () => {
+    clearTimeout(timer);
+    if (inView && document.visibilityState === "visible") {
+      timer = setTimeout(() => finish(true), ms);
+    }
+  };
+  const observer = new IntersectionObserver((entries) => {
+    inView = entries.some((entry) => entry.isIntersecting);
+    arm();
+  }, { rootMargin: "-24px 0px" });
+  const finish = (read) => {
+    clearTimeout(timer);
+    observer.disconnect();
+    document.removeEventListener("visibilitychange", arm);
+    done(read);
+  };
+  observer.observe(panel);
+  document.addEventListener("visibilitychange", arm);
+  dioxus.recv().then(() => finish(false));
+});
+"#;
+
+/// Waits for the shown contexts `keys` of item `id` to stay on screen in
+/// `panel` for a moment, then marks the unread ones read, so clicking
+/// through tabs, or an item left open while scrolled away or in a hidden
+/// window, does not read them. New activity from others starts the wait
+/// again, and a tab marked unread by hand during the wait stays unread.
+fn use_read_after_dwell(
+    id: ThreadId,
+    panel: String,
+    keys: Vec<String>,
+    activity: Option<Timestamp>,
+) {
+    let state = use_context::<AppState>();
+    let dwell = use_hook(|| Rc::new(RefCell::new(Dwell::default())));
+    let waiting = use_hook(|| Rc::new(Cell::new(None::<document::Eval>)));
+    let dropped = Rc::clone(&waiting);
+    use_drop(move || stop_waiting(&dropped));
+    use_effect(use_reactive!(|(keys, activity)| {
+        let _ = activity;
+        let serial = dwell.borrow_mut().show(keys, &state.hand_unread.peek());
+        stop_waiting(&waiting);
+        let wait = document::eval(READ_AFTER_DWELL_SCRIPT);
+        let _ = wait.send((&panel, READ_DWELL_MS));
+        waiting.set(Some(wait));
+        let dwell = Rc::clone(&dwell);
+        let id = id.clone();
+        spawn(async move {
+            if !matches!(wait.join::<bool>().await, Ok(true)) {
+                return;
+            }
+            let Some(due) = dwell.borrow().due(serial, &state.hand_unread.peek()) else {
+                return;
+            };
+            let seen = view::unread_activity(
+                state
+                    .inbox
+                    .peek()
+                    .threads
+                    .iter()
+                    .filter(|thread| thread.id == id)
+                    .map(AsRef::as_ref),
+                |key| due.iter().any(|due| due == key),
+            );
+            state.mark_read(seen);
+        });
+    }));
+}
+
+/// Ends the pending wait in `waiting`, if any, so its page observers go away
+fn stop_waiting(waiting: &Cell<Option<document::Eval>>) {
+    if let Some(wait) = waiting.take() {
+        let _ = wait.send(());
+    }
+}
+
+/// Mark read or Mark unread for a work item or a tab, at the pointer.
+/// Escape or a click elsewhere closes it.
+#[component]
+fn ReadMenu() -> Element {
+    let state = use_context::<AppState>();
+    let Some(menu) = state.menu.read().clone() else {
+        return rsx! {};
+    };
+    let label = if menu.unread {
+        "Mark read"
+    } else {
+        "Mark unread"
+    };
+    rsx! {
+        div {
+            class: "fixed inset-0 z-20",
+            onclick: move |_| state.close_menu(),
+            oncontextmenu: move |event| {
+                event.prevent_default();
+                state.close_menu();
+            },
+        }
+        div {
+            class: "read-menu",
+            role: "menu",
+            // Stays inside the window near its right and bottom edges: 144px and
+            // 40px are the menu's width and height with a small margin
+            style: "left: min({menu.x}px, calc(100vw - 144px)); top: min({menu.y}px, calc(100vh - 40px))",
+            onkeydown: move |event| {
+                if event.key() == Key::Escape {
+                    state.close_menu();
+                }
+            },
+            button {
+                r#type: "button",
+                role: "menuitem",
+                autofocus: true,
+                onclick: move |_| {
+                    state.close_menu();
+                    if menu.unread {
+                        let wanted = |key: &str| menu.contexts.iter().any(|wanted| wanted == key);
+                        let seen = view::unread_activity(
+                            state.inbox.peek().threads.iter().map(AsRef::as_ref),
+                            wanted,
+                        );
+                        state.mark_read(seen);
+                    } else {
+                        state.mark_unread(menu.contexts.clone());
+                    }
+                },
+                "{label}"
+            }
+        }
+    }
 }
 
 /// Snooze and Settle for an unmarked item; Reopen for a snoozed or settled one.

@@ -266,6 +266,7 @@ mod tests {
                 )),
                 mentions_me: false,
             }],
+            reviewed_at: None,
             ticket: TicketKey::parse("OPS-100"),
             updated_at: ts("2026-04-08T10:05:00Z"),
             merged_at: None,

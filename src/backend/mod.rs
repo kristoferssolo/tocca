@@ -371,6 +371,28 @@ impl Backend {
         Ok(live.inbox(&snapshot))
     }
 
+    /// Marks each context in `seen` read through the activity the user saw
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend or when the reads cannot be saved.
+    pub async fn mark_read(&self, seen: &[(String, Option<Timestamp>)]) -> Result<Inbox, ApiError> {
+        let live = self.live()?;
+        let snapshot = live.service.mark_read(seen).await?;
+        Ok(live.inbox(&snapshot))
+    }
+
+    /// Marks the contexts with `context_keys` unread
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend or when the marks cannot be saved.
+    pub async fn mark_unread(&self, context_keys: &[String]) -> Result<Inbox, ApiError> {
+        let live = self.live()?;
+        let snapshot = live.service.mark_unread(context_keys).await?;
+        Ok(live.inbox(&snapshot))
+    }
+
     /// Drafts a standup update from the current threads with the Claude CLI
     ///
     /// # Errors
@@ -695,6 +717,7 @@ mod tests {
                         )),
                         mentions_me: false,
                     }],
+                    reviewed_at: None,
                     ticket: TicketKey::parse(&format!("OPS-{idx}")),
                     updated_at: at,
                     merged_at: None,

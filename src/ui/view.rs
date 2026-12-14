@@ -9,6 +9,7 @@ use crate::{
         ReviewDecision, SlackThread, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState,
         Ticket, TicketKey, Turn, pull_request_url,
     },
+    engine,
     mrkdwn::{self, Block},
     ui::time,
 };
@@ -16,7 +17,7 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fmt::Write,
     mem::{Discriminant, discriminant},
     sync::Arc,
@@ -370,72 +371,134 @@ pub fn start_kind(thread: &Thread) -> Option<StartKind> {
     Some(StartKind::Move)
 }
 
-/// What the user has seen of the Todo section, so new arrivals stand out. A
-/// thread that [`asks`] and asked after the user last opened it is unopened
-/// and gets a dot, in Todo or in My work; the section's count shows the Todo
-/// threads that also asked after the user last opened the section. Other
-/// changes, such as checks finishing, do not count.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TodoSeen {
-    /// Changes before this count as seen: the first launch
-    since: Timestamp,
-    /// When the user last opened the section
-    section_opened: Timestamp,
-    /// Threads the user opened, with the update they showed then
-    #[serde(default)]
-    threads: HashMap<ThreadId, Timestamp>,
+/// Whether any context of `thread` is unread
+#[must_use]
+pub fn is_unread(thread: &Thread) -> bool {
+    thread
+        .contexts
+        .iter()
+        .any(|context| context.unread.is_some())
 }
 
-impl TodoSeen {
-    /// Counts everything up to `now` as seen.
+/// How many of `threads` are unread, which the Todo switch highlights
+#[must_use]
+pub fn unread_count(threads: &[Arc<Thread>]) -> usize {
+    threads.iter().filter(|thread| is_unread(thread)).count()
+}
+
+/// The keys of the contexts at `indexes` of `thread` that can be read or
+/// unread: all but notes
+#[must_use]
+pub fn readable_keys(thread: &Thread, indexes: impl IntoIterator<Item = usize>) -> Vec<String> {
+    indexes
+        .into_iter()
+        .filter_map(|index| thread.contexts.get(index))
+        .filter(|context| !matches!(context.context, Context::Note(_)))
+        .map(|context| context_key(&context.context))
+        .collect()
+}
+
+/// The latest activity by someone else in the contexts at `indexes` of
+/// `thread`, as unread state counts it
+#[must_use]
+pub fn latest_activity(thread: &Thread, indexes: &[usize]) -> Option<Timestamp> {
+    indexes
+        .iter()
+        .filter_map(|&index| thread.contexts.get(index))
+        .filter_map(engine::latest_activity)
+        .max()
+}
+
+/// The unread contexts of `threads` whose keys `wanted` accepts, each with
+/// the latest activity the user sees in it, which marking it read reads
+/// through
+#[must_use]
+pub fn unread_activity<'a>(
+    threads: impl IntoIterator<Item = &'a Thread>,
+    wanted: impl Fn(&str) -> bool,
+) -> Vec<(String, Option<Timestamp>)> {
+    threads
+        .into_iter()
+        .flat_map(|thread| &thread.contexts)
+        .filter(|context| context.unread.is_some())
+        .map(|context| {
+            (
+                context_key(&context.context),
+                engine::latest_activity(context),
+            )
+        })
+        .filter(|(key, _)| wanted(key))
+        .collect()
+}
+
+/// How long a tab stays in view before it counts as read, in milliseconds
+pub const READ_DWELL_MS: u32 = 1000;
+
+/// Waits for a shown tab to stay in view for [`READ_DWELL_MS`] before it
+/// counts as read. Showing another tab, or new activity in the shown one,
+/// starts a new wait, and a wait that ends after that is stale.
+#[derive(Debug, Default)]
+pub struct Dwell {
+    serial: u64,
+    shown: Vec<String>,
+    /// [`HandUnread::serial`] when the wait started
+    hand_serial: u64,
+}
+
+impl Dwell {
+    /// Starts a wait for the contexts with `keys`, returning its serial.
+    pub fn show(&mut self, keys: Vec<String>, hand: &HandUnread) -> u64 {
+        self.serial = self.serial.wrapping_add(1);
+        self.shown = keys;
+        self.hand_serial = hand.serial;
+        self.serial
+    }
+
+    /// The contexts to mark read when the wait `serial` ends, or `None` when
+    /// another wait started since. Contexts the user marked unread during
+    /// the wait stay unread.
     #[must_use]
-    pub fn new(now: Timestamp) -> Self {
-        Self {
-            since: now,
-            section_opened: now,
-            threads: HashMap::new(),
+    pub fn due(&self, serial: u64, hand: &HandUnread) -> Option<Vec<String>> {
+        (serial == self.serial).then(|| {
+            self.shown
+                .iter()
+                .filter(|key| !hand.marked_since(key, self.hand_serial))
+                .cloned()
+                .collect()
+        })
+    }
+}
+
+/// When the user last marked each context unread by hand, so a [`Dwell`]
+/// that started before does not read it right away
+#[derive(Debug, Default)]
+pub struct HandUnread {
+    serial: u64,
+    marked: HashMap<String, u64>,
+}
+
+impl HandUnread {
+    /// Records that the user marked the contexts with `keys` unread
+    pub fn mark(&mut self, keys: &[String]) {
+        self.serial = self.serial.wrapping_add(1);
+        for key in keys {
+            self.marked.insert(key.clone(), self.serial);
         }
     }
 
-    /// Whether `thread` changed after the user last opened it.
-    #[must_use]
-    pub fn is_unopened(&self, thread: &Thread) -> bool {
-        let opened = self
-            .threads
-            .get(&thread.id)
-            .map_or(self.since, |&opened| opened.max(self.since));
-        asked_at(thread) > opened
+    fn marked_since(&self, key: &str, serial: u64) -> bool {
+        self.marked.get(key).is_some_and(|&marked| marked > serial)
     }
+}
 
-    /// Whether `thread` is unopened and also changed after the user last
-    /// opened the section.
-    #[must_use]
-    pub fn is_new(&self, thread: &Thread) -> bool {
-        self.is_unopened(thread) && asked_at(thread) > self.section_opened
-    }
-
-    pub const fn open_section(&mut self, now: Timestamp) {
-        self.section_opened = now;
-    }
-
-    pub fn open_thread(&mut self, thread: &Thread) {
-        self.threads.insert(thread.id.clone(), asked_at(thread));
-    }
-
-    /// Forgets opened threads that no longer ask anything, wherever they
-    /// are listed. Asking threads in My work keep their place, so their dots
-    /// stay cleared.
-    pub fn keep_asking(&mut self, threads: &[Arc<Thread>]) {
-        if self.threads.is_empty() {
-            return;
-        }
-        let asking: HashSet<&ThreadId> = threads
-            .iter()
-            .filter(|thread| asks(thread))
-            .map(|thread| &thread.id)
-            .collect();
-        self.threads.retain(|id, _| asking.contains(id));
-    }
+/// The first message someone else wrote after `since`, which a "New"
+/// divider sits above
+#[must_use]
+pub fn first_unread(messages: &[Message], since: Option<Timestamp>) -> Option<usize> {
+    let since = since?;
+    messages
+        .iter()
+        .position(|message| !message.from_me && message.at > since)
 }
 
 /// How long a pause starts a new group of messages under the same author.
@@ -676,8 +739,9 @@ pub struct Tab {
     pub title: String,
     /// Nothing is left to do in it.
     pub done: bool,
-    /// It asks something the user has not taken up.
-    pub ask: bool,
+    /// Someone else wrote in it since the user last read it, or the user
+    /// marked it unread.
+    pub unread: bool,
     /// Its ticket waits on another that is not done, as [`blocked_by`] says.
     pub blocked: Option<String>,
     /// The quick Done button beside the tab; `None` for notes, which have
@@ -688,6 +752,18 @@ pub struct Tab {
 }
 
 const NOTES_TAB: &str = "notes";
+
+impl Tab {
+    /// The keys of its contexts that can be read or unread: none for notes
+    #[must_use]
+    pub fn readable_keys(&self) -> Vec<String> {
+        if self.key == NOTES_TAB {
+            Vec::new()
+        } else {
+            vec![self.key.clone()]
+        }
+    }
+}
 
 /// What blocks `tickets`, such as `Is blocked by OPS-7, OPS-9`, or `None` when
 /// no ticket that is not done blocks them. The wording is Jira's.
@@ -1084,8 +1160,8 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
         ThreadContext {
             context,
             turn,
-            ask,
             manual,
+            unread,
             ..
         },
     ) in thread.contexts.iter().enumerate()
@@ -1110,7 +1186,7 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
             label,
             icon: ContextIcon::for_context(context),
             done: *turn == Turn::Done && !matches!(context, Context::Note(_)),
-            ask: ask.is_some(),
+            unread: unread.is_some(),
             blocked: match context {
                 Context::Ticket(ticket) => blocked_by([ticket]),
                 _ => None,
@@ -1829,6 +1905,7 @@ mod tests {
     use claims::{assert_ok, assert_some};
     use rstest::rstest;
     use std::{
+        collections::HashSet,
         hint::black_box,
         time::{Duration, Instant},
     };
@@ -1896,39 +1973,6 @@ mod tests {
             (history.earlier.len(), history.new.len(), history.fold),
             (earlier, new, fold)
         );
-    }
-
-    #[test]
-    fn opening_the_section_clears_the_count_and_opening_a_thread_its_dot() {
-        let mut thread = fixture("Which migration goes first on Friday?");
-        thread.updated_at = ts("2026-12-10T12:00:00Z");
-        let mut seen = TodoSeen::new(ts("2026-12-10T11:00:00Z"));
-        assert!(seen.is_new(&thread) && seen.is_unopened(&thread));
-
-        seen.open_section(ts("2026-12-10T12:10:00Z"));
-        assert!(!seen.is_new(&thread), "the count clears");
-        assert!(seen.is_unopened(&thread), "the dot stays");
-
-        seen.open_thread(&thread);
-        assert!(!seen.is_unopened(&thread));
-
-        thread.updated_at = ts("2026-12-10T12:30:00Z");
-        assert!(seen.is_new(&thread), "a later change counts again");
-
-        seen.keep_asking(&[]);
-        thread.updated_at = ts("2026-12-10T10:00:00Z");
-        assert!(
-            !seen.is_unopened(&thread),
-            "changes before the first launch count as seen"
-        );
-    }
-
-    #[test]
-    fn todo_seen_survives_a_round_trip_through_json() {
-        let mut seen = TodoSeen::new(ts("2026-12-10T11:00:00Z"));
-        seen.open_thread(&fixture("Which migration goes first on Friday?"));
-        let json = assert_ok!(serde_json::to_string(&seen));
-        assert_eq!(assert_ok!(serde_json::from_str::<TodoSeen>(&json)), seen);
     }
 
     #[rstest]
@@ -2285,46 +2329,6 @@ mod tests {
         ticket.category = category;
         ticket.not_mine = not_mine;
         assert_eq!(start_kind(&thread), expected);
-    }
-
-    #[test]
-    fn opening_todo_keeps_cleared_dots_of_asking_work_in_my_work() {
-        let asked = with_ask(fixture("Payment holds API"), ts("2026-12-10T11:00:00Z"));
-        let mut answered = fixture("Payment holds API");
-        answered.id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("ORB-9999")));
-        answered.state = ThreadState::Todo;
-        let mut seen = TodoSeen::new(ts("2026-12-10T10:00:00Z"));
-        seen.open_thread(&asked);
-        seen.open_thread(&answered);
-
-        answered.state = ThreadState::Inbox;
-        let threads = [Arc::new(asked.clone()), Arc::new(answered.clone())];
-        assert!(!Groups::of(&threads).todo.iter().any(|t| t.id == asked.id));
-        seen.open_section(ts("2026-12-10T11:30:00Z"));
-        seen.keep_asking(&threads);
-        assert!(!seen.is_unopened(&asked), "its dot stays cleared");
-        assert!(
-            !seen.threads.contains_key(&answered.id),
-            "a thread that asks nothing is forgotten"
-        );
-    }
-
-    #[test]
-    fn only_a_new_ask_flags_a_thread_again() {
-        let mut thread = with_ask(fixture("Payment holds API"), ts("2026-12-10T11:00:00Z"));
-        let mut seen = TodoSeen::new(ts("2026-12-10T10:00:00Z"));
-        assert!(seen.is_unopened(&thread));
-        seen.open_section(ts("2026-12-10T11:30:00Z"));
-        seen.open_thread(&thread);
-
-        thread.updated_at = ts("2026-12-10T12:00:00Z");
-        assert!(
-            !seen.is_unopened(&thread),
-            "a bump without an ask stays seen"
-        );
-
-        let thread = with_ask(thread, ts("2026-12-10T12:00:00Z"));
-        assert!(seen.is_new(&thread) && seen.is_unopened(&thread));
     }
 
     fn holds_ticket(thread: &mut Thread) -> &mut Ticket {
@@ -2864,6 +2868,7 @@ mod tests {
                             manual: None,
                             ask: None,
                             placed: None,
+                            unread: None,
                         },
                         ThreadContext {
                             context: Context::PullRequest(PullRequest {
@@ -2893,6 +2898,7 @@ mod tests {
                                     url: None,
                                     mentions_me: false,
                                 }],
+                                reviewed_at: None,
                                 ticket: Some(key.clone()),
                                 updated_at: at,
                                 merged_at: None,
@@ -2904,6 +2910,7 @@ mod tests {
                             manual: None,
                             ask: None,
                             placed: None,
+                            unread: None,
                         },
                     ],
                     state,
@@ -2963,6 +2970,132 @@ mod tests {
         println!("BENCHMARK_UI_VIEW_200_THREADS threads=200 inbox=50");
         print("groups_of_200_ms", groups_of);
         print("row_prep_50_ms", row_prep_50);
+    }
+
+    /// `thread` with its context at `index` unread since `since`
+    fn with_unread(mut thread: Thread, index: usize, since: &str) -> Thread {
+        assert_some!(thread.contexts.get_mut(index)).unread = Some(ts(since));
+        thread
+    }
+
+    #[test]
+    fn an_item_and_its_tab_are_unread_while_one_context_is() {
+        let thread = fixture("Payment holds API");
+        assert!(!is_unread(&thread));
+        assert!(tabs(&thread).iter().all(|tab| !tab.unread));
+
+        let thread = with_unread(thread, 1, "2026-12-10T11:00:00Z");
+        assert!(is_unread(&thread));
+        let unread: Vec<Vec<usize>> = tabs(&thread)
+            .into_iter()
+            .filter(|tab| tab.unread)
+            .map(|tab| tab.contexts)
+            .collect();
+        assert_eq!(unread, [vec![1]]);
+    }
+
+    #[test]
+    fn notes_cannot_be_marked_read_or_unread() {
+        let thread = fixture("Payment holds API");
+        let keys = readable_keys(&thread, 0..thread.contexts.len());
+        let notes = thread
+            .contexts
+            .iter()
+            .filter(|context| matches!(context.context, Context::Note(_)))
+            .count();
+        assert!(notes > 0, "the fixture has a note");
+        assert_eq!(keys.len(), thread.contexts.len() - notes);
+        assert!(keys.iter().all(|key| !key.starts_with("note:")));
+        let notes_tab = assert_some!(tabs(&thread).into_iter().find(|tab| tab.key == NOTES_TAB));
+        assert_eq!(notes_tab.readable_keys(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_todo_count_counts_unread_todo_items() {
+        let threads = fixture_threads();
+        assert_eq!(unread_count(&Groups::of(&threads).todo), 0);
+
+        // One unread item in Todo and one elsewhere
+        let in_todo = |thread: &Arc<Thread>| thread.state == ThreadState::Todo;
+        let todo = assert_some!(threads.iter().position(in_todo));
+        let other = assert_some!(threads.iter().position(|thread| !in_todo(thread)));
+        let mut threads = threads;
+        for index in [todo, other] {
+            let unread = with_unread((*threads[index]).clone(), 0, "2026-12-10T11:00:00Z");
+            threads[index] = Arc::new(unread);
+        }
+        assert_eq!(unread_count(&Groups::of(&threads).todo), 1);
+    }
+
+    #[test]
+    fn a_tab_shown_briefly_is_not_read() {
+        let hand = HandUnread::default();
+        let mut dwell = Dwell::default();
+        let first = dwell.show(vec!["slack:C1/1.0".to_owned()], &hand);
+        let second = dwell.show(vec!["ticket:OPS-7".to_owned()], &hand);
+        assert_eq!(
+            dwell.due(first, &hand),
+            None,
+            "the user moved on before the wait ended"
+        );
+        assert_eq!(
+            dwell.due(second, &hand),
+            Some(vec!["ticket:OPS-7".to_owned()])
+        );
+
+        // New activity in the same tab starts the wait over
+        let again = dwell.show(vec!["ticket:OPS-7".to_owned()], &hand);
+        assert_eq!(dwell.due(second, &hand), None);
+        assert_some!(dwell.due(again, &hand));
+    }
+
+    #[test]
+    fn marking_a_shown_tab_unread_outlasts_the_wait() {
+        let mut hand = HandUnread::default();
+        hand.mark(&["slack:C1/1.0".to_owned()]);
+        let mut dwell = Dwell::default();
+        let keys = vec!["slack:C1/1.0".to_owned(), "ticket:OPS-7".to_owned()];
+        let wait = dwell.show(keys, &hand);
+        assert_eq!(
+            dwell.due(wait, &hand),
+            Some(vec!["slack:C1/1.0".to_owned(), "ticket:OPS-7".to_owned()]),
+            "a mark from before the wait does not keep it unread"
+        );
+
+        hand.mark(&["ticket:OPS-7".to_owned()]);
+        assert_eq!(
+            dwell.due(wait, &hand),
+            Some(vec!["slack:C1/1.0".to_owned()])
+        );
+    }
+
+    #[rstest]
+    #[case::never_read(None, None)]
+    #[case::before_others_wrote(Some("2026-12-10T10:30:00Z"), Some(1))]
+    #[case::after_the_first(Some("2026-12-10T11:00:00Z"), Some(3))]
+    #[case::after_everything(Some("2026-12-10T12:00:00Z"), None)]
+    fn the_new_divider_sits_above_the_first_message_others_wrote(
+        #[case] since: Option<&str>,
+        #[case] expected: Option<usize>,
+    ) {
+        let message = |from_me: bool, at: &str| Message {
+            author: Person {
+                id: if from_me { "me" } else { "pat" }.to_owned(),
+                name: "Pat".to_owned(),
+            },
+            from_me,
+            text: "Rollout plan?".to_owned(),
+            at: ts(at),
+            url: None,
+            mentions_me: false,
+        };
+        let messages = [
+            message(true, "2026-12-10T10:00:00Z"),
+            message(false, "2026-12-10T10:45:00Z"),
+            message(true, "2026-12-10T11:30:00Z"),
+            message(false, "2026-12-10T11:40:00Z"),
+        ];
+        assert_eq!(first_unread(&messages, since.map(ts)), expected);
     }
 
     fn fixture_threads() -> Vec<Arc<Thread>> {

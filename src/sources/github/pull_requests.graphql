@@ -34,6 +34,14 @@ query SearchPullRequests($query: String!, $cursor: String, $includeThreads: Bool
         reviewThreads(first: 20) @include(if: $includeThreads) {
           ...ReviewThreadPage
         }
+        latestReviews(first: 20) @include(if: $includeThreads) {
+          nodes {
+            author {
+              ...ActorIdentity
+            }
+            submittedAt
+          }
+        }
       }
     }
   }

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                since\n            FROM\n                read_baseline\n            WHERE\n                id = 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "since",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "read_baseline",
+            "name": "since"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4fdf3559270597d0146344d6d6c328898d8dbbd6d62bcb519996c511dbe8d2b5"
+}

@@ -256,6 +256,7 @@ mod tests {
                 manual: None,
                 ask: None,
                 placed: None,
+                unread: None,
             }],
             state: ThreadState::Inbox,
             actions: Vec::new(),
@@ -373,6 +374,7 @@ mod tests {
                 checks: Checks::Passing,
                 review: ReviewDecision::Pending,
                 unanswered: Vec::new(),
+                reviewed_at: None,
                 ticket: TicketKey::parse("APP-8"),
                 updated_at: thread.updated_at,
                 merged_at: None,
@@ -384,6 +386,7 @@ mod tests {
             manual: None,
             ask: None,
             placed: None,
+            unread: None,
         }
     }
 
@@ -446,6 +449,7 @@ mod tests {
             manual: None,
             ask: None,
             placed: None,
+            unread: None,
         });
         let input = build_input(slice::from_ref(&thread), &window, THRESHOLD);
         let data = include_str!("../../tests/fixtures/standup/prompt-data.txt");

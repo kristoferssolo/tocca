@@ -13,6 +13,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Borrow,
+    collections::HashMap,
     fmt::{self, Write},
     ops::Not,
 };
@@ -452,6 +453,10 @@ pub struct PullRequest {
     /// Review comments and threads that still wait on the user's reply.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unanswered: Vec<Message>,
+    /// When someone else last submitted a review of the user's own pull
+    /// request, with or without comments. `None` for others' pull requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_at: Option<Timestamp>,
     /// The ticket named in the branch or title, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<TicketKey>,
@@ -594,6 +599,10 @@ pub struct ThreadContext {
     /// How the user put the context in this work item by hand, if they did
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed: Option<Placed>,
+    /// When the user last read the context, while it is unread: someone else
+    /// wrote in it since, or the user marked it unread
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<Timestamp>,
 }
 
 /// The Jira link type a ticket the user adds is linked with, when they ask
@@ -648,6 +657,24 @@ pub struct Placement {
     /// When the user added the ticket by hand, which makes Jira sync fetch
     /// it; `None` for a context that was only moved.
     pub added_at: Option<Timestamp>,
+}
+
+/// When the user last read a context, keyed by [`Context::key`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ReadMark {
+    pub read_at: Timestamp,
+    /// The user marked it unread by hand; it stays unread until read again.
+    pub unread: bool,
+}
+
+/// What the user has read
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadState {
+    /// Activity before this counts as read: the first launch that kept read
+    /// state, or the last time the user marked everything read
+    pub since: Timestamp,
+    /// By [`Context::key`]
+    pub contexts: HashMap<String, ReadMark>,
 }
 
 /// A one-click fix the app offers for a thread.

@@ -628,6 +628,7 @@ mod tests {
             manual: None,
             ask: None,
             placed: None,
+            unread: None,
         };
         let mut theirs = ticket("To Do", ts("2026-12-14T09:00:00Z"));
         if let Context::Ticket(ticket) = &mut theirs {

@@ -212,8 +212,8 @@ mod tests {
     use crate::{
         domain::{
             Action, ChannelKind, Checks, Discussion, Mark, Message, Note, NoteId, Person, Placed,
-            PrRole, PrState, Relations, ReviewDecision, SlackThread, Staging, StatusCategory,
-            Thread, ThreadState, Ticket, Turn,
+            PrRole, PrState, ReadState, Relations, ReviewDecision, SlackThread, Staging,
+            StatusCategory, Thread, ThreadState, Ticket, Turn,
         },
         engine::{Input, WorkflowConfig, build_threads},
     };
@@ -246,6 +246,7 @@ mod tests {
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,
                 placements,
+                reads: &ReadState::default(),
             },
             time(20),
         )
@@ -267,6 +268,7 @@ mod tests {
             checks: Checks::Pending,
             review: ReviewDecision::Pending,
             unanswered: Vec::new(),
+            reviewed_at: None,
             ticket,
             updated_at: time(8),
             merged_at: None,
