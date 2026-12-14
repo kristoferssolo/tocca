@@ -5,9 +5,14 @@
 //! missing config file, token, or database does not stop the UI: the backend
 //! keeps the problem as a setup message for the UI to show, and a source
 //! without a token simply never syncs.
+//!
+//! Saving settings or a token builds a new [`Backend`] and swaps it in with
+//! the next generation number, so callers always get the latest one and
+//! waiters wake up to it.
 
 mod attachments;
 mod connect;
+pub mod settings;
 mod standup;
 
 pub use crate::backend::{
@@ -21,19 +26,28 @@ use crate::{
     domain::{Action, Context, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
     fixtures,
     sources::jira::JiraError,
-    store::Source,
+    store::{Source, Store},
     sync::{InboxSnapshot, PollConfig, PollHandle, SyncError, SyncService},
 };
 use jiff::Timestamp;
-use std::{sync::Arc, time::Duration};
+use std::{
+    future,
+    ops::Deref,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError, RwLock},
+    time::Duration,
+};
 use thiserror::Error;
-use tokio::{sync::OnceCell, time};
+use tokio::{
+    sync::{self as tokio_sync, OnceCell, watch},
+    time,
+};
 
 /// Set in a debug build to browse the invented threads in [`crate::fixtures`]
 /// instead of real data, without a config file or tokens
 pub const FIXTURES_VAR: &str = "TOCCA_FIXTURES";
 
-/// How long [`Backend::wait_for_change`] waits before answering unchanged
+/// How long [`Shared::wait_for_change`] waits before answering unchanged
 const LONG_POLL: Duration = Duration::from_secs(25);
 
 /// Sources in the order the UI lists them
@@ -46,6 +60,9 @@ pub enum Backend {
     /// The config file or the store could not be loaded
     Unavailable {
         setup: Vec<String>,
+        /// The config file is missing or invalid, so the UI opens Settings
+        needs_config: bool,
+        generation: u64,
     },
     /// Read-only fixture threads for UI development
     Fixtures,
@@ -55,13 +72,18 @@ pub enum Backend {
 #[derive(Debug)]
 pub struct Live {
     service: SyncService,
+    /// The store the service writes to, kept open across a restart
+    store: Store,
+    database_path: PathBuf,
     setup: Vec<String>,
     standup: StandupConfig,
     mention_names: Vec<String>,
     /// Jira attachment images, when Jira is set up
     attachments: Option<Box<AttachmentImages>>,
-    /// Keeps the background poller alive; dropping it stops polling
-    polling: Option<PollHandle>,
+    /// Keeps the background poller alive; taking it out stops polling
+    polling: Mutex<Option<PollHandle>>,
+    /// Which [`Backend`] of this process this is, see [`Inbox::generation`]
+    generation: u64,
 }
 
 /// Why a server function could not do what was asked
@@ -89,28 +111,216 @@ pub enum ApiError {
     Standup(#[from] StandupError),
 }
 
-/// The backend for this process, built and started on first use
-pub async fn shared() -> &'static Backend {
-    static BACKEND: OnceCell<Backend> = OnceCell::const_new();
-    BACKEND.get_or_init(connect::start).await
+/// The current backend and its replacements
+#[derive(Debug)]
+pub struct Shared {
+    current: RwLock<Arc<Backend>>,
+    /// The generation of the current backend, sent on every swap
+    generation: watch::Sender<u64>,
+    /// Held to read by each [`Operation`] and to write by a restart, so a
+    /// restart waits for the operations running on the old backend, and
+    /// operations asked for meanwhile run on the new one
+    operations: tokio_sync::RwLock<()>,
+}
+
+/// The current backend, which no restart replaces while this lives
+#[derive(Debug)]
+pub struct Operation<'a> {
+    backend: Arc<Backend>,
+    _running: tokio_sync::RwLockReadGuard<'a, ()>,
+}
+
+impl Deref for Operation<'_> {
+    type Target = Backend;
+
+    fn deref(&self) -> &Backend {
+        &self.backend
+    }
+}
+
+impl Shared {
+    #[must_use]
+    pub fn new(backend: Backend) -> Self {
+        let generation = backend.generation();
+        Self {
+            current: RwLock::new(Arc::new(backend)),
+            generation: watch::Sender::new(generation),
+            operations: tokio_sync::RwLock::new(()),
+        }
+    }
+
+    /// The current backend, for an operation a restart waits for
+    pub async fn operate(&self) -> Operation<'_> {
+        let running = self.operations.read().await;
+        Operation {
+            backend: self.current(),
+            _running: running,
+        }
+    }
+
+    #[must_use]
+    pub fn current(&self) -> Arc<Backend> {
+        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Builds the next backend with `build`, given the current one and the
+    /// next generation, and swaps it in, once operations on the current one
+    /// finish. The old backend stops polling.
+    ///
+    /// # Errors
+    ///
+    /// Returns the message from `build` and keeps the current backend.
+    pub async fn restart<F>(
+        &self,
+        build: impl FnOnce(Arc<Backend>, u64) -> F,
+    ) -> Result<Inbox, String>
+    where
+        F: Future<Output = Result<Backend, String>>,
+    {
+        let _alone = self.operations.write().await;
+        let old = self.current();
+        let generation = self.generation.borrow().saturating_add(1);
+        let next = Arc::new(build(Arc::clone(&old), generation).await?);
+        old.stop_polling();
+        let inbox = next.inbox();
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = next;
+        self.generation.send_replace(generation);
+        Ok(inbox)
+    }
+
+    /// Waits for an inbox newer than revision `since` of backend `generation`
+    ///
+    /// Returns the current inbox at once when the caller has an older
+    /// backend's, and the new backend's inbox when one is swapped in.
+    pub async fn next_change(&self, generation: u64, since: u64) -> Inbox {
+        let mut swapped = self.generation.subscribe();
+        let backend = self.current();
+        if backend.generation() != generation {
+            return backend.inbox();
+        }
+        let changed = async {
+            match backend.wait_for_next_change(since).await {
+                Some(inbox) => inbox,
+                None => future::pending().await,
+            }
+        };
+        tokio::select! {
+            inbox = changed => inbox,
+            _ = swapped.changed() => self.current().inbox(),
+        }
+    }
+
+    /// Like [`Self::next_change`], but answers `None` after 25 seconds
+    /// without a change, so a remote client never holds a request open
+    /// indefinitely
+    pub async fn wait_for_change(&self, generation: u64, since: u64) -> Option<Inbox> {
+        time::timeout(LONG_POLL, self.next_change(generation, since))
+            .await
+            .ok()
+    }
+}
+
+/// The backends of this process, the first built and started on first use
+///
+/// Generations count from the time the process started, so a web client
+/// that outlived an earlier server process never takes this one's backend
+/// for an older one.
+pub async fn backends() -> &'static Shared {
+    static SHARED: OnceCell<Shared> = OnceCell::const_new();
+    SHARED
+        .get_or_init(|| async {
+            let started = u64::try_from(Timestamp::now().as_millisecond()).unwrap_or(0);
+            Shared::new(connect::start(started).await)
+        })
+        .await
+}
+
+/// The current backend, which a restart replaces only once the returned
+/// operation ends
+///
+/// Never ask for it again while holding one: a restart waiting in between
+/// would wait forever.
+pub async fn shared() -> Operation<'static> {
+    backends().await.operate().await
+}
+
+/// Rebuilds the backend from the config file and the Keychain, keeping the
+/// open store, and swaps it in. Returns the new backend's inbox.
+///
+/// # Errors
+///
+/// Returns why the config file cannot be loaded while a working backend
+/// runs; that backend then keeps running.
+pub async fn restart() -> Result<Inbox, String> {
+    // Its own task, so a client that gives up on the request cannot cancel
+    // a restart halfway, after the old backend stopped polling.
+    tokio::spawn(async { backends().await.restart(connect::restart).await })
+        .await
+        .map_err(|error| format!("the restart failed: {error}"))?
 }
 
 impl Backend {
     fn live(&self) -> Result<&Live, ApiError> {
         match self {
             Self::Live(live) => Ok(live),
-            Self::Unavailable { setup } => Err(ApiError::Unavailable(setup.join("; "))),
+            Self::Unavailable { setup, .. } => Err(ApiError::Unavailable(setup.join("; "))),
             Self::Fixtures => Err(ApiError::Fixtures),
+        }
+    }
+
+    /// See [`Inbox::generation`]
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        match self {
+            Self::Live(live) => live.generation,
+            Self::Unavailable { generation, .. } => *generation,
+            Self::Fixtures => 0,
+        }
+    }
+
+    /// The database a live backend uses
+    #[must_use]
+    pub fn database_path(&self) -> Option<&Path> {
+        match self {
+            Self::Live(live) => Some(&live.database_path),
+            Self::Unavailable { .. } | Self::Fixtures => None,
         }
     }
 
     #[must_use]
     fn start_polling(self, config: PollConfig) -> Self {
-        let Self::Live(mut live) = self else {
+        let Self::Live(live) = self else {
             return self;
         };
-        live.polling = Some(live.service.start_polling(config));
+        *live.polling.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(live.service.start_polling(config));
         Self::Live(live)
+    }
+
+    /// Stops background polling and waits for a refresh already running to
+    /// finish, so it cannot write to the store after a replacement reads it
+    async fn finish_polling(&self) {
+        let Self::Live(live) = self else {
+            return;
+        };
+        let handle = live
+            .polling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(handle) = handle {
+            handle.stop().await;
+        }
+    }
+
+    /// Stops background polling; a refresh already running finishes
+    fn stop_polling(&self) {
+        if let Self::Live(live) = self {
+            live.polling
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+        }
     }
 
     /// The current inbox
@@ -118,8 +328,14 @@ impl Backend {
     pub fn inbox(&self) -> Inbox {
         match self {
             Self::Live(live) => live.inbox(&live.service.snapshot()),
-            Self::Unavailable { setup } => Inbox {
+            Self::Unavailable {
+                setup,
+                needs_config,
+                generation,
+            } => Inbox {
                 setup: setup.clone(),
+                needs_config: *needs_config,
+                generation: *generation,
                 ..Inbox::default()
             },
             Self::Fixtures => Inbox {
@@ -135,25 +351,10 @@ impl Backend {
         }
     }
 
-    /// Waits up to 25 seconds for an inbox newer than `since`, returning `None`
-    /// when nothing changed before the timeout
-    pub async fn wait_for_change(&self, since: u64) -> Option<Inbox> {
-        let Self::Live(live) = self else {
-            time::sleep(LONG_POLL).await;
-            return None;
-        };
-        match time::timeout(LONG_POLL, live.service.wait_for_change(since)).await {
-            Ok(Some(snapshot)) => Some(live.inbox(&snapshot)),
-            Ok(None) | Err(_) => None,
-        }
-    }
-
-    /// Waits without a long-poll timeout for an inbox newer than `since`
-    ///
-    /// Used by the in-process desktop UI so an idle app wakes only on actual
-    /// state changes instead of every 25 seconds. Returns `None` for non-live
-    /// backends or when the sync service shuts down.
-    pub async fn wait_for_next_change(&self, since: u64) -> Option<Inbox> {
+    /// Waits for an inbox newer than `since`. Returns `None` for non-live
+    /// backends or when the sync service shuts down; [`Shared::next_change`]
+    /// also wakes when a newer backend replaces this one.
+    async fn wait_for_next_change(&self, since: u64) -> Option<Inbox> {
         let Self::Live(live) = self else {
             return None;
         };
@@ -478,10 +679,12 @@ impl Live {
             })
             .collect();
         Inbox {
+            generation: self.generation,
             revision: snapshot.revision,
             threads: Arc::clone(&snapshot.threads),
             sources,
             setup: self.setup.clone(),
+            needs_config: false,
             fixtures: false,
             mention_names: self.mention_names.clone(),
         }
@@ -593,9 +796,9 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn waiting_returns_at_once_when_the_caller_is_behind(#[future(awt)] live: Fixture) {
-        let backend = &live.backend;
-        let added = assert_ok!(backend.add_note(None, "Note").await);
-        let inbox = assert_some!(backend.wait_for_change(0).await);
+        let added = assert_ok!(live.backend.add_note(None, "Note").await);
+        let shared = Shared::new(live.backend);
+        let inbox = assert_some!(shared.wait_for_change(0, 0).await);
         assert_eq!(inbox.revision, added.inbox.revision);
         assert_eq!(inbox.threads.len(), 1);
     }
@@ -603,11 +806,95 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn waiting_returns_none_after_idle_timeout(#[future(awt)] live: Fixture) {
-        let backend = &live.backend;
-        let rev = backend.inbox().revision;
+        let rev = live.backend.inbox().revision;
+        let shared = Shared::new(live.backend);
         time::pause();
-        let outcome = backend.wait_for_change(rev).await;
+        let outcome = shared.wait_for_change(0, rev).await;
         assert_eq!(outcome, None);
+    }
+
+    fn unavailable(generation: u64, setup: &str) -> Backend {
+        Backend::Unavailable {
+            setup: vec![setup.to_owned()],
+            needs_config: true,
+            generation,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restart_wakes_waiters_with_the_new_backend() {
+        let shared = Arc::new(Shared::new(unavailable(0, "No config file")));
+        let waiter = tokio::spawn({
+            let shared = Arc::clone(&shared);
+            async move { shared.next_change(0, 0).await }
+        });
+        tokio::task::yield_now().await;
+
+        let restarted = assert_ok!(
+            shared
+                .restart(|old, generation| async move {
+                    assert_eq!(old.generation(), 0);
+                    Ok(unavailable(generation, "No token"))
+                })
+                .await
+        );
+
+        assert_eq!(restarted.generation, 1);
+        assert_eq!(restarted.setup, ["No token"]);
+        assert_eq!(assert_ok!(waiter.await), restarted);
+        assert_eq!(shared.current().generation(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_restart_waits_for_running_operations() {
+        let shared = Arc::new(Shared::new(unavailable(0, "No config file")));
+        let running = shared.operate().await;
+        let restart = tokio::spawn({
+            let shared = Arc::clone(&shared);
+            async move {
+                shared
+                    .restart(|_, generation| async move { Ok(unavailable(generation, "No token")) })
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+
+        let blocked = time::timeout(Duration::from_millis(50), shared.operate())
+            .await
+            .is_err();
+        assert!(blocked, "an operation started during the restart");
+        assert_eq!(running.generation(), 0);
+        assert!(!restart.is_finished());
+
+        drop(running);
+        assert_ok!(assert_ok!(restart.await));
+        assert_eq!(shared.operate().await.generation(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_caller_with_an_older_backend_gets_the_current_one_at_once() {
+        let shared = Shared::new(unavailable(3, "No token"));
+        let inbox = shared.next_change(2, 40).await;
+        assert_eq!(inbox.generation, 3);
+        assert_eq!(inbox.setup, ["No token"]);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_failed_restart_keeps_the_backend_running(#[future(awt)] live: Fixture) {
+        assert_ok!(live.backend.add_note(None, "Note").await);
+        let shared = Shared::new(live.backend);
+
+        let error = assert_err!(
+            shared
+                .restart(|_, _| async { Err("Invalid config".to_owned()) })
+                .await
+        );
+
+        assert_eq!(error, "Invalid config");
+        let current = shared.current();
+        assert_matches!(&*current, Backend::Live(_));
+        assert_eq!(current.inbox().threads.len(), 1);
     }
 
     #[rstest]
@@ -639,8 +926,12 @@ mod tests {
     async fn an_unavailable_backend_explains_why() {
         let backend = Backend::Unavailable {
             setup: vec!["No config file".to_owned(), "No token".to_owned()],
+            needs_config: true,
+            generation: 0,
         };
-        assert_eq!(backend.inbox().setup, ["No config file", "No token"]);
+        let inbox = backend.inbox();
+        assert_eq!(inbox.setup, ["No config file", "No token"]);
+        assert!(inbox.needs_config);
         let error = assert_err!(backend.settle(&ThreadId::from_stored("x".to_owned())).await);
         assert_eq!(
             error.to_string(),

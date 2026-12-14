@@ -6,10 +6,17 @@ thread; the sidebar shows only the threads where it is your move.
 
 ## Usage
 
-Run `tocca` without arguments to open the desktop app. On macOS, run
-`tocca auth jira`, `tocca auth github`, or `tocca auth slack` to enter a
-source token and store it in your login Keychain. The prompt hides the token
-as you type.
+Run `tocca` without arguments to open the desktop app. Settings (the gear in
+the header, or Cmd+,) edits `~/.config/tocca/config.toml` and opens by itself
+when that file is missing or invalid. Saving restarts the sources with the new
+settings. The file stays the source of truth: hand edits keep working, and a
+save rewrites only the settings that changed, keeping comments. Set
+`TOCCA_CONFIG` to use another file.
+
+Settings also stores each source token in your login Keychain and can test
+it with one read-only request. On macOS, `tocca auth jira`, `tocca auth github`,
+or `tocca auth slack` does the same from a terminal, hiding the token as you
+type. Tokens never go into the config file or the database.
 
 ## Architecture
 
@@ -75,4 +82,6 @@ before a plain `cargo build` in a fresh checkout. `just check` does this itself.
 
 To browse the invented threads in `src/fixtures` without a config file or
 tokens, set `TOCCA_FIXTURES=1` for a debug build, for example
-`TOCCA_FIXTURES=1 just run`. Fixture threads are read-only.
+`TOCCA_FIXTURES=1 just run`. Fixture threads are read-only. A debug build reads and writes tokens under the
+Keychain service named by `TOCCA_KEYCHAIN_SERVICE` instead of `tocca`, so
+development can leave the real tokens alone.

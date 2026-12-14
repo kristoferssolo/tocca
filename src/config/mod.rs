@@ -1,20 +1,26 @@
 //! Local configuration and credentials for the server process
 
 mod file;
+mod form;
 mod secrets;
 
 #[cfg(target_os = "macos")]
 pub use crate::config::secrets::LoginKeychain;
 #[cfg(unix)]
 pub use crate::config::secrets::authenticate;
-pub use crate::config::secrets::{SecretError, SecretStore, SecretToken, TokenKind};
+pub use crate::config::{
+    form::{ConfigFile, SaveError, field_error},
+    secrets::{SecretError, SecretStore, SecretToken, TokenKind},
+};
 use crate::{config::file::FileConfig, engine::WorkflowConfig};
 use jiff::{
     civil::{Time, Weekday},
     tz::TimeZone,
 };
 use std::{
-    env, fs, io,
+    env,
+    ffi::OsString,
+    fs, io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -110,13 +116,17 @@ pub enum ConfigError {
     },
 }
 
+/// Names another config file in place of ~/.config/tocca/config.toml
+pub const CONFIG_VAR: &str = "TOCCA_CONFIG";
+
 impl Config {
-    /// Returns the standard config path, ~/.config/tocca/config.toml
+    /// Returns the config path: [`CONFIG_VAR`] when set, otherwise
+    /// ~/.config/tocca/config.toml
     ///
     /// # Errors
     /// Returns [`ConfigError::HomeDirectory`] if the home directory is unavailable.
     pub fn default_path() -> Result<PathBuf, ConfigError> {
-        Ok(home_dir("the config file")?.join(".config/tocca/config.toml"))
+        config_path(env::var_os(CONFIG_VAR))
     }
 
     /// Loads a caller-supplied path, or the standard config path for None
@@ -141,6 +151,15 @@ impl Config {
 
 fn home_dir(setting: &'static str) -> Result<PathBuf, ConfigError> {
     env::home_dir().ok_or(ConfigError::HomeDirectory { setting })
+}
+
+/// The config file `requested` names, as [`CONFIG_VAR`] does, or
+/// ~/.config/tocca/config.toml
+fn config_path(requested: Option<OsString>) -> Result<PathBuf, ConfigError> {
+    match requested.filter(|path| !path.is_empty()) {
+        Some(path) => Ok(PathBuf::from(path)),
+        None => Ok(home_dir("the config file")?.join(".config/tocca/config.toml")),
+    }
 }
 
 #[cfg(test)]
@@ -297,11 +316,21 @@ mod tests {
         assert_ok!(Config::load(Some(&example)));
     }
 
-    #[test]
-    fn default_config_path_is_under_home() {
+    #[rstest]
+    #[case::unset(None)]
+    #[case::empty(Some(""))]
+    fn the_config_path_defaults_to_home(#[case] requested: Option<&str>) {
         assert_eq!(
-            assert_ok!(Config::default_path()),
+            assert_ok!(config_path(requested.map(OsString::from))),
             assert_some!(env::home_dir()).join(".config/tocca/config.toml")
+        );
+    }
+
+    #[test]
+    fn the_config_variable_names_another_file() {
+        assert_eq!(
+            assert_ok!(config_path(Some(OsString::from("/srv/tocca.toml")))),
+            Path::new("/srv/tocca.toml")
         );
     }
 }

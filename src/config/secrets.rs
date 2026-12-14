@@ -120,7 +120,7 @@ pub trait SecretStore {
 pub enum SecretError {
     #[error("expected a token source of jira, github, or slack")]
     UnknownKind,
-    #[error("the {kind} token is missing. Run `tocca auth {kind}` to store it")]
+    #[error("the {kind} token is missing. Add it in Settings or run `tocca auth {kind}`")]
     Missing { kind: TokenKind },
     #[error("invalid {kind} token: {reason}")]
     InvalidToken {
@@ -133,9 +133,16 @@ pub enum SecretError {
         #[source]
         source: io::Error,
     },
+    #[error("tokens are stored in the macOS login Keychain")]
+    NoKeychain,
     #[cfg(target_os = "macos")]
     #[error("could not find the home directory to locate the login Keychain")]
     NoHomeDirectory,
+    #[cfg(target_os = "macos")]
+    #[error(
+        "TOCCA_KEYCHAIN_SERVICE must be letters, digits, dots, dashes, or underscores, so tocca does not fall back to the real tokens"
+    )]
+    InvalidService,
     #[cfg(target_os = "macos")]
     #[error("could not run /usr/bin/security for the {kind} token")]
     KeychainTool {

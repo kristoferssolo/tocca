@@ -41,6 +41,7 @@ tokio = { version = "1.54", default-features = false, features = [
   "time",
 ], optional = true }
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"], optional = true }
+toml_edit = { version = "0.25", optional = true }
 url = { version = "2.5", optional = true }
 zeroize = { version = "1.9", optional = true }
 
@@ -74,7 +75,15 @@ store = ["dep:serde_json", "dep:sqlx", "dep:thiserror", "dep:tokio"]
 github = ["dep:pulldown-cmark", "dep:reqwest", "dep:serde_json", "dep:thiserror"]
 jira = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
 standup = ["dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio"]
-config = ["dep:rpassword", "dep:serde_path_to_error", "dep:thiserror", "dep:toml", "dep:url", "dep:zeroize"]
+config = [
+  "dep:rpassword",
+  "dep:serde_path_to_error",
+  "dep:thiserror",
+  "dep:toml",
+  "dep:toml_edit",
+  "dep:url",
+  "dep:zeroize",
+]
 slack = ["dep:reqwest", "dep:serde_json", "dep:thiserror", "dep:tokio"]
 sync = ["store", "dep:thiserror", "dep:tokio", "tokio/rt", "tokio/sync"]
 

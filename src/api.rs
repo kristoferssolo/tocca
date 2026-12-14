@@ -18,6 +18,11 @@ use std::sync::Arc;
 /// Everything the main screen shows, at one revision of the inbox
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inbox {
+    /// Which backend of the server process sent it. Saving settings starts a
+    /// new backend whose revisions count from zero again, so a client orders
+    /// inboxes by generation first, then by revision.
+    #[serde(default)]
+    pub generation: u64,
     /// Increases with every change, so a client can ask for newer data only
     pub revision: u64,
     /// Derived threads shared via [`Arc`] so in-process desktop reads avoid deep clones
@@ -26,6 +31,9 @@ pub struct Inbox {
     pub sources: Vec<SourceStatus>,
     /// Why some or all sources cannot sync, such as a missing token
     pub setup: Vec<String>,
+    /// The config file is missing or invalid, so the UI opens Settings
+    #[serde(default)]
+    pub needs_config: bool,
     /// The threads are invented fixtures and cannot be changed
     pub fixtures: bool,
     /// Names that mark a mention of the user, as in `@name`
@@ -88,7 +96,8 @@ pub async fn inbox() -> Result<Inbox, ServerFnError> {
     Ok(backend::shared().await.inbox())
 }
 
-/// Waits for an inbox newer than `since` and returns it
+/// Waits for an inbox newer than revision `since` of backend `generation`
+/// and returns it, at once when the server has started a newer backend
 ///
 /// After a while without changes it returns `Ok(None)`, so callers loop
 /// without transferring or cloning an unchanged inbox and a client never holds
@@ -98,8 +107,11 @@ pub async fn inbox() -> Result<Inbox, ServerFnError> {
 ///
 /// Fails when the server cannot be reached from a client-only build.
 #[post("/api/inbox/wait")]
-pub async fn wait_for_change(since: u64) -> Result<Option<Inbox>, ServerFnError> {
-    Ok(backend::shared().await.wait_for_change(since).await)
+pub async fn wait_for_change(generation: u64, since: u64) -> Result<Option<Inbox>, ServerFnError> {
+    Ok(backend::backends()
+        .await
+        .wait_for_change(generation, since)
+        .await)
 }
 
 /// Fetches every configured source now

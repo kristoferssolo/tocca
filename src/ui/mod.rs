@@ -7,6 +7,7 @@
 mod detail;
 mod icons;
 mod outline;
+mod settings;
 mod snooze;
 mod time;
 mod title_bar;
@@ -19,6 +20,7 @@ use crate::{
     domain::{Action, ContextStatus, NoteId, ThreadId, ThreadState},
     ui::{
         outline::{Outline, Shelves},
+        settings::{SettingsSlot, SettingsState, use_settings_state},
         snooze::presets::{self, SnoozePreset},
         title_bar::TitleBar,
         view::{Groups, HandUnread, Phase, Replay, Section, Shelf, Toast},
@@ -63,6 +65,13 @@ const REVEAL_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); \
 /// renderer, where a Rust timer would need a runtime per platform.
 const TOAST_TIMER_SCRIPT: &str =
     "await new Promise((done) => setTimeout(done, 4000)); return true;";
+
+/// Sends a message for every Cmd+, (macOS's shortcut for settings) and stays
+/// alive for the life of the window.
+const SETTINGS_SHORTCUT_SCRIPT: &str = "document.addEventListener('keydown', (event) => { \
+    if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === ',') { \
+    event.preventDefault(); dioxus.send(true); } }); \
+    await new Promise(() => {});";
 
 #[component]
 pub fn App() -> Element {
@@ -154,8 +163,8 @@ struct AppState {
     snooze_menu: Signal<Option<String>>,
     /// The item the custom snooze dialog is open for
     custom_snooze: Signal<Option<ThreadId>>,
-    /// The snooze options editor is open
-    snooze_options: Signal<bool>,
+    /// The Settings screen
+    settings: SettingsState,
 }
 
 /// A right-click menu on a work item or a tab
@@ -172,6 +181,7 @@ struct Menu {
 
 /// Creates the shared state with the most recent inbox item expanded.
 fn use_app_state(inbox: Inbox) -> AppState {
+    let settings = use_settings_state(inbox.needs_config);
     let expanded = use_signal(|| {
         inbox
             .threads
@@ -208,7 +218,6 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let snooze_presets = use_signal(|| presets::DEFAULT_PRESETS.to_vec());
     let snooze_menu = use_signal(|| None);
     let custom_snooze = use_signal(|| None);
-    let snooze_options = use_signal(|| false);
     use_context_provider(|| AppState {
         inbox,
         mention_names,
@@ -234,7 +243,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
         snooze_presets,
         snooze_menu,
         custom_snooze,
-        snooze_options,
+        settings,
     })
 }
 
@@ -401,9 +410,14 @@ impl AppState {
         }
     }
 
-    /// Shows `inbox` only when its revision is strictly newer than the current one
+    /// Shows `inbox` only when it is strictly newer than the current one: from
+    /// a newer backend, or a newer revision of the same one
     fn receive(mut self, inbox: Inbox) {
-        if inbox.revision > self.inbox.peek().revision {
+        let newer = {
+            let current = self.inbox.peek();
+            (inbox.generation, inbox.revision) > (current.generation, current.revision)
+        };
+        if newer {
             self.inbox.set(inbox);
         }
     }
@@ -623,24 +637,34 @@ fn Shell(inbox: Inbox) -> Element {
             snooze_presets.set(presets::sanitize(stored));
         }
     });
+    use_future(move || async move {
+        let mut eval = document::eval(SETTINGS_SHORTCUT_SCRIPT);
+        while eval.recv::<bool>().await.is_ok() {
+            state.settings.show(None);
+        }
+    });
     // Live updates: in-process desktop waits directly on the sync service
     // watch channel with no 25-second timeout; remote clients long-poll.
+    // Either way a restarted backend's inbox arrives at once.
     use_future(move || async move {
         #[cfg(feature = "server")]
         {
-            let backend = backend::shared().await;
+            let backends = backend::backends().await;
             loop {
-                let since = state.inbox.peek().revision;
-                let Some(inbox) = backend.wait_for_next_change(since).await else {
-                    break;
+                let (generation, since) = {
+                    let inbox = state.inbox.peek();
+                    (inbox.generation, inbox.revision)
                 };
-                state.receive(inbox);
+                state.receive(backends.next_change(generation, since).await);
             }
         }
         #[cfg(not(feature = "server"))]
         loop {
-            let since = state.inbox.peek().revision;
-            match api::wait_for_change(since).await {
+            let (generation, since) = {
+                let inbox = state.inbox.peek();
+                (inbox.generation, inbox.revision)
+            };
+            match api::wait_for_change(generation, since).await {
                 Ok(Some(inbox)) => state.receive(inbox),
                 Ok(None) => {}
                 Err(error) => {
@@ -654,15 +678,28 @@ fn Shell(inbox: Inbox) -> Element {
             }
         }
     });
+    // The inbox also waits while a save restarts the backend after Settings
+    // closes, so no action reaches the backend being replaced.
+    let covered = (state.settings.open)() || state.settings.busy();
     rsx! {
         div { class: "flex h-screen flex-col overflow-hidden bg-canvas text-[13px] leading-[1.45] text-text",
             TitleBar {}
-            main {
-                class: "min-h-0 flex-1 overflow-y-auto",
-                "data-motion-scroll": "",
-                Outline {}
+            div { class: "relative flex min-h-0 flex-1 flex-col",
+                // The outline stays mounted under the settings, so it keeps
+                // its scroll position and drafts. It stacks its menus and
+                // dialogs within itself, so none shows over the settings.
+                div {
+                    class: "isolate flex min-h-0 flex-1 flex-col",
+                    "inert": covered.then_some(""),
+                    main {
+                        class: "min-h-0 flex-1 overflow-y-auto",
+                        "data-motion-scroll": "",
+                        Outline {}
+                    }
+                    Shelves {}
+                }
+                SettingsSlot {}
             }
-            Shelves {}
         }
     }
 }
@@ -790,6 +827,7 @@ mod tests {
     fn bench_inbox(revision: u64, threads: Arc<[Arc<Thread>]>) -> Inbox {
         let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         Inbox {
+            generation: 0,
             revision,
             threads,
             sources: vec![SourceStatus {
@@ -799,6 +837,7 @@ mod tests {
                 last_error: None,
             }],
             setup: Vec::new(),
+            needs_config: false,
             fixtures: false,
             mention_names: Vec::new(),
         }

@@ -9,7 +9,7 @@ use crate::{
         AppState, Standup, Starting,
         detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
         icons::{Glyph, Icon},
-        snooze::{CustomSnoozeSlot, SnoozeMenu, SnoozeOptionsSlot},
+        snooze::{CustomSnoozeSlot, SnoozeMenu},
         time, use_replay,
         view::{self, Dwell, READ_DWELL_MS, SearchQuery, Section, Shelf, StartKind, Tab},
     },
@@ -78,7 +78,6 @@ pub fn Outline() -> Element {
             SearchBar {}
             Notices {}
             StandupSlot {}
-            SnoozeOptionsSlot {}
             ComposerSlot {}
             // A one-item keyed list, so switching sections mounts a new list
             // that the row motion treats as fresh instead of animating every
@@ -230,6 +229,16 @@ fn Header(
                     onclick: move |_| state.toggle_search(),
                     Icon { glyph: Glyph::Search }
                 }
+                button {
+                    r#type: "button",
+                    class: "btn-icon",
+                    "data-tip": "Settings ⌘,",
+                    "data-tip-side": "bottom",
+                    aria_label: "Settings",
+                    "aria-keyshortcuts": "Meta+Comma",
+                    onclick: move |_| state.settings.show(None),
+                    Icon { glyph: Glyph::Settings }
+                }
             }
         }
     }
@@ -291,6 +300,14 @@ fn Notices() -> Element {
             }
             for line in setup.iter() {
                 p { key: "{line}", "{line}" }
+            }
+            if !setup.is_empty() && !fixtures {
+                button {
+                    r#type: "button",
+                    class: "btn-text -ml-1 text-text",
+                    onclick: move |_| state.settings.show(None),
+                    "Open settings"
+                }
             }
             if let Some(notice) = notice {
                 p { class: "text-text", "{notice}" }
@@ -860,8 +877,9 @@ fn is_unread_key(event: &KeyboardEvent) -> bool {
 }
 
 /// Resolves `true` once the element whose id it receives has been on screen
-/// in a visible window for the milliseconds it receives next, without a
-/// break, or `false` when it receives anything after that.
+/// in a visible window, and not under the Settings screen, for the
+/// milliseconds it receives next, without a break, or `false` when it
+/// receives anything after that.
 const READ_AFTER_DWELL_SCRIPT: &str = r#"
 const [id, ms] = await dioxus.recv();
 const panel = document.getElementById(id);
@@ -869,9 +887,10 @@ if (!panel) return false;
 return await new Promise((done) => {
   let inView = false;
   let timer;
+  const covered = () => panel.closest("[inert]") !== null;
   const arm = () => {
     clearTimeout(timer);
-    if (inView && document.visibilityState === "visible") {
+    if (inView && document.visibilityState === "visible" && !covered()) {
       timer = setTimeout(() => finish(true), ms);
     }
   };
@@ -879,13 +898,16 @@ return await new Promise((done) => {
     inView = entries.some((entry) => entry.isIntersecting);
     arm();
   }, { rootMargin: "-24px 0px" });
+  const inert = new MutationObserver(arm);
   const finish = (read) => {
     clearTimeout(timer);
     observer.disconnect();
+    inert.disconnect();
     document.removeEventListener("visibilitychange", arm);
     done(read);
   };
   observer.observe(panel);
+  inert.observe(document.body, { attributes: true, attributeFilter: ["inert"], subtree: true });
   document.addEventListener("visibilitychange", arm);
   dioxus.recv().then(() => finish(false));
 });
