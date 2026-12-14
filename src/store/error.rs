@@ -59,5 +59,19 @@ pub enum StoreError {
     InvalidStoredPrNumber { number: i64 },
 }
 
+impl StoreError {
+    /// What part of the store failed, safe to log where the message is not
+    #[must_use]
+    pub const fn category(&self) -> &'static str {
+        match self {
+            Self::Database(_) => "database",
+            Self::Migration(_) => "migration",
+            Self::Io(_) => "io",
+            Self::Json(_) => "json",
+            _ => "invalid_data",
+        }
+    }
+}
+
 /// Convenience result alias for store operations
 pub type Result<T> = std::result::Result<T, StoreError>;

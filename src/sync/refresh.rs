@@ -1,5 +1,6 @@
 use crate::{
     domain::{Context, ContextMark, TicketKey},
+    failure::FailureKind,
     store::{Source, SourceSyncWrite, StoreError},
     sync::{
         RefreshReport, SourceOutcome, SyncServiceInner,
@@ -8,13 +9,20 @@ use crate::{
         state::AppliedSourceUpdate,
     },
 };
+use dioxus::logger::tracing::{debug, error, info, warn};
 use jiff::Timestamp;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{spawn, sync::watch, task::JoinSet, time};
+
+/// A source fetch this slow is logged even when it succeeds
+const SLOW_FETCH: Duration = Duration::from_secs(10);
+
+/// Saving a refresh this slow is logged
+const SLOW_SAVE: Duration = Duration::from_secs(1);
 
 pub(super) type RefreshResult = std::result::Result<RefreshReport, Arc<StoreError>>;
 
@@ -50,7 +58,10 @@ impl SyncServiceInner {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             match &*slot {
-                RefreshSlot::Running(existing) => existing.clone(),
+                RefreshSlot::Running(existing) => {
+                    debug!("Waiting for the refresh already running");
+                    existing.clone()
+                }
                 RefreshSlot::Idle => {
                     let (tx, rx) = watch::channel(None);
                     *slot = RefreshSlot::Running(rx.clone());
@@ -110,7 +121,15 @@ impl SyncServiceInner {
                 (Arc::clone(fetcher), state.added_ticket_keys())
             })
             .filter(|(_, keys)| !keys.is_empty());
-        let fetched = fetch_sources_concurrently(adapters, added, self.source_timeout).await;
+        let started = Instant::now();
+        let (fetched, elapsed) =
+            fetch_sources_concurrently(adapters, added, self.source_timeout).await;
+        let fetch_elapsed = started.elapsed();
+        for (source, result) in &fetched {
+            if let Err(error) = result {
+                log_failed_fetch(*source, error, elapsed.get(source).copied());
+            }
+        }
         let RefreshPlan {
             outcomes,
             updates,
@@ -150,16 +169,22 @@ impl SyncServiceInner {
             })
             .collect::<Vec<_>>();
 
-        // Saved first: once the batch replaces merged DM rows, nothing is left
-        // to carry their answers over from
-        self.store
-            .set_context_marks(&carried_marks)
-            .await
-            .map_err(Arc::new)?;
-        self.store
-            .save_refresh_batch(&writes)
-            .await
-            .map_err(Arc::new)?;
+        let save_started = Instant::now();
+        if let Err(error) = self.save_refresh(&carried_marks, &writes).await {
+            error!(
+                sources = writes.len(),
+                store_error = %error.category(),
+                "Could not save a refresh; the inbox keeps what it showed"
+            );
+            return Err(Arc::new(error));
+        }
+        log_saved_refresh(
+            &outcomes,
+            &updates,
+            &elapsed,
+            fetch_elapsed,
+            save_started.elapsed(),
+        );
 
         let snapshot = self.mutate_and_rebuild(|inputs| {
             for (key, mark) in carried_marks {
@@ -175,6 +200,17 @@ impl SyncServiceInner {
         }
 
         Ok(RefreshReport { outcomes, snapshot })
+    }
+
+    async fn save_refresh(
+        &self,
+        carried_marks: &[(String, ContextMark)],
+        writes: &[SourceSyncWrite<'_>],
+    ) -> std::result::Result<(), StoreError> {
+        // Saved first: once the batch replaces merged DM rows, nothing is left
+        // to carry their answers over from
+        self.store.set_context_marks(carried_marks).await?;
+        self.store.save_refresh_batch(writes).await
     }
 
     /// Compare incoming batches against the in-memory cache so unchanged
@@ -277,13 +313,101 @@ struct RefreshPlan {
 /// The tickets the user added by hand and what reads them
 type AddedTickets = (Arc<dyn ErasedTicketFetcher>, Vec<TicketKey>);
 
+/// Logs that `source` could not be fetched, by kind of failure only
+fn log_failed_fetch(source: Source, error: &SourceError, elapsed: Option<Duration>) {
+    let kind = error.kind();
+    let elapsed_ms = elapsed.map(|elapsed| elapsed.as_millis());
+    let retry_after_s = error.retry_after().map(|delay| delay.as_secs());
+    if kind == FailureKind::Internal {
+        error!(source = %source, failure = %kind, elapsed_ms, "Source sync failed");
+    } else {
+        warn!(
+            source = %source,
+            failure = %kind,
+            elapsed_ms,
+            retry_after_s,
+            "Source sync failed"
+        );
+    }
+}
+
+/// Logs a refresh that was saved, and each source it fetched, at debug level
+/// unless a fetch or the save was slow
+fn log_saved_refresh(
+    outcomes: &BTreeMap<Source, SourceOutcome>,
+    updates: &[AppliedSourceUpdate],
+    elapsed: &HashMap<Source, Duration>,
+    fetch_elapsed: Duration,
+    save_elapsed: Duration,
+) {
+    let failed = outcomes
+        .values()
+        .filter(|outcome| matches!(outcome, SourceOutcome::Failed { .. }))
+        .count();
+    debug!(
+        sources = outcomes.len(),
+        failed,
+        fetch_ms = fetch_elapsed.as_millis(),
+        save_ms = save_elapsed.as_millis(),
+        "Refresh finished"
+    );
+    if save_elapsed >= SLOW_SAVE {
+        info!(
+            sources = outcomes.len(),
+            save_ms = save_elapsed.as_millis(),
+            "Saving a refresh was slow"
+        );
+    }
+    for update in updates {
+        let AppliedSourceUpdate::Succeeded {
+            source, contexts, ..
+        } = update
+        else {
+            continue;
+        };
+        let Some(SourceOutcome::Succeeded {
+            context_count,
+            shared_pr_count,
+        }) = outcomes.get(source)
+        else {
+            continue;
+        };
+        let elapsed = elapsed.get(source).copied().unwrap_or_default();
+        let changed = contexts.is_some();
+        debug!(
+            source = %source,
+            elapsed_ms = elapsed.as_millis(),
+            contexts = context_count,
+            shared_prs = shared_pr_count,
+            changed,
+            "Source synced"
+        );
+        if elapsed >= SLOW_FETCH {
+            info!(
+                source = %source,
+                elapsed_ms = elapsed.as_millis(),
+                contexts = context_count,
+                "Source sync was slow"
+            );
+        }
+    }
+}
+
+/// Each source's fetch result, and how long each fetch took
+type Fetched = (
+    Vec<(Source, std::result::Result<SourceFetch, SourceError>)>,
+    HashMap<Source, Duration>,
+);
+
 async fn fetch_sources_concurrently(
     adapters: Vec<Arc<dyn ErasedContextSource>>,
     mut added: Option<AddedTickets>,
     timeout: Duration,
-) -> Vec<(Source, std::result::Result<SourceFetch, SourceError>)> {
+) -> Fetched {
+    let started = Instant::now();
     let mut join_set = JoinSet::new();
     let mut task_sources = HashMap::with_capacity(adapters.len());
+    let mut elapsed = HashMap::with_capacity(adapters.len());
 
     for adapter in adapters {
         let source = adapter.source();
@@ -296,7 +420,7 @@ async fn fetch_sources_concurrently(
             let outcome = time::timeout(timeout, fetch_with_added(&*adapter, added))
                 .await
                 .unwrap_or_else(|_| Err(SourceError::timeout(source, timeout)));
-            (source, outcome)
+            (source, outcome, started.elapsed())
         });
         task_sources.insert(handle.id(), source);
     }
@@ -306,22 +430,27 @@ async fn fetch_sources_concurrently(
     // timeout timers remain active across blocking database worker hops.
     while let Some(joined) = join_set.join_next().await {
         let entry = match joined {
-            Ok((source, result)) => (source, result),
+            Ok((source, result, took)) => {
+                elapsed.insert(source, took);
+                (source, result)
+            }
             Err(join_error) => {
                 let Some(source) = task_sources.remove(&join_error.id()) else {
                     continue;
                 };
+                elapsed.insert(source, started.elapsed());
                 (
                     source,
-                    Err(SourceError::new(format!(
-                        "{source} refresh task failed: {join_error}"
-                    ))),
+                    Err(
+                        SourceError::new(format!("{source} refresh task failed: {join_error}"))
+                            .with_kind(FailureKind::Internal),
+                    ),
                 )
             }
         };
         fetched.push(entry);
     }
-    fetched
+    (fetched, elapsed)
 }
 
 /// Fetches `adapter`, then the tickets in `added` it did not return. Either
@@ -436,6 +565,7 @@ mod tests {
     enum FakeBehavior {
         Ok(SourceFetch),
         Fail(&'static str, Option<Duration>),
+        Error(fn() -> SourceError),
         Hang,
         Barrier(Arc<Barrier>, Vec<Context>),
         Gated(Arc<AtomicUsize>, Arc<Notify>, Arc<Notify>, Vec<Context>),
@@ -452,6 +582,7 @@ mod tests {
             match &self.1 {
                 FakeBehavior::Ok(fetch) => Ok(fetch.clone()),
                 FakeBehavior::Fail(msg, hint) => Err(SourceError::rate_limited(*msg, *hint)),
+                FakeBehavior::Error(error) => Err(error()),
                 FakeBehavior::Hang => pending().await,
                 FakeBehavior::Barrier(barrier, contexts) => {
                     barrier.wait().await;
@@ -704,6 +835,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_refresh_calls_coalesce_into_one_fetch() {
+        let (_guard, logs) = crate::logging::capture();
         let (_dir, store) = temp_store().await;
         let at = ts("2026-12-11T10:00:00Z");
         let calls = Arc::new(AtomicUsize::new(0));
@@ -745,12 +877,119 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(r1.snapshot.revision, r2.snapshot.revision);
         assert_eq!(r2.snapshot.revision, r3.snapshot.revision);
+        let synced = logs.lines_with("Source synced");
+        assert_eq!(synced.len(), 1, "{}", logs.text());
+        assert!(
+            synced[0].contains("source=jira")
+                && synced[0].contains("contexts=1 shared_prs=0 changed=true"),
+            "{}",
+            synced[0]
+        );
+        assert_eq!(logs.lines_with("Refresh finished").len(), 1);
+        assert_eq!(
+            logs.lines_with("Waiting for the refresh already running")
+                .len(),
+            2
+        );
 
         let fourth = spawn_refresh();
         entered.notified().await;
         release.notify_one();
         assert_ok!(assert_ok!(fourth.await));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let synced = logs.lines_with("Source synced");
+        assert_eq!(synced.len(), 2, "{}", logs.text());
+        assert!(synced[1].contains("changed=false"), "{}", synced[1]);
+    }
+
+    #[cfg(feature = "jira")]
+    #[tokio::test]
+    async fn failed_sources_log_their_kind_and_none_of_their_text() {
+        use crate::sources::jira::{JiraError, JiraErrorBody};
+        use reqwest::StatusCode;
+
+        let (_guard, logs) = crate::logging::capture();
+        let (_dir, store) = temp_store().await;
+        let at = ts("2026-12-11T10:00:00Z");
+        let service = assert_ok!(
+            SyncService::builder(store)
+                .source_timeout(Duration::from_millis(50))
+                .with_clock(move || at)
+                .with_source(FakeSource(
+                    Source::Jira,
+                    FakeBehavior::Error(|| {
+                        SourceError::from(JiraError::Status {
+                            status: StatusCode::BAD_REQUEST,
+                            body: JiraErrorBody {
+                                error_messages: vec!["SECRET-BODY-MARKER".to_owned()],
+                                ..JiraErrorBody::default()
+                            },
+                        })
+                    }),
+                ))
+                .with_source(FakeSource(
+                    Source::GitHub,
+                    FakeBehavior::Error(|| {
+                        SourceError::new("SECRET-MESSAGE-MARKER at https://SECRET-URL-MARKER")
+                    }),
+                ))
+                .with_source(FakeSource(Source::Slack, FakeBehavior::Hang))
+                .build()
+                .await
+        );
+
+        let report = assert_ok!(service.refresh().await);
+
+        let jira = report.snapshot.sync_states.get(&Source::Jira);
+        assert!(
+            jira.and_then(|state| state.last_error.as_deref())
+                .is_some_and(|error| error.contains("SECRET-BODY-MARKER")),
+            "the inbox still shows the full message"
+        );
+        let failed = logs.lines_with("Source sync failed");
+        assert_eq!(failed.len(), 3, "{}", logs.text());
+        for (source, failure) in [
+            ("jira", "http_400"),
+            ("github", "other"),
+            ("slack", "timeout"),
+        ] {
+            let expected = format!("source={source} failure={failure}");
+            assert!(
+                failed.iter().any(|line| line.contains(&expected)),
+                "{expected}: {failed:#?}"
+            );
+        }
+        assert_eq!(logs.lines_with("Source synced"), Vec::<String>::new());
+        assert!(!logs.text().contains("SECRET"), "{}", logs.text());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_cannot_be_saved_logs_no_source_as_synced() {
+        let (_guard, logs) = crate::logging::capture();
+        let (_dir, store) = temp_store().await;
+        let at = ts("2026-12-11T10:00:00Z");
+        let fetch = SourceFetch::contexts(vec![ticket("OPS-6", "Never saved", at)]);
+        let service = assert_ok!(
+            SyncService::builder(store.clone())
+                .with_clock(move || at)
+                .with_source(FakeSource(Source::Jira, FakeBehavior::Ok(fetch)))
+                .build()
+                .await
+        );
+        store.close().await;
+
+        std::assert_matches!(service.refresh().await, Err(SyncError::Store(_)));
+
+        assert_eq!(logs.lines_with("Source synced"), Vec::<String>::new());
+        assert_eq!(logs.lines_with("Refresh finished"), Vec::<String>::new());
+        let unsaved = logs.lines_with("Could not save a refresh");
+        assert_eq!(unsaved.len(), 1, "{}", logs.text());
+        assert!(
+            unsaved[0].contains("ERROR") && unsaved[0].contains("sources=1 store_error=database"),
+            "{}",
+            unsaved[0]
+        );
+        assert_eq!(service.snapshot().threads.len(), 0);
     }
 
     struct FlippingSource {
