@@ -29,6 +29,7 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     rc::Rc,
+    sync::Arc,
 };
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
@@ -265,11 +266,13 @@ impl AppState {
         self.query.set((!open).then(String::new));
     }
 
-    /// Clears the Todo count, and forgets opened threads that left `todo`.
-    fn open_todo(mut self, todo: &[ThreadId]) {
+    /// Clears the Todo count, and forgets opened threads that no longer ask
+    /// anything.
+    fn open_todo(mut self) {
+        let threads = Arc::clone(&self.inbox.peek().threads);
         if let Some(seen) = self.todo_seen.write().as_mut() {
             seen.open_section(Timestamp::now());
-            seen.keep_only(todo);
+            seen.keep_asking(&threads);
         }
         self.save_todo_seen();
     }

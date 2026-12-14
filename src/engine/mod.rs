@@ -1246,7 +1246,7 @@ mod tests {
                 (same_ticket.key(), Turn::New, Some(time(13))),
             ]
         );
-        // Active work stays in the inbox; its open ask also lists it in Todo
+        // Active work stays in the inbox, open ask and all
         assert_eq!(tower.state, ThreadState::Inbox);
     }
 

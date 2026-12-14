@@ -2,9 +2,7 @@
 //! work item's asks.
 
 use crate::{
-    domain::{
-        Context, ContextMark, ContextStatus, StatusCategory, Thread, ThreadId, TicketKey, Turn,
-    },
+    domain::{Context, ContextMark, ContextStatus, Thread, ThreadId, TicketKey, Turn},
     engine::incoming_at,
     store::Source,
     sync::{
@@ -200,18 +198,13 @@ impl SyncService {
     }
 }
 
-/// The user's tickets of `thread` that are still to do. A ticket added by
-/// hand that is assigned to someone else stays where it is.
+/// The tickets of `thread` that Start moves in Jira.
 fn tickets_to_start(thread: &Thread) -> Vec<TicketKey> {
     thread
         .contexts
         .iter()
         .filter_map(|context| match &context.context {
-            Context::Ticket(ticket)
-                if ticket.category == StatusCategory::ToDo && !ticket.not_mine =>
-            {
-                Some(ticket.key.clone())
-            }
+            Context::Ticket(ticket) if ticket.moves_on_start() => Some(ticket.key.clone()),
             _ => None,
         })
         .collect()
@@ -222,8 +215,8 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Discussion, Message, Person, Relations, SlackThread, ThreadContext,
-            ThreadState, Ticket,
+            ChannelKind, Discussion, Message, Person, Relations, SlackThread, StatusCategory,
+            ThreadContext, ThreadState, Ticket,
         },
         store::Store,
         sync::{ContextSource, SourceFetch, TicketTransitioner},
