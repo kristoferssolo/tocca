@@ -1273,9 +1273,11 @@ pub fn order_tabs(mut tabs: Vec<Tab>, saved: Option<&[String]>) -> Vec<Tab> {
     tabs
 }
 
-/// The order to save after moving the tab `key` of `shown` to just before
-/// `target`, or to the end for `None`. Saved keys of tabs not shown now stay
-/// after the shown ones, so a tab that comes back keeps its place among them.
+/// The order to save after dragging the tab `key` of `shown` onto `target`,
+/// or to the end for `None`. It takes the target's place, so the target and
+/// the tabs between them shift one place toward where it came from. Saved
+/// keys of tabs not shown now stay after the shown ones, so a tab that comes
+/// back keeps its place among them.
 #[must_use]
 pub fn move_tab(
     shown: &[String],
@@ -1288,9 +1290,13 @@ pub fn move_tab(
         .filter(|shown| *shown != key)
         .cloned()
         .collect();
+    let from = shown.iter().position(|shown| shown == key);
     let at = target
-        .and_then(|target| order.iter().position(|shown| shown == target))
-        .unwrap_or(order.len());
+        .and_then(|target| shown.iter().position(|shown| shown == target))
+        .map_or(order.len(), |to| match from {
+            Some(from) if from < to => to,
+            _ => to.min(order.len()),
+        });
     order.insert(at, key.to_owned());
     for kept in saved.unwrap_or_default() {
         if !order.contains(kept) {
@@ -2150,6 +2156,28 @@ mod tests {
             keys(&order_tabs(added, Some(&saved))),
             [slack, notes, jira, pr, "slack:C9/9.0"]
         );
+    }
+
+    #[rstest]
+    #[case::down_one(0, Some(1), [1, 0, 2])]
+    #[case::down_two(0, Some(2), [1, 2, 0])]
+    #[case::up_one(2, Some(1), [0, 2, 1])]
+    #[case::up_two(2, Some(0), [2, 0, 1])]
+    #[case::onto_itself(1, Some(1), [0, 1, 2])]
+    #[case::to_the_end(0, None, [1, 2, 0])]
+    fn a_dragged_tab_takes_the_place_of_the_one_under_it(
+        #[case] moved: usize,
+        #[case] target: Option<usize>,
+        #[case] expected: [usize; 3],
+    ) {
+        let shown = owned(&["a", "b", "c"]);
+        let key = assert_some!(shown.get(moved));
+        let target = target.map(|index| assert_some!(shown.get(index)).as_str());
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|&index| assert_some!(shown.get(index)).clone())
+            .collect();
+        assert_eq!(move_tab(&shown, None, key, target), expected);
     }
 
     #[rstest]

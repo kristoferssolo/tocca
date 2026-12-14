@@ -433,9 +433,31 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
     let chosen = use_memo(move || state.tabs.read().get(&chosen_for).cloned())();
     let order_for = thread.id.clone();
     let saved = use_memo(move || state.tab_orders.read().get(&order_for).cloned())();
-    let dragging = use_signal(|| None::<String>);
-    let tabs = view::order_tabs(view::tabs(&thread), saved.as_deref());
-    let active = view::active_tab(&thread, &tabs, chosen.as_deref());
+    let drag = TabDrag {
+        dragging: use_signal(|| None),
+        preview: use_signal(|| None),
+        over: use_signal(|| None),
+    };
+    let resting = view::order_tabs(view::tabs(&thread), saved.as_deref());
+    let resting_keys: Vec<String> = resting.iter().map(|tab| tab.key.clone()).collect();
+    // The open tab comes from the saved order, so a drag never switches it.
+    let active_key = resting
+        .get(view::active_tab(&thread, &resting, chosen.as_deref()))
+        .map(|tab| tab.key.clone());
+    // A drag whose tab has gone never ends here, so its preview is dropped.
+    let dragged_shown = drag
+        .dragging
+        .read()
+        .as_ref()
+        .is_some_and(|key| resting_keys.contains(key));
+    let preview = drag.preview.read().clone().filter(|_| dragged_shown);
+    let tabs = match preview.as_deref() {
+        Some(order) => view::order_tabs(resting, Some(order)),
+        None => resting,
+    };
+    let active = active_key
+        .and_then(|key| tabs.iter().position(|tab| tab.key == key))
+        .unwrap_or_default();
     let multi = tabs.len() > 1;
     let tab_id = |tab: &Tab| format!("tab-{}-{}", thread.id, tab.key);
     let active_tab = tabs.get(active);
@@ -467,16 +489,36 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
             "Add ticket…"
         }
     };
+    let drop_thread = thread.id.clone();
     rsx! {
-        div { id: "{id}", class: "work-detail",
+        div { id: "{id}", class: "work-detail", class: if multi { "work-tree" },
             div { class: if multi { "work-inner" },
                 if multi {
-                    div { class: "work-side",
+                    div {
+                        class: "work-side",
+                        // The whole side column takes the drop, so letting go
+                        // in a gap or on Add ticket keeps the shown order.
+                        ondragover: move |event| {
+                            if drag.dragging.peek().is_some() {
+                                event.prevent_default();
+                            }
+                        },
+                        ondrop: move |event| {
+                            event.prevent_default();
+                            // Shown tabs lead the order, so a drag that put the
+                            // tab back where it was saves nothing.
+                            if let Some(order) = drag.finish()
+                                && !order.starts_with(&resting_keys)
+                            {
+                                state.order_tabs(drop_thread.clone(), order);
+                            }
+                        },
                         div {
                             role: "tablist",
                             aria_label: "{thread.title}",
                             aria_orientation: "vertical",
                             class: "work-tabs",
+                            "data-motion-list": "tabs",
                             for (index, tab) in tabs.iter().enumerate() {
                                 TabButton {
                                     key: "{tab.key}",
@@ -488,7 +530,7 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                                     index,
                                     all: Arc::clone(&tab_ids),
                                     saved: saved_order.clone(),
-                                    dragging,
+                                    drag,
                                 }
                             }
                         }
@@ -584,9 +626,59 @@ fn StartFailure(id: ThreadId, kind: StartKind) -> Element {
 /// Focuses the element whose id it receives, for arrow keys between tabs.
 const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
 
+/// A side tab drag in progress. While it lasts the tabs show `preview`, the
+/// order a drop would save, so the other tabs slide aside under the pointer.
+#[derive(Clone, Copy, PartialEq)]
+struct TabDrag {
+    /// The dragged tab's key.
+    dragging: Signal<Option<String>>,
+    /// The order to save on a drop, once the dragged tab has moved.
+    preview: Signal<Option<Vec<String>>>,
+    /// The tab the pointer last entered. A tab that just gave up its place
+    /// slides away under the pointer, and entering it then must not move the
+    /// dragged tab back.
+    over: Signal<Option<String>>,
+}
+
+impl TabDrag {
+    fn start(mut self, key: String) {
+        self.preview.set(None);
+        self.over.set(None);
+        self.dragging.set(Some(key));
+    }
+
+    /// Shows the dragged tab in the place of `target`, the tab under the
+    /// pointer. `shown` is the order last rendered; a preview not yet on
+    /// screen takes its place.
+    fn enter(mut self, target: &str, shown: &[String], saved: Option<&[String]>) {
+        let Some(moved) = self.dragging.peek().clone() else {
+            return;
+        };
+        if self.over.peek().as_deref() == Some(target) {
+            return;
+        }
+        self.over.set(Some(target.to_owned()));
+        if moved == target {
+            return;
+        }
+        let base = self.preview.peek().clone();
+        let shown = base.as_deref().unwrap_or(shown);
+        self.preview
+            .set(Some(view::move_tab(shown, saved, &moved, Some(target))));
+    }
+
+    /// Ends the drag, returning the order to save if the dragged tab moved.
+    fn finish(mut self) -> Option<Vec<String>> {
+        self.dragging.set(None);
+        self.over.set(None);
+        self.preview.take()
+    }
+}
+
 /// One side tab. Arrow keys, Home, and End move between tabs and open them;
-/// Alt with an arrow key moves the tab itself, as does dragging it. Hovering
-/// or focusing it shows its quick Done button.
+/// Alt with an arrow key moves the tab itself, as does dragging it. A drag
+/// shows the new order as it goes; the side column saves it on the drop.
+/// Hovering or focusing a tab shows its quick Done button.
 #[component]
 fn TabButton(
     thread: ThreadId,
@@ -597,18 +689,16 @@ fn TabButton(
     index: usize,
     all: Arc<[(String, String)]>,
     saved: Option<Arc<[String]>>,
-    dragging: Signal<Option<String>>,
+    drag: TabDrag,
 ) -> Element {
     let state = use_context::<AppState>();
     let click_thread = thread.clone();
     let click_key = tab.key.clone();
     let drag_key = tab.key.clone();
-    let drop_key = tab.key.clone();
-    let drop_thread = thread.clone();
-    let drop_all = Arc::clone(&all);
-    let drop_saved = saved.clone();
-    let mut dragging_now = dragging;
-    let is_dragged = dragging.read().as_deref() == Some(tab.key.as_str());
+    let enter_key = tab.key.clone();
+    let enter_all = Arc::clone(&all);
+    let enter_saved = saved.clone();
+    let is_dragged = drag.dragging.read().as_deref() == Some(tab.key.as_str());
     let hint = if tab.title == tab.label {
         None
     } else {
@@ -619,37 +709,27 @@ fn TabButton(
         div {
             class: "work-tab-item",
             style: "--tab-tint: var(--color-{tab.icon.tint()})",
+            ondragenter: move |_| {
+                let shown: Vec<String> = enter_all.iter().map(|(key, _)| key.clone()).collect();
+                drag.enter(&enter_key, &shown, enter_saved.as_deref());
+            },
             button {
                 r#type: "button",
                 role: "tab",
                 id: "{dom_id}",
                 class: "work-tab",
-                class: if is_dragged { "opacity-50" },
+                class: if is_dragged { "work-tab-dragged" },
                 "data-tip": hint,
                 aria_selected: selected,
                 aria_controls: "{panel}",
                 aria_keyshortcuts: "Alt+ArrowUp Alt+ArrowDown",
                 tabindex: if selected { "0" } else { "-1" },
                 draggable: "true",
-                ondragstart: move |_| dragging_now.set(Some(drag_key.clone())),
-                ondragend: move |_| dragging_now.set(None),
-                ondragover: move |event| event.prevent_default(),
-                ondrop: move |event| {
-                    event.prevent_default();
-                    let Some(moved) = dragging_now.take() else {
-                        return;
-                    };
-                    if moved == drop_key {
-                        return;
-                    }
-                    let shown: Vec<String> = drop_all.iter().map(|(key, _)| key.clone()).collect();
-                    let order = view::move_tab(
-                        &shown,
-                        drop_saved.as_deref(),
-                        &moved,
-                        Some(&drop_key),
-                    );
-                    state.order_tabs(drop_thread.clone(), order);
+                ondragstart: move |_| drag.start(drag_key.clone()),
+                // A drop on the side column has saved the order by now; any
+                // other end puts the tabs back.
+                ondragend: move |_| {
+                    drag.finish();
                 },
                 onclick: move |_| state.choose_tab(click_thread.clone(), click_key.clone()),
                 onkeydown: move |event| {
