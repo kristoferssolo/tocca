@@ -24,6 +24,12 @@ pub enum Glyph {
     Standup,
     Settings,
     X,
+    PanelLeft,
+    PanelRight,
+    Pin,
+    Inbox,
+    List,
+    Mail,
 }
 
 impl From<ContextIcon> for Glyph {
@@ -156,5 +162,59 @@ fn shape(glyph: Glyph) -> Element {
             path { d: "M12 19V5" }
             path { d: "m5 12 7-7 7 7" }
         },
+        _ => navigator_shape(glyph),
+    }
+}
+
+/// The sidebar toggles' and the navigator's glyphs
+fn navigator_shape(glyph: Glyph) -> Element {
+    match glyph {
+        Glyph::PanelLeft => rsx! {
+            rect {
+                x: "3",
+                y: "3",
+                width: "18",
+                height: "18",
+                rx: "2",
+            }
+            path { d: "M9 3v18" }
+        },
+        Glyph::PanelRight => rsx! {
+            rect {
+                x: "3",
+                y: "3",
+                width: "18",
+                height: "18",
+                rx: "2",
+            }
+            path { d: "M15 3v18" }
+        },
+        Glyph::Pin => rsx! {
+            path { d: "M12 17v5" }
+            path { d: "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" }
+        },
+        Glyph::Inbox => rsx! {
+            path { d: "M22 12h-6l-2 3h-4l-2-3H2" }
+            path { d: "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" }
+        },
+        Glyph::List => rsx! {
+            path { d: "M3 6h.01" }
+            path { d: "M3 12h.01" }
+            path { d: "M3 18h.01" }
+            path { d: "M8 6h13" }
+            path { d: "M8 12h13" }
+            path { d: "M8 18h13" }
+        },
+        Glyph::Mail => rsx! {
+            rect {
+                x: "2",
+                y: "4",
+                width: "20",
+                height: "16",
+                rx: "2",
+            }
+            path { d: "m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" }
+        },
+        _ => rsx! {},
     }
 }

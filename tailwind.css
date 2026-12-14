@@ -1015,6 +1015,259 @@
     }
   }
 
+  /* The sidebars around the outline. A wide window lays them in the
+     margins beside the 1100px outline, up to 304px each, and hides each on
+     demand; a narrow one opens them over the outline instead, within the
+     workspace below whatever title bar the platform draws. The header
+     buttons for each mode carry `.panel-wide` or `.panel-narrow`. */
+  .side-panel {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px 14px 10px;
+    background: var(--color-canvas);
+    font-size: 13px;
+  }
+  .side-left {
+    width: clamp(196px, calc((100vw - 1100px) / 2), 304px);
+    border-right: 1px solid var(--color-border-strong);
+  }
+  .side-right {
+    width: clamp(240px, calc((100vw - 1100px) / 2), 304px);
+    border-left: 1px solid var(--color-border-strong);
+  }
+  .btn-icon.panel-wide {
+    display: none;
+  }
+  .drawer-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 34;
+    background: rgb(0 0 0 / 45%);
+  }
+  @media (width >= 1180px) {
+    .btn-icon.panel-wide {
+      display: inline-flex;
+    }
+    .btn-icon.panel-narrow,
+    .drawer-backdrop {
+      display: none;
+    }
+    .side-panel[data-collapsed] {
+      display: none;
+    }
+  }
+  @media (width < 1180px) {
+    .side-panel {
+      display: none;
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      z-index: 35;
+      width: min(304px, calc(100vw - 48px));
+      box-shadow: 0 14px 32px -18px rgba(0, 0, 0, 0.75);
+    }
+    .side-left {
+      left: 0;
+    }
+    .side-right {
+      right: 0;
+    }
+    .side-panel[data-drawer] {
+      display: flex;
+    }
+  }
+  .side-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    margin-bottom: 8px;
+  }
+  .side-title {
+    padding-left: 6px;
+    color: var(--color-text);
+    font-size: 13px;
+    font-weight: 590;
+  }
+  .side-subtitle {
+    margin: 16px 0 4px;
+    padding-left: 6px;
+    color: var(--color-muted);
+    font-size: 12px;
+    font-weight: 540;
+  }
+
+  /* A section, pin, or search in the navigator */
+  .nav-item,
+  .nav-pin {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    padding: 6px;
+    border-radius: 5px;
+    color: var(--color-sidebar-muted);
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background-color 120ms ease-out,
+      color 120ms ease-out;
+  }
+  .nav-item:hover,
+  .nav-pin:hover {
+    background: rgb(255 255 255 / 4%);
+    color: var(--color-text);
+  }
+  .nav-item[aria-current],
+  .nav-item[aria-pressed="true"],
+  .nav-pin[aria-current] {
+    background: var(--color-selected);
+    color: var(--color-text);
+  }
+  .nav-item[aria-current] > svg {
+    color: var(--color-blue);
+  }
+  .nav-count {
+    color: var(--color-muted);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .nav-new {
+    margin: 0;
+  }
+  .nav-pin {
+    align-items: flex-start;
+    padding-right: 28px;
+    line-height: 1.4;
+  }
+  .nav-pin > span:first-child {
+    display: inline-flex;
+    margin-top: 2px;
+  }
+  .nav-pin-key {
+    display: block;
+    color: var(--color-muted);
+    font: 11px var(--font-mono);
+  }
+  .nav-pin-title {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+  .nav-pin-item {
+    position: relative;
+  }
+  .nav-unpin {
+    position: absolute;
+    top: 4px;
+    right: 2px;
+    width: 22px;
+    height: 22px;
+    opacity: 0;
+  }
+  .nav-pin-item:is(:hover, :focus-within) .nav-unpin {
+    opacity: 1;
+  }
+
+  /* The right sidebar's Details and Activity switch */
+  .rail-pager {
+    display: flex;
+    gap: 12px;
+  }
+  .rail-pager > button {
+    padding: 4px 0;
+    border-bottom: 1.5px solid transparent;
+    color: var(--color-muted);
+    font-weight: 545;
+    cursor: pointer;
+  }
+  .rail-pager > button:hover {
+    color: var(--color-text);
+  }
+  .rail-pager > [aria-pressed="true"] {
+    border-color: var(--color-text);
+    color: var(--color-text);
+  }
+  .rail-title {
+    padding: 0 0 4px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .rail-facts {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: 4px 0 0;
+    font-size: 12.5px;
+  }
+  .rail-fact {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .rail-fact dt {
+    color: var(--color-muted);
+  }
+  .rail-fact dd {
+    margin: 0;
+    text-align: right;
+  }
+  /* A line that opens its place in the outline */
+  .rail-entry {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    padding: 6px;
+    border-radius: 5px;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 120ms ease-out;
+  }
+  .rail-entry:hover {
+    background: rgb(255 255 255 / 4%);
+  }
+  .rail-entry[aria-current] {
+    background: var(--color-selected);
+  }
+  .rail-entry > span:first-child {
+    display: inline-flex;
+    margin-top: 2px;
+  }
+  .rail-entry-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .rail-entry-text b {
+    display: block;
+    color: var(--color-text);
+    font-weight: 545;
+  }
+  .rail-entry-text small {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--color-muted);
+    font-size: 12px;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .rail-reply .rail-entry-text small {
+    color: var(--color-sidebar-muted);
+    -webkit-line-clamp: 3;
+  }
+  .rail-age {
+    flex: none;
+    margin-top: 1px;
+    color: var(--color-muted);
+    font: 11px var(--font-mono);
+  }
+
   /* A shelf's header in the bottom bar, as t3code draws its section
      headers: the name, a count, and a chevron that turns down while open */
   .shelf-toggle {
