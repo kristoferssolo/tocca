@@ -714,8 +714,7 @@ impl TabDrag {
 /// One side tab. Arrow keys, Home, and End move between tabs and open them;
 /// Alt with an arrow key moves the tab itself, as does dragging it. A drag
 /// shows the new order as it goes; the side column saves it on the drop.
-/// Hovering a tab, or focusing it from the keyboard, shows its quick Done
-/// button.
+/// Hovering a tab shows its quick Done button.
 #[component]
 fn TabButton(
     thread: ThreadId,

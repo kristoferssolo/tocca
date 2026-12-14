@@ -768,8 +768,9 @@ fn StatusControl(
 }
 
 /// One click to mark a context Done, or to hand a Done the user set back to
-/// tocca. A side tab's button stays out of the tab order; the open tab's
-/// header has the focusable one.
+/// tocca. A side tab's button stays out of the tab order and does not take
+/// focus on a click, so focus stays on the tab; the open tab's header has the
+/// focusable one.
 #[component]
 pub fn QuickDoneButton(
     context_key: String,
@@ -794,6 +795,11 @@ pub fn QuickDoneButton(
             aria_disabled: (!quick.clickable()).then_some("true"),
             tabindex: (!focusable).then_some("-1"),
             disabled: pending,
+            onmousedown: move |event| {
+                if !focusable {
+                    event.prevent_default();
+                }
+            },
             onclick: move |_| {
                 if quick.clickable() {
                     state.set_status(context_key.clone(), quick.sets());

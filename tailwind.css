@@ -383,10 +383,12 @@
     height: 12px;
   }
   /* A side tab and its quick Done button. The button shows only while the
-     tab is hovered or has keyboard focus, so the open tab, which keeps focus
-     after a click, shows no check at rest. It covers the tab's end, in place
-     of its done, ask, and blocked marks, so nothing moves. Its background
-     matches the tab's, hiding what is under it. */
+     tab is hovered, not while it has focus: the open tab keeps focus after a
+     click, and WebKit counts any key press on it, such as U, as keyboard
+     focus, which would leave a check up at rest and cover the unread dot.
+     It covers the tab's end, in place of its done, ask, and blocked marks,
+     so nothing moves. Its background matches the tab's, hiding what is
+     under it. */
   .work-tab-item {
     position: relative;
     display: flex;
@@ -406,13 +408,12 @@
   .work-tab[aria-selected="true"] + .work-tab-quick {
     --quick-done-bg: color-mix(in srgb, var(--tab-tint) 12%, var(--color-canvas));
   }
-  .work-tab-item:is(:hover, :has(> .work-tab:focus-visible)) .work-tab-quick {
+  .work-tab-item:hover .work-tab-quick {
     visibility: visible;
   }
   /* The narrow layout hides the button, so its tabs keep their marks */
   @media (width > 570px) {
-    .work-tab-item:is(:hover, :has(> .work-tab:focus-visible)):has(.work-tab-quick)
-      :is(.work-tab-done, .work-tab-unread, .work-tab-blocked) {
+    .work-tab-item:hover:has(.work-tab-quick) :is(.work-tab-done, .work-tab-unread, .work-tab-blocked) {
       opacity: 0;
     }
   }
