@@ -377,6 +377,11 @@
   .work-tab-blocked ~ .work-tab-unread {
     margin-left: 4px;
   }
+  /* The done mark is a status, smaller than the quick Done button's check */
+  .work-tab-done svg {
+    width: 12px;
+    height: 12px;
+  }
   /* A side tab and its quick Done button, which only unselected tabs have:
      the open tab's header carries one already. On hover or focus the button
      covers the tab's end, in place of its done, ask, and blocked marks, so
