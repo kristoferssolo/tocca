@@ -288,12 +288,12 @@ mod tests {
 
     fn ticket(key: &str, summary: &str, category: StatusCategory) -> Ticket {
         let key = assert_some!(TicketKey::parse(key));
-        let Context::Ticket(ticket) =
-            builders::ticket(&key, summary, ("Building", category), time(12))
-        else {
-            unreachable!();
-        };
-        ticket
+        assert_some!(
+            match builders::ticket(&key, summary, ("Building", category), time(12)) {
+                Context::Ticket(ticket) => Some(ticket),
+                _ => None,
+            }
+        )
     }
 
     fn moved(target: Option<&ThreadId>) -> Placement {
@@ -358,12 +358,7 @@ mod tests {
             slack("1.000000", &["Changes for twr-17"], None),
         ];
         if include_pr {
-            contexts.push(pr(
-                "example/blocks",
-                42,
-                "Stack the blocks",
-                Some(key.clone()),
-            ));
+            contexts.push(pr("example/blocks", 42, "Stack the blocks", Some(key)));
         }
         if include_ticket {
             contexts.push(Context::Ticket(ticket(

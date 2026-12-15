@@ -201,14 +201,15 @@ mod tests {
     }
 
     fn ticket(raw: &str, not_mine: bool) -> Ticket {
-        let Context::Ticket(mut ticket) = builders::ticket(
+        let mut ticket = assert_some!(match builders::ticket(
             &key(raw),
             &format!("Work on {raw}"),
             ("In Progress", StatusCategory::InProgress),
             Timestamp::UNIX_EPOCH,
-        ) else {
-            unreachable!();
-        };
+        ) {
+            Context::Ticket(ticket) => Some(ticket),
+            _ => None,
+        });
         ticket.not_mine = not_mine;
         ticket
     }

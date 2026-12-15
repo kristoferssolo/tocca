@@ -221,15 +221,15 @@ mod tests {
     }
 
     fn analysis_ticket(category: StatusCategory) -> Ticket {
-        let Context::Ticket(ticket) = builders::ticket(
+        assert_some!(match builders::ticket(
             &key(),
             "Analyse March invoice drift",
             ("In Progress", category),
             at(10),
-        ) else {
-            unreachable!();
-        };
-        ticket
+        ) {
+            Context::Ticket(ticket) => Some(ticket),
+            _ => None,
+        })
     }
 
     /// A draft pull request that waits on a colleague's answer in Slack
