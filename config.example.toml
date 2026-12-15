@@ -55,6 +55,7 @@ on_merge = true # Settle a thread when its pull request merges. Default
 weekdays = ["monday", "thursday"]
 local_time = "10:00"
 time_zone = "Europe/Riga"
-# A bare command uses PATH. Relative paths are resolved beside this file.
+# A bare command uses PATH, then ~/.local/bin, /opt/homebrew/bin, and
+# /usr/local/bin. Relative paths are resolved beside this file.
 claude_path = "claude" # Default
 model = "sonnet" # Default

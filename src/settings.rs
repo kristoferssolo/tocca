@@ -321,7 +321,7 @@ impl Field {
                 Some("GitHub Actions file that deploys to staging. Moves merged tickets on.")
             }
             Self::AutoSettleOnMerge => Some("When a work item's pull request merges"),
-            Self::StandupClaudePath => Some("A bare name uses PATH"),
+            Self::StandupClaudePath => Some("A bare name uses PATH, ~/.local/bin, then Homebrew"),
             _ => None,
         }
     }
