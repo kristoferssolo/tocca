@@ -285,7 +285,7 @@ fn fits(kind: Kind, value: &Value) -> bool {
         Kind::List | Kind::Weekdays => value
             .as_array()
             .is_some_and(|items| items.iter().all(Value::is_str)),
-        Kind::Text | Kind::Time | Kind::TimeZone => value.is_str(),
+        Kind::Text | Kind::Time | Kind::TimeZone | Kind::Provider => value.is_str(),
         Kind::ReadOnly => true,
     }
 }
@@ -315,7 +315,7 @@ fn apply_field(document: &mut DocumentMut, field: Field, raw: &str) -> Result<()
         Kind::List => Some(list(raw, false)),
         Kind::Weekdays => Some(list(raw, true)),
         Kind::Toggle => Some(toggle(field, raw)?),
-        Kind::Text | Kind::Time | Kind::TimeZone => Some(Value::from(raw)),
+        Kind::Text | Kind::Time | Kind::TimeZone | Kind::Provider => Some(Value::from(raw)),
     };
     let (table, key) = location(field);
     let table: &mut dyn TableLike = match table {
@@ -963,6 +963,7 @@ review_channel_id = \"C0123456789\"
             Field::MentionNames,
             Field::JiraProjectPrefixes,
             Field::StagingWorkflow,
+            Field::StandupCodexModel,
         ];
         for field in Field::ALL {
             if !field.required() && !examples.contains(&field) {

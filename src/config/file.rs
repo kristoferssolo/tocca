@@ -5,6 +5,7 @@ use crate::{
     },
     domain::TicketKey,
     engine::WorkflowConfig,
+    settings::Provider,
 };
 use jiff::{
     civil::{Time, Weekday},
@@ -427,8 +428,12 @@ struct Standup {
     weekdays: Option<Vec<Day>>,
     local_time: Option<String>,
     time_zone: Option<String>,
+    #[serde(default)]
+    provider: Provider,
     claude_path: Option<String>,
     model: Option<String>,
+    codex_path: Option<String>,
+    codex_model: Option<String>,
 }
 
 impl Standup {
@@ -462,23 +467,42 @@ impl Standup {
             checks.invalid("standup.time_zone", "expected a known IANA time zone");
             None
         });
-        let program = self.claude_path.unwrap_or_else(|| "claude".to_owned());
-        let claude_path = if program.contains('/') || program == "~" {
-            checks.take(resolve_path(path, "standup.claude_path", &program))
+        // Settings hides the other provider's values, so they are not checked
+        let (path_field, program, model_field, model) = match self.provider {
+            Provider::Claude => (
+                "standup.claude_path",
+                self.claude_path,
+                "standup.model",
+                Some(self.model.unwrap_or_else(|| "sonnet".to_owned())),
+            ),
+            Provider::Codex => (
+                "standup.codex_path",
+                self.codex_path,
+                "standup.codex_model",
+                self.codex_model,
+            ),
+        };
+        let program = program.unwrap_or_else(|| self.provider.key().to_owned());
+        let cli_path = if program.contains('/') || program == "~" {
+            checks.take(resolve_path(path, path_field, &program))
         } else {
             checks
-                .take(nonblank(path, "standup.claude_path", &program))
+                .take(nonblank(path, path_field, &program))
                 .map(|()| PathBuf::from(program))
         };
-        let model = self.model.unwrap_or_else(|| "sonnet".to_owned());
         let model = checks
-            .take(nonblank(path, "standup.model", &model))
+            .take(
+                model
+                    .as_deref()
+                    .map_or(Ok(()), |model| nonblank(path, model_field, model)),
+            )
             .map(|()| model);
         Some(StandupConfig {
             weekdays: weekdays_ok.then_some(weekdays)?,
             local_time: local_time?,
             time_zone: time_zone?,
-            claude_path: claude_path?,
+            provider: self.provider,
+            cli_path: cli_path?,
             model: model?,
         })
     }

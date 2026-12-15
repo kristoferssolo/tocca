@@ -55,7 +55,13 @@ on_merge = true # Settle a thread when its pull request merges. Default
 weekdays = ["monday", "thursday"]
 local_time = "10:00"
 time_zone = "Europe/Riga"
+# The CLI that drafts standups: "claude" or "codex". It receives text from your
+# inbox, and cannot read your files, run commands, or use connected apps.
+provider = "claude" # Default
 # A bare command uses PATH, then ~/.local/bin, /opt/homebrew/bin, and
 # /usr/local/bin. Relative paths are resolved beside this file.
 claude_path = "claude" # Default
 model = "sonnet" # Default
+# Used instead of claude_path and model when provider is "codex".
+codex_path = "codex" # Default
+# codex_model = "gpt-6.1-sol" # Unset by default, which leaves the choice to Codex

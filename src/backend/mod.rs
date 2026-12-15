@@ -722,20 +722,20 @@ impl Backend {
         Ok(live.inbox(&snapshot))
     }
 
-    /// Drafts a standup update from the current threads with the Claude CLI
+    /// Drafts a standup update from the current threads with the configured CLI
     ///
     /// # Errors
     ///
     /// Fails without a live backend or when the CLI gives no usable reply.
     pub async fn draft_standup(&self) -> Result<StandupDraft, ApiError> {
         let live = self.live()?;
-        let claude = standup::claude(&live.standup);
+        let cli = standup::cli(&live.standup);
         let snapshot = live.service.snapshot();
         let draft = standup::draft(
             &snapshot.threads,
             &live.standup,
             Timestamp::now(),
-            |prompt| async move { claude.run(&prompt).await },
+            |prompt| async move { cli.run(&prompt).await },
         )
         .await?;
         Ok(draft)

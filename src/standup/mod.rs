@@ -11,7 +11,7 @@ pub use crate::standup::{
     input::{Fact, StandupFacts, StandupInput, build_input},
     references::{SourceReference, ThreadReference},
     reply::{Draft, ParseError, ParseErrorKind, parse_reply},
-    runner::{Claude, RunError},
+    runner::{Cli, RunError},
     window::{MeetingSchedule, MeetingWindow, ScheduleError, meeting_window},
 };
 

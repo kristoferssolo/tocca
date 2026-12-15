@@ -81,6 +81,8 @@ pub enum Kind {
     Time,
     /// An IANA time zone name
     TimeZone,
+    /// The key of a [`Provider`]
+    Provider,
     /// Shown, but changed only by editing config.toml
     ReadOnly,
 }
@@ -111,12 +113,15 @@ pub enum Field {
     StandupWeekdays,
     StandupLocalTime,
     StandupTimeZone,
+    StandupProvider,
     StandupClaudePath,
     StandupModel,
+    StandupCodexPath,
+    StandupCodexModel,
 }
 
 impl Field {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 28] = [
         Self::PollInterval,
         Self::MentionNames,
         Self::DatabasePath,
@@ -140,8 +145,11 @@ impl Field {
         Self::StandupWeekdays,
         Self::StandupLocalTime,
         Self::StandupTimeZone,
+        Self::StandupProvider,
         Self::StandupClaudePath,
         Self::StandupModel,
+        Self::StandupCodexPath,
+        Self::StandupCodexModel,
     ];
 
     /// The setting's dotted name in config.toml, as errors name it
@@ -171,8 +179,11 @@ impl Field {
             Self::StandupWeekdays => "standup.weekdays",
             Self::StandupLocalTime => "standup.local_time",
             Self::StandupTimeZone => "standup.time_zone",
+            Self::StandupProvider => "standup.provider",
             Self::StandupClaudePath => "standup.claude_path",
             Self::StandupModel => "standup.model",
+            Self::StandupCodexPath => "standup.codex_path",
+            Self::StandupCodexModel => "standup.codex_model",
         }
     }
 
@@ -207,8 +218,22 @@ impl Field {
             Self::StandupWeekdays
             | Self::StandupLocalTime
             | Self::StandupTimeZone
+            | Self::StandupProvider
             | Self::StandupClaudePath
-            | Self::StandupModel => Section::Standup,
+            | Self::StandupModel
+            | Self::StandupCodexPath
+            | Self::StandupCodexModel => Section::Standup,
+        }
+    }
+
+    /// The only provider that uses this setting, or `None` when it always
+    /// applies
+    #[must_use]
+    pub const fn provider(self) -> Option<Provider> {
+        match self {
+            Self::StandupClaudePath | Self::StandupModel => Some(Provider::Claude),
+            Self::StandupCodexPath | Self::StandupCodexModel => Some(Provider::Codex),
+            _ => None,
         }
     }
 
@@ -237,8 +262,10 @@ impl Field {
             Self::StandupWeekdays => "Days",
             Self::StandupLocalTime => "Time",
             Self::StandupTimeZone => "Time zone",
+            Self::StandupProvider => "Provider",
             Self::StandupClaudePath => "Claude CLI",
-            Self::StandupModel => "Model",
+            Self::StandupCodexPath => "Codex CLI",
+            Self::StandupModel | Self::StandupCodexModel => "Model",
         }
     }
 
@@ -255,6 +282,7 @@ impl Field {
             Self::StandupWeekdays => Kind::Weekdays,
             Self::StandupLocalTime => Kind::Time,
             Self::StandupTimeZone => Kind::TimeZone,
+            Self::StandupProvider => Kind::Provider,
             _ => Kind::Text,
         }
     }
@@ -286,8 +314,10 @@ impl Field {
             Self::StandupWeekdays => "monday, thursday",
             Self::StandupLocalTime => "10:00",
             Self::StandupTimeZone => "Europe/Riga",
-            Self::StandupClaudePath => "claude",
+            Self::StandupProvider | Self::StandupClaudePath => "claude",
             Self::StandupModel => "sonnet",
+            Self::StandupCodexPath => "codex",
+            Self::StandupCodexModel => "Codex default",
         }
     }
 
@@ -321,7 +351,10 @@ impl Field {
                 Some("GitHub Actions file that deploys to staging. Moves merged tickets on.")
             }
             Self::AutoSettleOnMerge => Some("When a work item's pull request merges"),
-            Self::StandupClaudePath => Some("A bare name uses PATH, ~/.local/bin, then Homebrew"),
+            Self::StandupProvider => Some("Receives text from your inbox to write the draft"),
+            Self::StandupClaudePath | Self::StandupCodexPath => {
+                Some("A bare name uses PATH, ~/.local/bin, then Homebrew")
+            }
             _ => None,
         }
     }
@@ -340,6 +373,41 @@ impl SettingsForm {
 
     pub fn set(&mut self, field: Field, value: String) {
         self.0.insert(field, value);
+    }
+}
+
+/// The command-line agent that drafts standups
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Claude,
+    Codex,
+}
+
+impl Provider {
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
+
+    /// The provider's name in config.toml
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|provider| provider.key() == key)
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::Codex => "Codex",
+        }
     }
 }
 
