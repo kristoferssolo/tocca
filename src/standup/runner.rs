@@ -1,6 +1,8 @@
 use std::{
+    env,
+    ffi::OsStr,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     string::FromUtf8Error,
     time::Duration,
@@ -37,7 +39,8 @@ impl Claude {
     /// Returns an error if Claude cannot be started, the request fails or
     /// times out, or the CLI yields no readable text.
     pub async fn run(&self, prompt: &str) -> Result<String, RunError> {
-        let mut child = Command::new(&self.executable)
+        let mut child = self
+            .command(env::var_os("PATH").as_deref(), env::home_dir().as_deref())
             .args([
                 "--print",
                 "--output-format",
@@ -91,12 +94,32 @@ impl Claude {
         }
         Ok(text)
     }
+
+    /// Command for the CLI that also searches the usual install directories
+    ///
+    /// Apps opened from Finder or a desktop launcher inherit a minimal `PATH`
+    /// without them. Passing them to the child also lets an npm install of
+    /// Claude find `node`.
+    fn command(&self, path: Option<&OsStr>, home: Option<&Path>) -> Command {
+        let mut command = Command::new(&self.executable);
+        // An unset `PATH` would otherwise lose the system's default directories
+        let inherited = env::split_paths(path.unwrap_or_else(|| OsStr::new("/usr/bin:/bin")));
+        let installs = home
+            .map(|home| home.join(".local/bin"))
+            .into_iter()
+            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        // Joining fails only if the home directory contains a separator
+        if let Ok(path) = env::join_paths(inherited.chain(installs)) {
+            command.env("PATH", path);
+        }
+        command
+    }
 }
 
 /// Failure to get a readable reply from Claude Code
 #[derive(Debug, Error)]
 pub enum RunError {
-    #[error("Claude CLI not found at {0}")]
+    #[error("Claude CLI `{0}` not found. Set its full path in Settings")]
     NotFound(PathBuf),
     #[error("could not communicate with the Claude CLI")]
     Io(#[from] io::Error),
@@ -115,7 +138,7 @@ mod tests {
     use super::*;
     use claims::{assert_err, assert_ok, assert_ok_eq};
     use rstest::{fixture, rstest};
-    use std::{assert_matches, fs, os::unix::fs::PermissionsExt, path::Path};
+    use std::{assert_matches, fs, os::unix::fs::PermissionsExt};
     use tempfile::{TempDir, tempdir_in};
 
     #[fixture]
@@ -190,6 +213,25 @@ printf '1. One.\n2. Two.\n3. Three.\n'"#,
     async fn rejects_empty_output(temp: TempDir, #[case] script: &str) {
         let cli = stub(temp.path(), script);
         assert_matches!(assert_err!(cli.run("prompt").await), RunError::EmptyOutput);
+    }
+
+    #[rstest]
+    #[case::finder_path(Some("/usr/bin:/bin"))]
+    #[case::unset_path(None)]
+    #[tokio::test]
+    async fn finds_a_bare_command_and_system_tools(temp: TempDir, #[case] path: Option<&str>) {
+        let bin = temp.path().join(".local/bin");
+        assert_ok!(fs::create_dir_all(&bin));
+        let cli = Claude {
+            executable: PathBuf::from("claude-test"),
+            ..stub(&bin, "echo found | cat")
+        };
+        let output = assert_ok!(
+            cli.command(path.map(OsStr::new), Some(temp.path()))
+                .output()
+                .await
+        );
+        assert_eq!(output.stdout, b"found\n");
     }
 
     #[rstest]
