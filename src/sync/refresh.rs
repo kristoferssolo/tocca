@@ -6,6 +6,7 @@ use crate::{
         RefreshReport, SourceOutcome, SyncServiceInner,
         error::{Result, SourceError, SyncError},
         source::{ErasedContextSource, ErasedTicketFetcher, SourceFetch},
+        start::FetchedMoves,
         state::AppliedSourceUpdate,
     },
 };
@@ -192,11 +193,11 @@ impl SyncServiceInner {
             }
             inputs.apply_refresh_updates(updates);
         });
-        if let Some((left, ended, at)) = moves {
+        if let Some((moves, at)) = moves {
             self.ticket_moves
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .observe(left, &ended, at);
+                .observe(moves, at);
         }
 
         Ok(RefreshReport { outcomes, snapshot })
@@ -216,7 +217,7 @@ impl SyncServiceInner {
     /// Compare incoming batches against the in-memory cache so unchanged
     /// sources skip JSON serialization and `DELETE`+`INSERT` in `SQLite`,
     /// find the statuses that merged DM rows about to be replaced carry
-    /// over, and find the user's tickets that left to do.
+    /// over, and find the user's tickets that left to do or returned to it.
     fn plan_refresh_updates(
         &self,
         fetched: Vec<(Source, std::result::Result<SourceFetch, SourceError>)>,
@@ -235,17 +236,25 @@ impl SyncServiceInner {
                     let shared_pr_count = fetch.shared_prs.len();
                     let changed = !state.contexts_match(source, &fetch.contexts);
                     if source == Source::Jira {
-                        let left = if changed {
-                            state.tickets_left_to_do(&fetch.contexts)
+                        let (left, returned) = if changed {
+                            (
+                                state.tickets_left_to_do(&fetch.contexts),
+                                state.tickets_returned_to_do(&fetch.contexts),
+                            )
                         } else {
-                            Vec::new()
+                            (Vec::new(), Vec::new())
                         };
                         let ended = self
                             .ticket_moves
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
                             .ended_by_tocca(&fetch.contexts);
-                        moves = Some((left, ended, synced_at));
+                        let fetched = FetchedMoves {
+                            left,
+                            returned,
+                            ended,
+                        };
+                        moves = Some((fetched, synced_at));
                     }
                     let changed_contexts = changed.then_some(fetch.contexts);
                     if source == Source::Slack
@@ -305,9 +314,8 @@ struct RefreshPlan {
     updates: Vec<AppliedSourceUpdate>,
     /// Statuses carried over from merged DM rows the refresh replaces
     carried_marks: Vec<(String, ContextMark)>,
-    /// The user's tickets that left to do since the cached Jira fetch, the
-    /// moves Tocca made that the fetch shows done, and when it was fetched
-    moves: Option<(Vec<TicketKey>, Vec<TicketKey>, Timestamp)>,
+    /// The moves a Jira fetch shows and when it was fetched
+    moves: Option<(FetchedMoves, Timestamp)>,
 }
 
 /// The tickets the user added by hand and what reads them

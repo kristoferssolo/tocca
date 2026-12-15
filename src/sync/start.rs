@@ -1,13 +1,14 @@
 //! Statuses the user sets on single contexts, and Start, which takes up a
 //! work item's asks. A ticket the user moves past to do in Jira itself takes
-//! up its work item's asks the same way.
+//! up its work item's asks the same way, and one moved back to to do hands
+//! them back.
 
 use crate::{
     domain::{
         Context, ContextMark, ContextStatus, StatusCategory, Thread, ThreadContext, ThreadId,
         TicketKey, Turn,
     },
-    engine::incoming_at,
+    engine::{asks, incoming_at},
     store::Source,
     sync::{
         SyncService,
@@ -108,13 +109,14 @@ impl SyncService {
     }
 
     /// Takes up the asks of each work item with a ticket of the user's that a
-    /// refresh saw leave to do, as [`Self::start`] does after its move.
-    /// Returns the snapshot when any were taken up.
+    /// refresh saw leave to do, as [`Self::start`] does after its move, and
+    /// hands back those of an item whose ticket it saw return to to do.
+    /// Returns the snapshot when any changed.
     ///
     /// Only asks that had arrived when the refresh saw the move are taken
     /// up, so one that came later still asks. A failed save keeps the moves
     /// for the next refresh.
-    pub(super) async fn take_up_moved_tickets(&self) -> Result<Option<Arc<InboxSnapshot>>> {
+    pub(super) async fn follow_ticket_moves(&self) -> Result<Option<Arc<InboxSnapshot>>> {
         if !self
             .inner
             .ticket_moves
@@ -138,7 +140,10 @@ impl SyncService {
                 .contexts
                 .iter()
                 .filter_map(|context| match &context.context {
-                    Context::Ticket(ticket) => seen.get(&ticket.key).copied(),
+                    Context::Ticket(ticket) => match seen.get(&ticket.key) {
+                        Some(SeenMove::Left(at)) => Some(*at),
+                        _ => None,
+                    },
                     _ => None,
                 })
                 .max();
@@ -147,15 +152,69 @@ impl SyncService {
             })
         });
         let marks = self.take_up_marks(asks);
-        let taken_up = self.save_take_up(marks).await;
-        if taken_up.is_err() {
+        let handed_back = self.taken_up_before_return(&current.threads, &seen);
+        let followed = self.save_followed_moves(marks, &handed_back).await;
+        if followed.is_err() {
             self.inner
                 .ticket_moves
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .restore(seen);
         }
-        taken_up
+        followed
+    }
+
+    /// Keys of the contexts in `threads` whose asks were taken up before a
+    /// ticket of their work item was seen back in to do. An item with another
+    /// ticket in progress is still taken up.
+    fn taken_up_before_return(
+        &self,
+        threads: &[Arc<Thread>],
+        seen: &HashMap<TicketKey, SeenMove>,
+    ) -> Vec<String> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        threads
+            .iter()
+            .filter_map(|thread| Some((thread, returned_at(thread, seen)?)))
+            .flat_map(|(thread, returned_at)| {
+                thread
+                    .contexts
+                    .iter()
+                    .map(move |context| (&context.context, returned_at))
+            })
+            .filter_map(|(context, returned_at)| {
+                let key = context.key();
+                let mark = state.context_mark(&key)?;
+                (mark.status == ContextStatus::NeedsReply
+                    && mark.at <= returned_at
+                    && asks(context, mark.auto))
+                .then_some(key)
+            })
+            .collect()
+    }
+
+    /// Saves and applies take-up `marks` and forgets those of `handed_back`,
+    /// returning the snapshot when there were any. Callers hold
+    /// `mutation_lock`.
+    async fn save_followed_moves(
+        &self,
+        marks: Vec<(String, ContextMark)>,
+        handed_back: &[String],
+    ) -> Result<Option<Arc<InboxSnapshot>>> {
+        let taken_up = self.save_take_up(marks).await?;
+        if handed_back.is_empty() {
+            return Ok(taken_up);
+        }
+        self.inner.store.clear_context_marks(handed_back).await?;
+        Ok(Some(self.inner.mutate_and_rebuild(|inputs| {
+            for key in handed_back {
+                inputs.remove_context_mark(key);
+            }
+        })))
     }
 
     /// Marks that take up each of `contexts` that still asks something, as
@@ -289,14 +348,37 @@ impl SyncService {
     }
 }
 
-/// Moves of the user's tickets out of to do that Jira refreshes see
+/// A move of one of the user's tickets that a refresh saw, with when
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeenMove {
+    /// Out of to do
+    Left(Timestamp),
+    /// Back to to do
+    Returned(Timestamp),
+}
+
+/// Moves of the user's tickets out of and back to to do that a Jira fetch
+/// shows
+#[derive(Debug, Default)]
+pub(super) struct FetchedMoves {
+    /// Out of to do since the cached fetch
+    pub(super) left: Vec<TicketKey>,
+    /// Back to to do since the cached fetch
+    pub(super) returned: Vec<TicketKey>,
+    /// Moves Tocca made that the fetch settles, with the category each
+    /// ticket is in now
+    pub(super) ended: HashMap<TicketKey, StatusCategory>,
+}
+
+/// Moves of the user's tickets out of and back to to do that Jira refreshes
+/// see
 #[derive(Debug, Default)]
 pub(super) struct TicketMoves {
     /// Tickets Tocca itself moves, with when the move finished, until a
     /// fetch settles them
     by_tocca: HashMap<TicketKey, Option<Timestamp>>,
-    /// Tickets seen leaving to do, with when, whose asks are not taken up yet
-    seen: HashMap<TicketKey, Timestamp>,
+    /// The latest move seen of each ticket, until its asks follow
+    seen: HashMap<TicketKey, SeenMove>,
 }
 
 impl TicketMoves {
@@ -317,9 +399,12 @@ impl TicketMoves {
     /// The tickets Tocca moves that `incoming` Jira contexts settle: past to
     /// do, or back in to do by a change after the move finished. A to-do
     /// ticket last changed before then is a stale search result.
-    pub(super) fn ended_by_tocca(&self, incoming: &[Context]) -> Vec<TicketKey> {
+    pub(super) fn ended_by_tocca(
+        &self,
+        incoming: &[Context],
+    ) -> HashMap<TicketKey, StatusCategory> {
         if self.by_tocca.is_empty() {
-            return Vec::new();
+            return HashMap::new();
         }
         incoming
             .iter()
@@ -330,20 +415,36 @@ impl TicketMoves {
                 let finished_at = self.by_tocca.get(&ticket.key)?;
                 let settled = ticket.category != StatusCategory::ToDo
                     || finished_at.is_some_and(|finished_at| ticket.updated_at > finished_at);
-                settled.then(|| ticket.key.clone())
+                settled.then(|| (ticket.key.clone(), ticket.category))
             })
             .collect()
     }
 
-    /// Records the tickets in `left` as seen leaving to do at `at`, except
-    /// those in `ended`, Tocca's own moves, which end
-    pub(super) fn observe(&mut self, left: Vec<TicketKey>, ended: &[TicketKey], at: Timestamp) {
-        for key in ended {
-            self.by_tocca.remove(key);
-        }
+    /// Records `moves` as seen at `at`. Tocca's own moves out of to do end
+    /// without counting, and a ticket Tocca still moves has not returned: its
+    /// to-do status is a stale search result.
+    pub(super) fn observe(&mut self, moves: FetchedMoves, at: Timestamp) {
+        let FetchedMoves {
+            left,
+            returned,
+            ended,
+        } = moves;
         for key in left {
-            if !ended.contains(&key) {
-                self.seen.insert(key, at);
+            if !ended.contains_key(&key) {
+                self.seen.insert(key, SeenMove::Left(at));
+            }
+        }
+        for (key, category) in ended {
+            self.by_tocca.remove(&key);
+            // A stale fetch may have cached the ticket in to do already, so
+            // `returned` can lack it
+            if category == StatusCategory::ToDo {
+                self.seen.insert(key, SeenMove::Returned(at));
+            }
+        }
+        for key in returned {
+            if !self.by_tocca.contains_key(&key) {
+                self.seen.insert(key, SeenMove::Returned(at));
             }
         }
     }
@@ -352,16 +453,35 @@ impl TicketMoves {
         !self.seen.is_empty()
     }
 
-    fn take_seen(&mut self) -> HashMap<TicketKey, Timestamp> {
+    fn take_seen(&mut self) -> HashMap<TicketKey, SeenMove> {
         mem::take(&mut self.seen)
     }
 
-    /// Puts back moves whose take-up failed, unless a later one replaced them
-    fn restore(&mut self, seen: HashMap<TicketKey, Timestamp>) {
-        for (key, at) in seen {
-            self.seen.entry(key).or_insert(at);
+    /// Puts back moves that could not be followed, unless a later one
+    /// replaced them
+    fn restore(&mut self, seen: HashMap<TicketKey, SeenMove>) {
+        for (key, seen_move) in seen {
+            self.seen.entry(key).or_insert(seen_move);
         }
     }
+}
+
+/// When a ticket of `thread` was last seen back in to do, unless another
+/// ticket of the user's there is in progress
+fn returned_at(thread: &Thread, seen: &HashMap<TicketKey, SeenMove>) -> Option<Timestamp> {
+    let mut latest = None;
+    for context in &thread.contexts {
+        let Context::Ticket(ticket) = &context.context else {
+            continue;
+        };
+        if ticket.category == StatusCategory::InProgress && !ticket.not_mine {
+            return None;
+        }
+        if let Some(SeenMove::Returned(at)) = seen.get(&ticket.key) {
+            latest = latest.max(Some(*at));
+        }
+    }
+    latest
 }
 
 /// The tickets of `thread` that Start moves in Jira.
@@ -620,36 +740,39 @@ mod tests {
         (context.turn, context.manual, context.ask.is_some())
     }
 
-    #[test]
-    fn start_leaves_added_tickets_of_others_alone() {
-        let entry = |context| ThreadContext {
-            context,
-            turn: Turn::New,
-            manual: None,
-            ask: None,
-            placed: None,
-            unread: None,
-        };
-        let mut theirs = ticket("To Do", ts("2026-12-14T09:00:00Z"));
-        if let Context::Ticket(ticket) = &mut theirs {
-            ticket.key = assert_some!(TicketKey::parse("OPS-8"));
-            ticket.not_mine = true;
-        }
-        let thread = Thread {
+    fn thread_of(contexts: impl IntoIterator<Item = Context>) -> Thread {
+        Thread {
             id: ThreadId::for_ticket(&key()),
             title: "Rotate callback tokens".to_owned(),
             project: None,
-            contexts: vec![
-                entry(ticket("To Do", ts("2026-12-14T09:00:00Z"))),
-                entry(theirs),
-            ],
+            contexts: contexts
+                .into_iter()
+                .map(|context| ThreadContext {
+                    context,
+                    turn: Turn::New,
+                    manual: None,
+                    ask: None,
+                    placed: None,
+                    unread: None,
+                })
+                .collect(),
             state: ThreadState::Todo,
             actions: Vec::new(),
             automatic: Vec::new(),
             waiting: None,
             asked: None,
             updated_at: ts("2026-12-14T09:00:00Z"),
-        };
+        }
+    }
+
+    #[test]
+    fn start_leaves_added_tickets_of_others_alone() {
+        let mut theirs = ticket("To Do", ts("2026-12-14T09:00:00Z"));
+        if let Context::Ticket(ticket) = &mut theirs {
+            ticket.key = assert_some!(TicketKey::parse("OPS-8"));
+            ticket.not_mine = true;
+        }
+        let thread = thread_of([ticket("To Do", ts("2026-12-14T09:00:00Z")), theirs]);
         assert_eq!(tickets_to_start(&thread), [key()]);
     }
 
@@ -819,6 +942,73 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case::started_in_tocca(true)]
+    #[case::started_in_jira(false)]
+    #[tokio::test]
+    async fn a_ticket_moved_back_in_jira_returns_its_asks_to_todo(#[case] in_tocca: bool) {
+        let setup = setup("To Do", slack(&[(false, ts("2026-12-14T09:30:00Z"))])).await;
+        if in_tocca {
+            assert_ok!(setup.service.start(&ThreadId::for_ticket(&key())).await);
+        } else {
+            "In Progress".clone_into(&mut setup.jira_status.lock().expect("lock"));
+            assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        }
+        let started = only_thread(&setup.service.snapshot());
+        assert_eq!(started.state, ThreadState::Inbox);
+
+        "To Do".clone_into(&mut setup.jira_status.lock().expect("lock"));
+        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let thread = only_thread(&report.snapshot);
+        assert_eq!(slack_status(&thread), (Turn::New, None, true));
+        assert_eq!(thread.state, ThreadState::Todo);
+        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_ticket_moved_back_in_jira_keeps_a_waiting_status() {
+        let asked = slack(&[(false, ts("2026-12-14T09:30:00Z"))]);
+        let context_key = asked.key();
+        let setup = setup("In Progress", asked).await;
+        assert_ok!(
+            setup
+                .service
+                .set_context_status(&context_key, Some(ContextStatus::Waiting))
+                .await
+        );
+
+        "To Do".clone_into(&mut setup.jira_status.lock().expect("lock"));
+        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        assert_eq!(
+            slack_status(&only_thread(&report.snapshot)),
+            (Turn::Theirs, Some(ContextStatus::Waiting), false)
+        );
+    }
+
+    #[rstest]
+    #[case::alone(None, true)]
+    #[case::other_to_do(Some(("To Do", false)), true)]
+    #[case::other_in_progress(Some(("In Progress", false)), false)]
+    #[case::other_of_someone_else(Some(("In Progress", true)), true)]
+    fn an_item_returns_unless_another_ticket_is_in_progress(
+        #[case] other: Option<(&str, bool)>,
+        #[case] returns: bool,
+    ) {
+        let at = ts("2026-12-14T09:00:00Z");
+        let other = other.map(|(status, not_mine)| {
+            let mut other = ticket(status, at);
+            if let Context::Ticket(ticket) = &mut other {
+                ticket.key = assert_some!(TicketKey::parse("OPS-8"));
+                ticket.not_mine = not_mine;
+            }
+            other
+        });
+        let contexts = [Some(ticket("To Do", at)), other];
+        let thread = thread_of(contexts.into_iter().flatten());
+        let seen = HashMap::from([(key(), SeenMove::Returned(at))]);
+        assert_eq!(returned_at(&thread, &seen), returns.then_some(at));
+    }
+
     #[test]
     fn a_ticket_moved_back_after_a_tocca_move_counts_its_next_move() {
         let fetched = |status: &str, at: &str| [ticket(status, ts(at))];
@@ -827,17 +1017,43 @@ mod tests {
         moves.finish(&key(), ts("2026-12-14T10:00:00Z"));
 
         // A search that has not caught up with the move keeps it Tocca's own
-        let stale = moves.ended_by_tocca(&fetched("To Do", "2026-12-14T09:00:00Z"));
-        assert_eq!(stale, Vec::<TicketKey>::new());
-        let back = moves.ended_by_tocca(&fetched("To Do", "2026-12-14T10:05:00Z"));
-        assert_eq!(back, [key()]);
-        moves.observe(Vec::new(), &back, ts("2026-12-14T10:05:00Z"));
+        let ended = moves.ended_by_tocca(&fetched("To Do", "2026-12-14T09:00:00Z"));
+        assert_eq!(ended, HashMap::new());
+        let stale = FetchedMoves {
+            returned: vec![key()],
+            ended,
+            ..FetchedMoves::default()
+        };
+        moves.observe(stale, ts("2026-12-14T10:01:00Z"));
+        assert!(!moves.has_seen());
 
-        let started = fetched("In Progress", "2026-12-14T10:10:00Z");
-        let ended = moves.ended_by_tocca(&started);
-        assert_eq!(ended, Vec::<TicketKey>::new());
-        moves.observe(vec![key()], &ended, ts("2026-12-14T10:10:00Z"));
-        assert_eq!(moves.take_seen().into_keys().collect::<Vec<_>>(), [key()]);
+        // The stale result is cached by now, so only the ended move tells
+        let back_at = ts("2026-12-14T10:05:00Z");
+        let ended = moves.ended_by_tocca(&fetched("To Do", "2026-12-14T10:05:00Z"));
+        assert_eq!(ended, HashMap::from([(key(), StatusCategory::ToDo)]));
+        let back = FetchedMoves {
+            ended,
+            ..FetchedMoves::default()
+        };
+        moves.observe(back, back_at);
+        assert_eq!(
+            moves.take_seen(),
+            HashMap::from([(key(), SeenMove::Returned(back_at))])
+        );
+
+        let started_at = ts("2026-12-14T10:10:00Z");
+        let ended = moves.ended_by_tocca(&fetched("In Progress", "2026-12-14T10:10:00Z"));
+        assert_eq!(ended, HashMap::new());
+        let started = FetchedMoves {
+            left: vec![key()],
+            ended,
+            ..FetchedMoves::default()
+        };
+        moves.observe(started, started_at);
+        assert_eq!(
+            moves.take_seen(),
+            HashMap::from([(key(), SeenMove::Left(started_at))])
+        );
     }
 
     #[rstest]

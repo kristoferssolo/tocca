@@ -643,34 +643,41 @@ impl CachedInputs {
     /// A ticket the cache lacks, or that is a placeholder on either side,
     /// has no known move.
     pub(super) fn tickets_left_to_do(&self, incoming: &[Context]) -> Vec<TicketKey> {
-        let to_do = self
-            .contexts
-            .iter()
-            .filter_map(|context| match context {
-                Context::Ticket(ticket)
-                    if ticket.moves_on_start() && ticket.unavailable.is_none() =>
-                {
-                    Some(&ticket.key)
+        self.moved_tickets(incoming, |category| category == StatusCategory::ToDo)
+    }
+
+    /// The user's tickets that are past to do by the cache and that
+    /// `incoming` Jira contexts show back in to do, under the same conditions
+    /// as [`Self::tickets_left_to_do`]
+    pub(super) fn tickets_returned_to_do(&self, incoming: &[Context]) -> Vec<TicketKey> {
+        self.moved_tickets(incoming, |category| category != StatusCategory::ToDo)
+    }
+
+    /// The user's tickets whose cached category is on the `from` side and
+    /// whose category in `incoming` is not
+    fn moved_tickets(
+        &self,
+        incoming: &[Context],
+        from: impl Fn(StatusCategory) -> bool,
+    ) -> Vec<TicketKey> {
+        fn mine(contexts: &[Context]) -> impl Iterator<Item = &Ticket> {
+            contexts.iter().filter_map(|context| match context {
+                Context::Ticket(ticket) if !ticket.not_mine && ticket.unavailable.is_none() => {
+                    Some(ticket)
                 }
                 _ => None,
             })
+        }
+        let before = mine(&self.contexts)
+            .filter(|ticket| from(ticket.category))
+            .map(|ticket| &ticket.key)
             .collect::<HashSet<_>>();
-        if to_do.is_empty() {
+        if before.is_empty() {
             return Vec::new();
         }
-        incoming
-            .iter()
-            .filter_map(|context| match context {
-                Context::Ticket(ticket)
-                    if ticket.category != StatusCategory::ToDo
-                        && !ticket.not_mine
-                        && ticket.unavailable.is_none()
-                        && to_do.contains(&ticket.key) =>
-                {
-                    Some(ticket.key.clone())
-                }
-                _ => None,
-            })
+        mine(incoming)
+            .filter(|ticket| !from(ticket.category) && before.contains(&ticket.key))
+            .map(|ticket| ticket.key.clone())
             .collect()
     }
 
