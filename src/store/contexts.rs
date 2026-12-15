@@ -203,11 +203,8 @@ fn decode_payloads(payloads: &[String]) -> Result<Vec<Context>> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{
-            ChannelKind, Checks, Discussion, Message, Note, NoteId, Person, PrRole, PrState,
-            PullRequest, Relations, ReviewDecision, SlackThread, Staging, StatusCategory, Ticket,
-            TicketKey,
-        },
+        domain::{ChannelKind, Note, NoteId, StatusCategory, TicketKey},
+        fixtures::builders,
         store::{TempStore, open_temp_store},
     };
     use claims::{assert_err, assert_ok, assert_ok_eq, assert_some};
@@ -224,79 +221,44 @@ mod tests {
     }
 
     fn ticket(key: &str, summary: &str) -> Context {
-        Context::Ticket(Ticket {
-            key: assert_some!(TicketKey::parse(key)),
-            summary: summary.to_owned(),
-            status: "In Progress".to_owned(),
-            category: StatusCategory::InProgress,
-            url: format!("https://jira.example.test/browse/{key}"),
-            updated_at: ts("2026-04-08T10:00:00Z"),
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        })
+        builders::ticket(
+            &assert_some!(TicketKey::parse(key)),
+            summary,
+            ("In Progress", StatusCategory::InProgress),
+            ts("2026-04-08T10:00:00Z"),
+        )
     }
 
     fn pull_request(repo: &str, number: u64, title: &str) -> Context {
-        Context::PullRequest(PullRequest {
-            repo: repo.to_owned(),
-            number,
-            title: title.to_owned(),
-            url: format!("https://github.example.test/{repo}/pull/{number}"),
-            description: String::new(),
-            author: Person {
-                id: "dev-1".to_owned(),
-                name: "Alex".to_owned(),
-            },
-            role: PrRole::Reviewer { requested: true },
-            state: PrState::Open,
-            checks: Checks::Passing,
-            review: ReviewDecision::Pending,
-            unanswered: vec![Message {
-                author: Person {
-                    id: "dev-1".to_owned(),
-                    name: "Alex".to_owned(),
-                },
-                from_me: false,
-                text: "Could you double-check the retry backoff?".to_owned(),
-                at: ts("2026-04-08T10:05:00Z"),
-                url: Some(format!(
-                    "https://github.example.test/{repo}/pull/{number}#discussion_1"
-                )),
-                mentions_me: false,
-            }],
-            reviewed_at: None,
-            ticket: TicketKey::parse("OPS-100"),
-            updated_at: ts("2026-04-08T10:05:00Z"),
-            merged_at: None,
-            head_branch: String::new(),
-            base_branch: String::new(),
-            staging: Staging::Untracked,
-        })
+        let alex = builders::person("dev-1", "Alex");
+        let mut comment = builders::message(
+            &alex,
+            "Could you double-check the retry backoff?",
+            ts("2026-04-08T10:05:00Z"),
+        );
+        comment.url = Some(format!(
+            "https://github.example.test/{repo}/pull/{number}#discussion_1"
+        ));
+        let mut pr = builders::pull_request(("", number), title, alex, ts("2026-04-08T10:05:00Z"));
+        pr.repo = repo.to_owned();
+        pr.url = format!("https://github.example.test/{repo}/pull/{number}");
+        pr.unanswered = vec![comment];
+        pr.ticket = TicketKey::parse("OPS-100");
+        Context::PullRequest(pr)
     }
 
     fn slack_thread(channel_id: &str, thread_ts: &str, text: &str) -> Context {
-        Context::Slack(SlackThread {
-            skipped: 0,
-            channel_id: channel_id.to_owned(),
-            channel_name: "backend-ops".to_owned(),
-            kind: ChannelKind::Channel,
-            thread_ts: thread_ts.to_owned(),
-            permalink: format!("https://slack.example.test/archives/{channel_id}/p{thread_ts}"),
-            messages: vec![Message {
-                author: Person {
-                    id: "U123".to_owned(),
-                    name: "Sam".to_owned(),
-                },
-                from_me: false,
-                text: text.to_owned(),
-                at: ts("2026-04-08T10:10:00Z"),
-                url: None,
-                mentions_me: false,
-            }],
-            ticket: None,
-        })
+        let sam = builders::person("U123", "Sam");
+        let mut slack = builders::slack(
+            "backend-ops",
+            ChannelKind::Channel,
+            vec![builders::message(&sam, text, ts("2026-04-08T10:10:00Z"))],
+            None,
+        );
+        slack.channel_id = channel_id.to_owned();
+        slack.thread_ts = thread_ts.to_owned();
+        slack.permalink = format!("https://slack.example.test/archives/{channel_id}/p{thread_ts}");
+        Context::Slack(slack)
     }
 
     #[test]

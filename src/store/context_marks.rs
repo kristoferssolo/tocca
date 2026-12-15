@@ -247,11 +247,9 @@ mod tests {
         );
     }
 
-    #[rstest]
-    #[case::status("archived")]
-    #[case::turn("someday")]
-    fn rejects_unknown_stored_values(#[case] raw: &str) {
-        assert_err!(decode_status(raw));
-        assert_err!(decode_turn(raw));
+    #[test]
+    fn rejects_unknown_stored_values() {
+        assert_err!(decode_status("archived"));
+        assert_err!(decode_turn("someday"));
     }
 }

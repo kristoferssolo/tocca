@@ -298,7 +298,8 @@ fn serialize_shared_prs(shared_prs: &[(&str, u64)]) -> Result<Option<String>> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Discussion, Relations, StatusCategory, Ticket, TicketKey},
+        domain::{StatusCategory, TicketKey},
+        fixtures::builders,
         store::{SyncState, TempStore, open_temp_store},
     };
     use claims::{assert_err, assert_ok, assert_ok_eq, assert_some, assert_some_eq};
@@ -314,18 +315,12 @@ mod tests {
     }
 
     fn ticket(key: &str, summary: &str) -> Context {
-        Context::Ticket(Ticket {
-            key: assert_some!(TicketKey::parse(key)),
-            summary: summary.to_owned(),
-            status: "In Progress".to_owned(),
-            category: StatusCategory::InProgress,
-            url: format!("https://jira.example.test/browse/{key}"),
-            updated_at: ts("2026-04-08T10:00:00Z"),
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        })
+        builders::ticket(
+            &assert_some!(TicketKey::parse(key)),
+            summary,
+            ("In Progress", StatusCategory::InProgress),
+            ts("2026-04-08T10:00:00Z"),
+        )
     }
 
     #[rstest]

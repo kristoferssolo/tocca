@@ -140,9 +140,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use crate::{
-        domain::{
-            Context, Discussion, Placement, Relations, StatusCategory, ThreadId, Ticket, TicketKey,
-        },
+        domain::{Context, Placement, StatusCategory, ThreadId, TicketKey},
+        fixtures::builders,
         store::{Source, TempStore, open_temp_store},
     };
     use claims::{assert_err, assert_ok, assert_ok_eq, assert_some};
@@ -193,18 +192,16 @@ mod tests {
     }
 
     fn ticket(key: &str) -> Context {
-        Context::Ticket(Ticket {
-            key: assert_some!(TicketKey::parse(key)),
-            summary: format!("About {key}"),
-            status: "To Do".to_owned(),
-            category: StatusCategory::ToDo,
-            url: format!("https://jira.example.test/browse/{key}"),
-            updated_at: assert_ok!("2026-12-14T12:00:00Z".parse()),
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: true,
-            unavailable: None,
-        })
+        let mut context = builders::ticket(
+            &assert_some!(TicketKey::parse(key)),
+            &format!("About {key}"),
+            ("To Do", StatusCategory::ToDo),
+            assert_ok!("2026-12-14T12:00:00Z".parse()),
+        );
+        if let Context::Ticket(ticket) = &mut context {
+            ticket.not_mine = true;
+        }
+        context
     }
 
     #[rstest]
