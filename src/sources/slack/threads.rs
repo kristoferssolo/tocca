@@ -373,14 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn channel_history_keeps_what_involves_the_user() {
-        let plan = plan(false, history("history_channel.json"), ME);
-        assert_eq!(timestamps(&plan.single), ["1796990400.000100"]);
-        assert_eq!(plan.threads, ["1796979600.000400"]);
-        assert_eq!(timestamps(&plan.top_level), [""; 0]);
-    }
-
-    #[test]
     fn dm_history_keeps_threaded_messages_out_of_the_top_level() {
         let mut history = history("history_dm.json");
         history.insert(

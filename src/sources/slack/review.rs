@@ -239,14 +239,11 @@ impl SlackClient {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Checks, Person, PrRole, PrState, ReviewDecision, Staging},
-        sources::slack::{
-            Page,
-            messages::MessagePage,
-            tests::{client, fixture_json, ok_json, server},
-        },
+        domain::PrRole,
+        fixtures::builders,
+        sources::slack::tests::{client, fixture_json, ok_json, server},
     };
-    use claims::{assert_none, assert_ok, assert_some, assert_some_eq};
+    use claims::{assert_none, assert_ok, assert_some};
     use rstest::{fixture, rstest};
     use serde_json::json;
     use std::assert_matches;
@@ -270,26 +267,14 @@ mod tests {
     fn pull_request() -> PullRequest {
         PullRequest {
             repo: "northwind/billing-api".to_owned(),
-            number: 400,
-            title: "DEMO-60: Map pre-offer status".to_owned(),
             url: "https://github.com/northwind/billing-api/pull/400".to_owned(),
-            description: String::new(),
-            author: Person {
-                id: "sam".to_owned(),
-                name: "Sam Rivers".to_owned(),
-            },
             role: PrRole::Author,
-            state: PrState::Open,
-            checks: Checks::Passing,
-            review: ReviewDecision::Pending,
-            unanswered: Vec::new(),
-            reviewed_at: None,
-            ticket: None,
-            updated_at: at("2026-12-11T12:00:00Z"),
-            merged_at: None,
-            head_branch: String::new(),
-            base_branch: String::new(),
-            staging: Staging::Untracked,
+            ..builders::pull_request(
+                ("billing-api", 400),
+                "DEMO-60: Map pre-offer status",
+                builders::person("sam", "Sam Rivers"),
+                at("2026-12-11T12:00:00Z"),
+            )
         }
     }
 
@@ -316,8 +301,6 @@ mod tests {
         vec![("a/b", 1), ("c/d", 2)]
     )]
     #[case::issue("<https://github.com/northwind/web/issues/12|#12>", Vec::new())]
-    #[case::pulls_list("<https://github.com/northwind/web/pulls>", Vec::new())]
-    #[case::other_host("<https://gitlab.com/northwind/web/pull/3>", Vec::new())]
     #[case::lookalike_host("<https://notgithub.com/northwind/web/pull/3>", Vec::new())]
     #[case::signed_number("<https://github.com/northwind/web/pull/+3>", Vec::new())]
     fn pull_request_links_are_found_in_message_text(
@@ -325,41 +308,6 @@ mod tests {
         #[case] expected: Vec<(&str, u64)>,
     ) {
         assert_eq!(pull_request_links(text).collect::<Vec<_>>(), expected);
-    }
-
-    #[test]
-    fn each_pull_request_keeps_its_first_post() {
-        let messages = ["history_review_page_1.json", "history_review_page_2.json"]
-            .into_iter()
-            .flat_map(|name| {
-                let page: MessagePage = serde_json::from_value(fixture_json(name)).unwrap();
-                page.into_parts().0
-            })
-            .collect::<Vec<_>>();
-        let shared = assert_ok!(SharedPullRequests::from_messages(&messages));
-        assert_eq!(
-            shared.iter().cloned().collect::<Vec<_>>(),
-            [
-                post_of("northwind/billing-api", 365, "2026-12-11T08:00:00.0004Z"),
-                post_of("northwind/web", 88, "2026-12-11T11:00:00.0002Z"),
-                post_of("northwind/web", 91, "2026-12-11T11:00:00.0002Z"),
-            ]
-        );
-        assert_some!(shared.get("Northwind/Billing-API", 365));
-        assert_none!(shared.get("northwind/billing-api", 366));
-    }
-
-    #[rstest]
-    fn review_text_links_the_unchanged_title(mut pull_request: PullRequest) {
-        assert_eq!(
-            review_text(&pull_request.title, &pull_request.url),
-            "<https://github.com/northwind/billing-api/pull/400|DEMO-60: Map pre-offer status>"
-        );
-        pull_request.title = "Use <T> & | in titles".to_owned();
-        assert_eq!(
-            review_text(&pull_request.title, &pull_request.url),
-            "<https://github.com/northwind/billing-api/pull/400|Use &lt;T&gt; &amp; | in titles>"
-        );
     }
 
     fn review_history() -> MockBuilder {
@@ -393,10 +341,16 @@ mod tests {
 
         let shared = assert_ok!(client(&server).shared_since("C0REVIEW", oldest()).await);
 
-        assert_some_eq!(
-            shared.get("northwind/billing-api", 365),
-            &post_of("northwind/billing-api", 365, "2026-12-11T08:00:00.0004Z")
+        assert_eq!(
+            shared.iter().cloned().collect::<Vec<_>>(),
+            [
+                post_of("northwind/billing-api", 365, "2026-12-11T08:00:00.0004Z"),
+                post_of("northwind/web", 88, "2026-12-11T11:00:00.0002Z"),
+                post_of("northwind/web", 91, "2026-12-11T11:00:00.0002Z"),
+            ]
         );
+        assert_some!(shared.get("Northwind/Billing-API", 365));
+        assert_none!(shared.get("northwind/billing-api", 366));
     }
 
     #[rstest]

@@ -61,28 +61,20 @@ mod tests {
     }
 
     #[rstest]
-    #[case::empty_display_name(json!({ "display_name": "", "real_name": "Lin Moreau" }), "Lin Moreau")]
-    #[case::null_display_name(json!({ "display_name": null, "real_name": "Lin Moreau" }), "Lin Moreau")]
-    #[case::top_level_real_name(json!({}), "Lin M.")]
-    fn missing_display_names_fall_back_to_the_real_name(
+    #[case::empty_display_name(json!({ "display_name": "", "real_name": "Lin Moreau" }), "Lin M.", "Lin Moreau")]
+    #[case::null_display_name(json!({ "display_name": null, "real_name": "Lin Moreau" }), "Lin M.", "Lin Moreau")]
+    #[case::top_level_real_name(json!({}), "Lin M.", "Lin M.")]
+    #[case::handle_last_resort(json!({}), " ", "lin")]
+    fn missing_display_names_fall_back_to_real_name_then_handle(
         #[case] profile: Value,
+        #[case] real_name: &str,
         #[case] expected: &str,
     ) {
         let info: UserInfo = serde_json::from_value(json!({
             "ok": true,
-            "user": { "id": "U0LIN", "name": "lin", "real_name": "Lin M.", "profile": profile },
+            "user": { "id": "U0LIN", "name": "lin", "real_name": real_name, "profile": profile },
         }))
         .unwrap();
         assert_eq!(info.display_name(), expected);
-    }
-
-    #[test]
-    fn the_handle_is_the_last_resort() {
-        let info: UserInfo = serde_json::from_value(json!({
-            "ok": true,
-            "user": { "id": "U0BOT", "name": "deploybot", "real_name": " " },
-        }))
-        .unwrap();
-        assert_eq!(info.display_name(), "deploybot");
     }
 }

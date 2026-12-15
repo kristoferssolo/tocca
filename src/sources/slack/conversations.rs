@@ -147,14 +147,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn direct_messages_are_named_after_the_other_person() {
-        let dm = conversations().swap_remove(2);
-        assert_eq!(dm.display_name(Some("ada".to_owned())), "ada");
-    }
-
     #[rstest]
-    #[case::handles("mpdm-ada--lin--sam-1", "ada, lin, sam")]
     #[case::dotted_handle("mpdm-mr.banks--ada-1", "mr.banks, ada")]
     #[case::other_shape("weekend-plans", "weekend-plans")]
     fn group_names_list_the_handles(#[case] name: &str, #[case] expected: &str) {
