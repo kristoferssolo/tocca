@@ -9,12 +9,13 @@ pub mod presets;
 use crate::{
     domain::ThreadId,
     ui::{
-        AppState,
+        AppState, FOCUS_AFTER_RENDER_SCRIPT, PRESETS_KEY,
         icons::{Glyph, Icon},
+        save_storage, send_eval,
         settings::SNOOZE_ID,
     },
 };
-use dioxus::{core::spawn_forever, prelude::*};
+use dioxus::prelude::*;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime, tz::TimeZone};
 use presets::{
     CustomSnooze, DEFAULT_PRESETS, DurationUnit, MAX_PRESET_MINUTES, MAX_PRESETS, PresetDay,
@@ -22,29 +23,11 @@ use presets::{
 };
 use std::{iter, rc::Rc};
 
-/// Where the webview keeps the snooze presets, so they last across restarts.
-pub const LOAD_PRESETS_SCRIPT: &str =
-    "return JSON.parse(localStorage.getItem('tocca.snooze-presets') ?? 'null');";
-const SAVE_PRESETS_SCRIPT: &str = "localStorage.setItem('tocca.snooze-presets', JSON.stringify(await dioxus.recv())); return true;";
-
 /// The custom snooze dialog's first field, focused when it opens
 const CUSTOM_FIRST_FIELD: &str = "custom-snooze-date";
 
-const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
-
 fn local_now() -> ZonedDateTime {
     Timestamp::now().to_zoned_datetime(TimeZone::system())
-}
-
-/// Focuses the element `dom_id` after the next render. It runs on the root
-/// scope, because the element that asks, such as a menu row, is often gone
-/// by then.
-fn focus_after_render(dom_id: String) {
-    spawn_forever(async move {
-        let eval = document::eval(FOCUS_AFTER_RENDER_SCRIPT);
-        let _ = eval.send(dom_id);
-        let _ = eval.join::<bool>().await;
-    });
 }
 
 impl AppState {
@@ -96,7 +79,7 @@ impl AppState {
         }
         let first = format!("{menu}-0");
         self.snooze_menu.set(Some(menu));
-        focus_after_render(first);
+        send_eval(FOCUS_AFTER_RENDER_SCRIPT, first);
     }
 
     fn close_snooze_menu(mut self) {
@@ -108,17 +91,13 @@ impl AppState {
     fn open_custom_snooze(mut self, id: ThreadId, kind: MenuKind) {
         self.close_snooze_menu();
         self.custom_snooze.set(Some((id, kind)));
-        focus_after_render(CUSTOM_FIRST_FIELD.to_owned());
+        send_eval(FOCUS_AFTER_RENDER_SCRIPT, CUSTOM_FIRST_FIELD);
     }
 
     /// Replaces the snooze presets and saves them in the webview.
     fn set_snooze_presets(mut self, presets: Vec<SnoozePreset>) {
         self.snooze_presets.set(presets.clone());
-        spawn_forever(async move {
-            let eval = document::eval(SAVE_PRESETS_SCRIPT);
-            let _ = eval.send(presets);
-            let _ = eval.join::<bool>().await;
-        });
+        save_storage(PRESETS_KEY, presets);
     }
 }
 
@@ -293,7 +272,7 @@ fn step_focus(app: &AppState, event: &KeyboardEvent, index: usize, rows: usize, 
         Key::Escape => {
             event.prevent_default();
             app.close_snooze_menu();
-            focus_after_render(format!("{menu_id}-trigger"));
+            send_eval(FOCUS_AFTER_RENDER_SCRIPT, format!("{menu_id}-trigger"));
             return;
         }
         Key::Tab => {
@@ -303,7 +282,7 @@ fn step_focus(app: &AppState, event: &KeyboardEvent, index: usize, rows: usize, 
         _ => return,
     };
     event.prevent_default();
-    focus_after_render(format!("{menu_id}-{target}"));
+    send_eval(FOCUS_AFTER_RENDER_SCRIPT, format!("{menu_id}-{target}"));
 }
 
 /// Which half of the custom snooze dialog shows

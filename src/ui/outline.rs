@@ -8,6 +8,7 @@ use crate::{
     ui::{
         AppState, SETTINGS_SHORTCUTS, Standup, Starting,
         detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
+        focus_after_render,
         icons::{Glyph, Icon},
         navigator::{self, Listing, SETTLED_FIRST, SETTLED_PAGE, Side},
         sidebars::ShowPanel,
@@ -766,9 +767,6 @@ fn StartFailure(id: ThreadId, kind: StartKind) -> Element {
     }
 }
 
-/// Focuses the element whose id it receives, for arrow keys between tabs.
-const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
-
 /// A side tab drag in progress. While it lasts the tabs show `preview`, the
 /// order a drop would save, so the other tabs slide aside under the pointer.
 #[derive(Clone, Copy, PartialEq)]
@@ -948,14 +946,6 @@ fn TabButton(
             }
         }
     }
-}
-
-fn focus_after_render(dom_id: String) {
-    spawn(async move {
-        let eval = document::eval(FOCUS_AFTER_RENDER_SCRIPT);
-        let _ = eval.send(dom_id);
-        let _ = eval.join::<bool>().await;
-    });
 }
 
 /// `u` without modifiers, which marks the focused item or tab unread

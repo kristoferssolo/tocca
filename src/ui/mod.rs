@@ -45,33 +45,32 @@ const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const SIDEBAR_MOTION_JS: Asset = asset!("/assets/sidebar-motion.js");
 const TOOLTIP_JS: Asset = asset!("/assets/tooltip.js");
 
-/// Where the webview keeps each item's tab order, by thread id.
-const LOAD_TAB_ORDER_SCRIPT: &str =
-    "return JSON.parse(localStorage.getItem('tocca.tab-order') ?? '{}');";
-const SAVE_TAB_ORDER_SCRIPT: &str =
-    "localStorage.setItem('tocca.tab-order', JSON.stringify(await dioxus.recv())); return true;";
+/// Webview `localStorage` keys for UI preferences that last across restarts.
+const TAB_ORDER_KEY: &str = "tocca.tab-order";
+const SHELVES_KEY: &str = "tocca.open-shelves";
+const PINS_KEY: &str = "tocca.pins";
+const PANELS_KEY: &str = "tocca.panels";
+const PRESETS_KEY: &str = "tocca.snooze-presets";
 
-/// Where the webview keeps the open [`Shelf`]s.
-const LOAD_SHELVES_SCRIPT: &str =
-    "return JSON.parse(localStorage.getItem('tocca.open-shelves') ?? '[]');";
-const SAVE_SHELVES_SCRIPT: &str =
-    "localStorage.setItem('tocca.open-shelves', JSON.stringify(await dioxus.recv())); return true;";
+/// Read preferences together but decode each separately so a malformed
+/// entry cannot reset the others.
+const LOAD_PREFS_SCRIPT: &str = "const prefs = {}; \
+    for (const key of await dioxus.recv()) { \
+        const value = localStorage.getItem(key); \
+        if (value !== null) prefs[key] = value; \
+    } return prefs;";
 
-/// Where the webview keeps the pinned items, by thread id.
-const LOAD_PINS_SCRIPT: &str = "return JSON.parse(localStorage.getItem('tocca.pins') ?? '[]');";
-const SAVE_PINS_SCRIPT: &str =
-    "localStorage.setItem('tocca.pins', JSON.stringify(await dioxus.recv())); return true;";
-
-/// Where the webview keeps which sidebars show.
-const LOAD_PANELS_SCRIPT: &str = "return JSON.parse(localStorage.getItem('tocca.panels'));";
-const SAVE_PANELS_SCRIPT: &str =
-    "localStorage.setItem('tocca.panels', JSON.stringify(await dioxus.recv())); return true;";
+const SAVE_STORAGE_SCRIPT: &str = "const [key, value] = await dioxus.recv(); \
+    localStorage.setItem(key, JSON.stringify(value)); return true;";
 
 /// Sends `true` each time the window narrows past the width where the
 /// sidebars stop fitting beside the outline, or widens past it again.
 const WATCH_WIDTH_SCRIPT: &str = "const wide = window.matchMedia('(width >= 1180px)'); \
     wide.addEventListener('change', () => dioxus.send(true)); \
     await new Promise(() => {});";
+
+/// Focuses the element whose id it receives once it renders.
+const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
 
 /// Scrolls the element whose id it receives into its scroller once it
 /// renders. The block, `start` or `nearest`, comes next: `start` keeps a
@@ -475,7 +474,7 @@ impl AppState {
             }
             pins.clone()
         };
-        save(SAVE_PINS_SCRIPT, stored);
+        save_storage(PINS_KEY, stored);
     }
 
     /// Shows or hides the sidebar `side` beside the outline and remembers
@@ -489,7 +488,7 @@ impl AppState {
             Side::Right => panels.right = !panels.right,
         }
         self.panels.set(Some(panels));
-        save(SAVE_PANELS_SCRIPT, panels);
+        save_storage(PANELS_KEY, panels);
     }
 
     /// Opens the sidebar `side` over the outline in a narrow window, or
@@ -513,11 +512,7 @@ impl AppState {
     fn order_tabs(mut self, id: ThreadId, order: Vec<String>) {
         self.tab_orders.write().insert(id, order);
         let orders = self.tab_orders.peek().clone();
-        spawn_forever(async move {
-            let eval = document::eval(SAVE_TAB_ORDER_SCRIPT);
-            let _ = eval.send(orders);
-            let _ = eval.join::<bool>().await;
-        });
+        save_storage(TAB_ORDER_KEY, orders);
     }
 
     /// Sets whose move a context is, or hands it back to tocca with `None`.
@@ -603,7 +598,7 @@ impl AppState {
                 .filter(|shelf| shelves.contains(shelf))
                 .collect::<Vec<_>>()
         };
-        save(SAVE_SHELVES_SCRIPT, stored);
+        save_storage(SHELVES_KEY, stored);
         true
     }
 
@@ -869,23 +864,38 @@ impl AppState {
     }
 }
 
-/// Saves `value` in the webview's storage with the script `script`.
-fn save(script: &'static str, value: impl serde::Serialize + 'static) {
+/// Starts a webview script with its first message.
+fn eval_with(script: &str, value: impl serde::Serialize) -> document::Eval {
+    let eval = document::eval(script);
+    let _ = eval.send(value);
+    eval
+}
+
+/// Let the script finish even if the caller disappears in the next render.
+fn send_eval(script: &'static str, value: impl serde::Serialize + 'static) {
     spawn_forever(async move {
-        let eval = document::eval(script);
-        let _ = eval.send(value);
-        let _ = eval.join::<bool>().await;
+        let _ = eval_with(script, value).join::<bool>().await;
+    });
+}
+
+/// Saves `value` in the webview's `localStorage` under `key`.
+fn save_storage(key: &'static str, value: impl serde::Serialize + 'static) {
+    send_eval(SAVE_STORAGE_SCRIPT, (key, value));
+}
+
+/// Move focus only while the caller is still mounted.
+fn focus_after_render(dom_id: impl AsRef<str> + 'static) {
+    spawn(async move {
+        let _ = eval_with(FOCUS_AFTER_RENDER_SCRIPT, dom_id.as_ref())
+            .join::<bool>()
+            .await;
     });
 }
 
 /// Scrolls the element with id `id` into view once it renders; `block` is
 /// `start` or `nearest`, as [`REVEAL_AFTER_RENDER_SCRIPT`] takes it.
 fn reveal(id: String, block: &'static str) {
-    spawn_forever(async move {
-        let eval = document::eval(REVEAL_AFTER_RENDER_SCRIPT);
-        let _ = eval.send((id, block));
-        let _ = eval.join::<bool>().await;
-    });
+    send_eval(REVEAL_AFTER_RENDER_SCRIPT, (id, block));
 }
 
 /// Which of two identical animation classes to show so that a change in
@@ -904,41 +914,42 @@ fn error_message(error: &ServerFnError) -> String {
     }
 }
 
+fn preference<T: serde::de::DeserializeOwned>(
+    prefs: &HashMap<String, String>,
+    key: &str,
+) -> Option<T> {
+    serde_json::from_str(prefs.get(key)?).ok()
+}
+
 #[component]
 fn Shell(inbox: Inbox) -> Element {
-    let state = use_app_state(inbox);
+    let mut state = use_app_state(inbox);
     use_future(move || async move {
-        let stored = document::eval(LOAD_TAB_ORDER_SCRIPT)
-            .join::<HashMap<ThreadId, Vec<String>>>()
+        let keys = [
+            TAB_ORDER_KEY,
+            SHELVES_KEY,
+            PINS_KEY,
+            PANELS_KEY,
+            PRESETS_KEY,
+        ];
+        let prefs = eval_with(LOAD_PREFS_SCRIPT, keys)
+            .join::<HashMap<String, String>>()
             .await
             .unwrap_or_default();
-        let mut tab_orders = state.tab_orders;
-        tab_orders.set(stored);
-    });
-    use_future(move || async move {
-        let stored = document::eval(LOAD_SHELVES_SCRIPT)
-            .join::<Vec<Shelf>>()
-            .await
-            .unwrap_or_default();
-        let mut shelves = state.shelves;
-        shelves.set(Some(stored.into_iter().collect()));
-    });
-    use_future(move || async move {
-        let stored = document::eval(LOAD_PINS_SCRIPT)
-            .join::<Vec<ThreadId>>()
-            .await
-            .unwrap_or_default();
-        let mut pins = state.pins;
-        pins.set(Some(navigator::sanitize_pins(stored)));
-    });
-    use_future(move || async move {
-        let stored = document::eval(LOAD_PANELS_SCRIPT)
-            .join::<Option<Panels>>()
-            .await
-            .ok()
-            .flatten();
-        let mut panels = state.panels;
-        panels.set(Some(stored.unwrap_or_default()));
+        state
+            .tab_orders
+            .set(preference(&prefs, TAB_ORDER_KEY).unwrap_or_default());
+        state
+            .shelves
+            .set(Some(preference(&prefs, SHELVES_KEY).unwrap_or_default()));
+        let pins = preference(&prefs, PINS_KEY).unwrap_or_default();
+        state.pins.set(Some(navigator::sanitize_pins(pins)));
+        state
+            .panels
+            .set(Some(preference(&prefs, PANELS_KEY).unwrap_or_default()));
+        if let Some(stored) = preference(&prefs, PRESETS_KEY) {
+            state.snooze_presets.set(presets::sanitize(stored));
+        }
     });
     // A drawer left open would come back over the outline the next time the
     // window narrows, so crossing the width closes it.
@@ -949,19 +960,7 @@ fn Shell(inbox: Inbox) -> Element {
         }
     });
     use_future(move || async move {
-        let stored = document::eval(snooze::LOAD_PRESETS_SCRIPT)
-            .join::<Option<Vec<SnoozePreset>>>()
-            .await
-            .ok()
-            .flatten();
-        if let Some(stored) = stored {
-            let mut snooze_presets = state.snooze_presets;
-            snooze_presets.set(presets::sanitize(stored));
-        }
-    });
-    use_future(move || async move {
-        let mut eval = document::eval(SETTINGS_SHORTCUT_SCRIPT);
-        let _ = eval.send(SETTINGS_SHORTCUTS.1);
+        let mut eval = eval_with(SETTINGS_SHORTCUT_SCRIPT, SETTINGS_SHORTCUTS.1);
         while eval.recv::<bool>().await.is_ok() {
             state.settings.show(None);
         }

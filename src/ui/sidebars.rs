@@ -7,7 +7,7 @@
 use crate::{
     domain::Thread,
     ui::{
-        AppState,
+        AppState, focus_after_render,
         icons::{Glyph, Icon},
         navigator::{self, Details, Entry, Fact, RailView, Side, Tone},
         time,
@@ -17,17 +17,6 @@ use crate::{
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
 use std::sync::Arc;
-
-/// Focuses the element whose id it receives once it renders.
-const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
-
-fn focus_after_render(id: &'static str) {
-    spawn(async move {
-        let eval = document::eval(FOCUS_AFTER_RENDER_SCRIPT);
-        let _ = eval.send(id);
-        let _ = eval.join::<bool>().await;
-    });
-}
 
 impl Side {
     const fn panel_id(self) -> &'static str {
