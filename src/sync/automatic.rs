@@ -151,9 +151,10 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            Checks, Context, Discussion, Person, PrRole, PrState, PullRequest, Relations,
-            ReviewDecision, Staging, StatusCategory, Thread, ThreadState, Ticket,
+            Context, PrState, PullRequest, ReviewDecision, Staging, StatusCategory, Thread,
+            ThreadState,
         },
+        fixtures::builders,
         store::Store,
         sync::{ContextSource, SourceError, SourceFetch, TicketTransitioner},
     };
@@ -177,43 +178,28 @@ mod tests {
     }
 
     fn ticket(status: &str, at: Timestamp) -> Context {
-        Context::Ticket(Ticket {
-            key: key(),
-            summary: "Ship feature".to_owned(),
-            status: status.to_owned(),
-            category: StatusCategory::InProgress,
-            url: "https://jira.example.test/browse/OPS-42".to_owned(),
-            updated_at: at,
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        })
+        builders::ticket(
+            &key(),
+            "Ship feature",
+            (status, StatusCategory::InProgress),
+            at,
+        )
     }
 
     fn deployed_pr(merged_at: Timestamp) -> Context {
         Context::PullRequest(PullRequest {
             repo: "acme/api".to_owned(),
-            number: 99,
-            title: "OPS-42: Ship feature".to_owned(),
-            url: "https://github.example.test/acme/api/pull/99".to_owned(),
-            description: String::new(),
-            author: Person {
-                id: "me".to_owned(),
-                name: "Me".to_owned(),
-            },
-            role: PrRole::Author,
             state: PrState::Merged,
-            checks: Checks::Passing,
             review: ReviewDecision::Approved,
-            unanswered: Vec::new(),
-            reviewed_at: None,
             ticket: Some(key()),
-            updated_at: merged_at,
             merged_at: Some(merged_at),
-            head_branch: String::new(),
-            base_branch: String::new(),
             staging: Staging::Deployed,
+            ..builders::pull_request(
+                ("api", 99),
+                "OPS-42: Ship feature",
+                builders::me(),
+                merged_at,
+            )
         })
     }
 

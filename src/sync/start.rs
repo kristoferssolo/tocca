@@ -501,9 +501,10 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            Action, ChannelKind, Discussion, Message, Person, Placement, Relations, SlackThread,
-            StatusCategory, ThreadContext, ThreadState, Ticket,
+            Action, ChannelKind, Message, Placement, SlackThread, StatusCategory, ThreadContext,
+            ThreadState,
         },
+        fixtures::builders,
         store::Store,
         sync::{ContextSource, SourceFetch, TicketTransitioner},
     };
@@ -534,43 +535,26 @@ mod tests {
             "To Do" => StatusCategory::ToDo,
             _ => StatusCategory::InProgress,
         };
-        Context::Ticket(Ticket {
-            key: key(),
-            summary: "Rotate callback tokens".to_owned(),
-            status: status.to_owned(),
-            category,
-            url: format!("https://jira.example.test/browse/{KEY}"),
-            updated_at: at,
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        })
+        builders::ticket(&key(), "Rotate callback tokens", (status, category), at)
     }
 
     fn slack(messages: &[(bool, Timestamp)]) -> Context {
+        let messages = messages
+            .iter()
+            .map(|&(from_me, at)| Message {
+                from_me,
+                mentions_me: !from_me,
+                ..builders::message(
+                    &builders::person(if from_me { "me" } else { "pat" }, "Pat"),
+                    &format!("About {KEY}"),
+                    at,
+                )
+            })
+            .collect();
         Context::Slack(SlackThread {
             channel_id: "C1".to_owned(),
-            channel_name: "code-reviews".to_owned(),
-            kind: ChannelKind::Channel,
             thread_ts: "1.0".to_owned(),
-            permalink: "https://slack.example.test/1".to_owned(),
-            messages: messages
-                .iter()
-                .map(|&(from_me, at)| Message {
-                    author: Person {
-                        id: if from_me { "me" } else { "pat" }.to_owned(),
-                        name: "Pat".to_owned(),
-                    },
-                    from_me,
-                    text: format!("About {KEY}"),
-                    at,
-                    url: None,
-                    mentions_me: !from_me,
-                })
-                .collect(),
-            ticket: Some(key()),
-            skipped: 0,
+            ..builders::slack("code-reviews", ChannelKind::Channel, messages, Some(key()))
         })
     }
 
@@ -741,28 +725,24 @@ mod tests {
     }
 
     fn thread_of(contexts: impl IntoIterator<Item = Context>) -> Thread {
-        Thread {
-            id: ThreadId::for_ticket(&key()),
-            title: "Rotate callback tokens".to_owned(),
-            project: None,
-            contexts: contexts
-                .into_iter()
-                .map(|context| ThreadContext {
-                    context,
-                    turn: Turn::New,
-                    manual: None,
-                    ask: None,
-                    placed: None,
-                    unread: None,
-                })
-                .collect(),
-            state: ThreadState::Todo,
-            actions: Vec::new(),
-            automatic: Vec::new(),
-            waiting: None,
-            asked: None,
-            updated_at: ts("2026-12-14T09:00:00Z"),
-        }
+        let contexts = contexts
+            .into_iter()
+            .map(|context| ThreadContext {
+                context,
+                turn: Turn::New,
+                manual: None,
+                ask: None,
+                placed: None,
+                unread: None,
+            })
+            .collect();
+        builders::thread(
+            ThreadId::for_ticket(&key()),
+            "Rotate callback tokens",
+            None,
+            contexts,
+            ThreadState::Todo,
+        )
     }
 
     #[test]
@@ -1136,28 +1116,26 @@ mod tests {
     /// A DM conversation in `D1` with `ada`, rooted at `thread_ts`, or a
     /// merged DM row for an empty one
     fn dm(thread_ts: &str, said: &[(bool, &str, &str)], ticket: Option<&str>) -> Context {
+        let messages = said
+            .iter()
+            .map(|&(from_me, text, at)| Message {
+                from_me,
+                ..builders::message(
+                    &builders::person(if from_me { "me" } else { "ada" }, "Ada"),
+                    text,
+                    ts(at),
+                )
+            })
+            .collect();
         Context::Slack(SlackThread {
             channel_id: "D1".to_owned(),
-            channel_name: "ada".to_owned(),
-            kind: ChannelKind::DirectMessage,
             thread_ts: thread_ts.to_owned(),
-            permalink: format!("https://slack.example.test/D1/{thread_ts}"),
-            messages: said
-                .iter()
-                .map(|&(from_me, text, at)| Message {
-                    author: Person {
-                        id: if from_me { "me" } else { "ada" }.to_owned(),
-                        name: "Ada".to_owned(),
-                    },
-                    from_me,
-                    text: text.to_owned(),
-                    at: ts(at),
-                    url: None,
-                    mentions_me: false,
-                })
-                .collect(),
-            ticket: ticket.and_then(TicketKey::parse),
-            skipped: 0,
+            ..builders::slack(
+                "ada",
+                ChannelKind::DirectMessage,
+                messages,
+                ticket.and_then(TicketKey::parse),
+            )
         })
     }
 

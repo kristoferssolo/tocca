@@ -165,10 +165,8 @@ impl SyncService {
 mod tests {
     use super::*;
     use crate::{
-        domain::{
-            Checks, Context, Discussion, Person, PrRole, PrState, PullRequest, Relations,
-            ReviewDecision, Staging, StatusCategory, Ticket, TicketKey,
-        },
+        domain::{Context, PullRequest, StatusCategory, TicketKey},
+        fixtures::builders,
         store::Store,
         sync::{ContextSource, ReviewSharer, SourceFetch, TicketTransitioner},
     };
@@ -188,43 +186,26 @@ mod tests {
     }
 
     fn ticket(key: &str, status: &str, at: Timestamp) -> Context {
-        Context::Ticket(Ticket {
-            key: TicketKey::parse(key).expect("valid key"),
-            summary: "Ship feature".to_owned(),
-            status: status.to_owned(),
-            category: StatusCategory::InProgress,
-            url: format!("https://jira.example.test/browse/{key}"),
-            updated_at: at,
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        })
+        let key = TicketKey::parse(key).expect("valid key");
+        builders::ticket(
+            &key,
+            "Ship feature",
+            (status, StatusCategory::InProgress),
+            at,
+        )
     }
 
     fn authored_pr(repo: &str, number: u64, key: Option<&str>, at: Timestamp) -> Context {
         Context::PullRequest(PullRequest {
             repo: repo.to_owned(),
-            number,
-            title: format!("PR #{number}"),
             url: format!("https://github.example.test/{repo}/pull/{number}"),
-            description: String::new(),
-            author: Person {
-                id: "me".to_owned(),
-                name: "Me".to_owned(),
-            },
-            role: PrRole::Author,
-            state: PrState::Open,
-            checks: Checks::Passing,
-            review: ReviewDecision::Pending,
-            unanswered: Vec::new(),
-            reviewed_at: None,
             ticket: key.and_then(TicketKey::parse),
-            updated_at: at,
-            merged_at: None,
-            head_branch: String::new(),
-            base_branch: String::new(),
-            staging: Staging::Untracked,
+            ..builders::pull_request(
+                ("api", number),
+                &format!("PR #{number}"),
+                builders::me(),
+                at,
+            )
         })
     }
 

@@ -101,9 +101,8 @@ fn duration_until(now: Timestamp, until: Timestamp) -> Option<Duration> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{
-            Context, Discussion, Mark, Relations, StatusCategory, ThreadId, Ticket, TicketKey,
-        },
+        domain::{Context, Mark, StatusCategory, ThreadId, TicketKey},
+        fixtures::builders,
         store::{Source, Store},
         sync::SyncService,
     };
@@ -118,18 +117,13 @@ mod tests {
     }
 
     fn ticket(key: &str, at: Timestamp) -> Context {
-        Context::Ticket(Ticket {
-            key: TicketKey::parse(key).expect("valid key"),
-            summary: format!("Handle {key}"),
-            status: "In Progress".to_owned(),
-            category: StatusCategory::InProgress,
-            url: format!("https://jira.example.test/browse/{key}"),
-            updated_at: at,
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        })
+        let key = TicketKey::parse(key).expect("valid key");
+        builders::ticket(
+            &key,
+            &format!("Handle {key}"),
+            ("In Progress", StatusCategory::InProgress),
+            at,
+        )
     }
 
     fn virtual_clock(
