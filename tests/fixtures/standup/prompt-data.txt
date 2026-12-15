@@ -13,7 +13,6 @@
     }
   ],
   "Up next": [],
-  "Waiting on others": [],
   "Blockers": []
 }
 </standup-data>

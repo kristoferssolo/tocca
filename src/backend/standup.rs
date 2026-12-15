@@ -11,9 +11,6 @@ use jiff::Timestamp;
 use std::{borrow::Borrow, time::Duration};
 use thiserror::Error;
 
-/// Open work without an update for this long is reported as a blocker
-const BLOCKER_AFTER: Duration = Duration::from_hours(48);
-
 /// How long the CLI may take to answer
 const CLI_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -58,7 +55,7 @@ where
         config.time_zone.clone(),
     )?;
     let window = meeting_window(now, &schedule)?;
-    let input = build_input(threads, &window, BLOCKER_AFTER);
+    let input = build_input(threads, &window);
     let reply = run(render_prompt(&input)?).await?;
     Ok(match parse_reply(reply) {
         Ok(draft) => StandupDraft::Items {
