@@ -274,25 +274,46 @@ pub fn visible_ids(
     settled_shown: usize,
 ) -> HashSet<ThreadId> {
     let mut ids = listed.clone();
+    ids.extend(shelved_ids(
+        groups,
+        listed,
+        shelves,
+        searching,
+        settled_shown,
+    ));
+    ids
+}
+
+/// The ids of the items on the open shelves in the order they show, as
+/// [`visible_ids`] counts them.
+#[must_use]
+pub fn shelved_ids(
+    groups: &Groups,
+    listed: &HashSet<ThreadId>,
+    shelves: Option<&HashSet<Shelf>>,
+    searching: bool,
+    settled_shown: usize,
+) -> Vec<ThreadId> {
     let Some(shelves) = shelves.filter(|_| !searching) else {
-        return ids;
+        return Vec::new();
     };
-    for &shelf in shelves {
-        let limit = if shelf == Shelf::Settled {
-            settled_shown
-        } else {
-            usize::MAX
-        };
-        ids.extend(
+    Shelf::ALL
+        .into_iter()
+        .filter(|shelf| shelves.contains(shelf))
+        .flat_map(|shelf| {
+            let limit = if shelf == Shelf::Settled {
+                settled_shown
+            } else {
+                usize::MAX
+            };
             groups
                 .shelf(shelf)
                 .iter()
                 .filter(|thread| !listed.contains(&thread.id))
                 .take(limit)
-                .map(|thread| thread.id.clone()),
-        );
-    }
-    ids
+                .map(|thread| thread.id.clone())
+        })
+        .collect()
 }
 
 /// Keeps the first of each pinned id, in pin order.

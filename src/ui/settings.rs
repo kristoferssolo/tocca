@@ -1,6 +1,6 @@
 //! The Settings screen over the outline: config.toml as rows with the label
 //! on the left and the control on the right, as in t3code's settings, then
-//! each source's token and the snooze presets.
+//! each source's token, the snooze presets, and the keybindings.
 //!
 //! Its state lives on [`AppState`], so a draft survives closing the screen
 //! and a save that is still running when it closes still lands.
@@ -13,6 +13,7 @@ use crate::{
     ui::{
         AppState, TOAST_TIMER_SCRIPT, error_message,
         icons::{Glyph, Icon},
+        shortcuts::editor::Keybindings,
         snooze::SnoozeOptions,
     },
 };
@@ -508,6 +509,7 @@ fn SettingsScreen() -> Element {
                     }
                 }
                 div { id: SNOOZE_ID, class: "outline-none", tabindex: "-1", SnoozeOptions {} }
+                Keybindings {}
             }
             SaveBar {}
         }

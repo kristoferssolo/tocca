@@ -6,11 +6,12 @@
 use crate::{
     domain::{Thread, ThreadId, ThreadState, Waiting},
     ui::{
-        AppState, SETTINGS_SHORTCUTS, Standup, Starting,
+        AppState, Standup, Starting,
         detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
         focus_after_render,
         icons::{Glyph, Icon},
-        navigator::{self, SETTLED_FIRST, SETTLED_PAGE, Side},
+        navigator::{self, SETTLED_PAGE, Side},
+        shortcuts::keymap::Command,
         sidebars::ShowPanel,
         snooze::{CustomSnoozeSlot, MenuKind, SnoozeMenu},
         time, use_replay,
@@ -25,6 +26,19 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+
+pub const SEARCH_ID: &str = "search";
+
+/// The line of item `id`, which holds the keyboard focus while keys move
+/// between items
+pub fn row_id(id: &ThreadId) -> String {
+    format!("row-{id}")
+}
+
+/// The side tab `key` of item `id`
+pub fn tab_id(id: &ThreadId, key: &str) -> String {
+    format!("tab-{id}-{key}")
+}
 
 #[component]
 pub fn Outline() -> Element {
@@ -132,7 +146,7 @@ fn Header(
     let search_open = use_memo(move || state.query.read().is_some())();
     let drafting = use_memo(move || *state.standup.read() == Standup::Drafting)();
     let unread_only = (state.unread_only)();
-    let (settings_tip, settings_keys) = SETTINGS_SHORTCUTS;
+    let shortcuts = state.shortcuts;
     let standup_label = if drafting {
         "Drafting standup…"
     } else {
@@ -186,9 +200,10 @@ fn Header(
                 button {
                     r#type: "button",
                     class: "btn-icon",
-                    "data-tip": standup_label,
+                    "data-tip": shortcuts.tip(standup_label, Command::DraftStandup),
                     "data-tip-side": "bottom",
                     aria_label: standup_label,
+                    aria_keyshortcuts: shortcuts.aria(Command::DraftStandup),
                     disabled: drafting,
                     onclick: move |_| state.draft_standup(),
                     Icon { glyph: Glyph::Standup }
@@ -196,9 +211,10 @@ fn Header(
                 button {
                     r#type: "button",
                     class: "btn-icon",
-                    "data-tip": "New note",
+                    "data-tip": shortcuts.tip("New note", Command::NewNote),
                     "data-tip-side": "bottom",
                     aria_label: "New note",
+                    aria_keyshortcuts: shortcuts.aria(Command::NewNote),
                     aria_pressed: (state.composing)(),
                     onclick: move |_| {
                         let mut composing = state.composing;
@@ -209,9 +225,10 @@ fn Header(
                 button {
                     r#type: "button",
                     class: "btn-icon",
-                    "data-tip": "Search",
+                    "data-tip": shortcuts.tip("Search", Command::Search),
                     "data-tip-side": "bottom",
                     aria_label: "Search work",
+                    aria_keyshortcuts: shortcuts.aria(Command::Search),
                     aria_pressed: search_open,
                     onclick: move |_| state.toggle_search(),
                     Icon { glyph: Glyph::Search }
@@ -219,10 +236,10 @@ fn Header(
                 button {
                     r#type: "button",
                     class: "btn-icon",
-                    "data-tip": settings_tip,
+                    "data-tip": shortcuts.tip("Settings", Command::Settings),
                     "data-tip-side": "bottom",
                     aria_label: "Settings",
-                    "aria-keyshortcuts": settings_keys,
+                    aria_keyshortcuts: shortcuts.aria(Command::Settings),
                     onclick: move |_| state.settings.show(None),
                     Icon { glyph: Glyph::Settings }
                 }
@@ -243,6 +260,7 @@ fn SearchBar() -> Element {
         div { class: "mb-2 flex items-center gap-2 px-1 text-muted",
             Icon { glyph: Glyph::Search }
             input {
+                id: SEARCH_ID,
                 class: "min-w-0 flex-1 bg-transparent py-1 text-text outline-none placeholder:text-muted",
                 aria_label: "Find work",
                 placeholder: "Find work, tickets or people",
@@ -323,31 +341,25 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
     let detail_id = format!("work-{}", thread.id);
     let toggle_id = thread.id.clone();
     let item_id = format!("item-{}", thread.id);
+    let row = row_id(&thread.id);
+    let data_id = thread.id.clone();
     let menu_thread = Arc::clone(&thread);
-    let key_thread = Arc::clone(&thread);
     rsx! {
-        li { id: "{item_id}", class: "work-item",
+        li { id: "{item_id}", class: "work-item", "data-item": "{data_id}",
             div { class: "work-line",
                 button {
                     r#type: "button",
+                    id: "{row}",
                     class: "work-toggle",
                     aria_expanded: expanded,
                     aria_controls: "{detail_id}",
-                    aria_keyshortcuts: "U",
+                    aria_keyshortcuts: state.shortcuts.aria(Command::ToggleRead),
                     onclick: move |_| state.toggle(&toggle_id),
                     oncontextmenu: move |event| {
                         event.prevent_default();
                         let at = event.client_coordinates();
                         let keys = view::readable_keys(&menu_thread, 0..menu_thread.contexts.len());
                         state.open_menu(at.x, at.y, keys, unread);
-                    },
-                    onkeydown: move |event| {
-                        if is_unread_key(&event) {
-                            event.prevent_default();
-                            let keys =
-                                view::readable_keys(&key_thread, 0..key_thread.contexts.len());
-                            state.mark_unread(keys);
-                        }
                     },
                     span { class: "chevron work-chevron",
                         Icon { glyph: Glyph::ChevronRight }
@@ -440,7 +452,7 @@ fn RowActions(
                     button {
                         r#type: "button",
                         class: "btn-icon",
-                        "data-tip": "Resume",
+                        "data-tip": app.shortcuts.tip("Resume", Command::Reopen),
                         aria_label: "Resume",
                         onclick: move |_| app.reopen(resume_id.clone()),
                         Icon { glyph: Glyph::Undo }
@@ -455,6 +467,7 @@ fn RowActions(
                 button {
                     r#type: "button",
                     class: "btn-icon btn-label",
+                    "data-tip": app.shortcuts.tip("Settle", Command::Settle),
                     onclick: move |_| app.settle(id.clone()),
                     Icon { glyph: Glyph::Check }
                     "Settle"
@@ -468,7 +481,7 @@ fn RowActions(
                 button {
                     r#type: "button",
                     class: "btn-icon",
-                    "data-tip": "Back to inbox",
+                    "data-tip": app.shortcuts.tip("Back to inbox", Command::Reopen),
                     aria_label: "Back to inbox",
                     onclick: move |_| app.reopen(id.clone()),
                     Icon { glyph: Glyph::Undo }
@@ -491,6 +504,7 @@ fn RowActions(
             button {
                 r#type: "button",
                 class: "btn-icon btn-label",
+                "data-tip": app.shortcuts.tip("Settle", Command::Settle),
                 onclick: move |_| app.settle(id.clone()),
                 Icon { glyph: Glyph::Check }
                 "Settle"
@@ -514,7 +528,7 @@ fn WaitButton(id: ThreadId, labelled: bool, suggested: bool) -> Element {
             r#type: "button",
             class: if labelled { "btn-icon btn-label" } else { "btn-icon" },
             class: if suggested { "text-blue" },
-            "data-tip": tip,
+            "data-tip": app.shortcuts.tip(tip, Command::Wait),
             aria_label: (!labelled).then_some(tip),
             onclick: move |_| app.wait(id.clone(), None),
             Icon { glyph: Glyph::Hourglass }
@@ -525,7 +539,7 @@ fn WaitButton(id: ThreadId, labelled: bool, suggested: bool) -> Element {
     }
 }
 
-const fn is_marked(state: ThreadState) -> bool {
+pub const fn is_marked(state: ThreadState) -> bool {
     matches!(
         state,
         ThreadState::Snoozed { .. } | ThreadState::Settled { .. }
@@ -570,7 +584,7 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
         .and_then(|key| tabs.iter().position(|tab| tab.key == key))
         .unwrap_or_default();
     let multi = tabs.len() > 1;
-    let tab_id = |tab: &Tab| format!("tab-{}-{}", thread.id, tab.key);
+    let tab_id = |tab: &Tab| tab_id(&thread.id, &tab.key);
     let active_tab = tabs.get(active);
     let labelled_by = active_tab.filter(|_| multi).map(tab_id);
     let contexts = active_tab.map_or_default(|tab| {
@@ -830,8 +844,11 @@ fn TabButton(
     let enter_key = tab.key.clone();
     let enter_all = Arc::clone(&all);
     let enter_saved = saved.clone();
-    let readable = tab.readable_keys();
-    let menu_keys = readable.clone();
+    let menu_keys = tab.readable_keys();
+    let keys = iter::once("Alt+ArrowUp Alt+ArrowDown".to_owned())
+        .chain(state.shortcuts.aria(Command::ToggleRead))
+        .collect::<Vec<_>>()
+        .join(" ");
     let unread = tab.unread;
     let is_dragged = drag.dragging.read().as_deref() == Some(tab.key.as_str());
     let hint = if tab.title == tab.label {
@@ -857,7 +874,7 @@ fn TabButton(
                 "data-tip": hint,
                 aria_selected: selected,
                 aria_controls: "{panel}",
-                aria_keyshortcuts: "Alt+ArrowUp Alt+ArrowDown U",
+                aria_keyshortcuts: "{keys}",
                 tabindex: if selected { "0" } else { "-1" },
                 draggable: "true",
                 ondragstart: move |_| drag.start(drag_key.clone()),
@@ -873,11 +890,6 @@ fn TabButton(
                     state.open_menu(at.x, at.y, menu_keys.clone(), unread);
                 },
                 onkeydown: move |event| {
-                    if is_unread_key(&event) {
-                        event.prevent_default();
-                        state.mark_unread(readable.clone());
-                        return;
-                    }
                     let key = event.key();
                     let back = matches!(key, Key::ArrowUp | Key::ArrowLeft);
                     let forward = matches!(key, Key::ArrowDown | Key::ArrowRight);
@@ -937,11 +949,6 @@ fn TabButton(
             }
         }
     }
-}
-
-/// `u` without modifiers, which marks the focused item or tab unread
-fn is_unread_key(event: &KeyboardEvent) -> bool {
-    event.modifiers().is_empty() && event.key() == Key::Character("u".to_owned())
 }
 
 /// Resolves `true` once the element whose id it receives has been on screen
@@ -1151,6 +1158,7 @@ fn MarkButtons(id: ThreadId, state: ThreadState, waiting: Option<Waiting>, asked
             button {
                 r#type: "button",
                 class: "btn-icon btn-label",
+                "data-tip": app.shortcuts.tip("Settle", Command::Settle),
                 onclick: move |_| app.settle(id.clone()),
                 Icon { glyph: Glyph::Check }
                 "Settle"
@@ -1178,6 +1186,7 @@ fn MarkButtons(id: ThreadId, state: ThreadState, waiting: Option<Waiting>, asked
         button {
             r#type: "button",
             class: "btn-icon btn-label",
+            "data-tip": app.shortcuts.tip("Settle", Command::Settle),
             onclick: move |_| app.settle(id.clone()),
             Icon { glyph: Glyph::Check }
             "Settle"
@@ -1196,7 +1205,7 @@ pub fn Shelves() -> Element {
     let state = use_context::<AppState>();
     let groups = state.groups.read();
     let searching = use_memo(move || state.query.read().is_some())();
-    let mut settled_shown = state.settled_shown;
+    let settled_shown = state.settled_shown;
     let sources = use_memo(move || state.inbox.read().sources.clone());
     let sources = sources.read();
     let sync = view::sync_label(&sources, (state.syncing)(), Timestamp::now());
@@ -1240,17 +1249,7 @@ pub fn Shelves() -> Element {
                         class: "shelf-toggle",
                         aria_expanded: expanded,
                         aria_controls: if expanded { "shelf-{shelf.key()}" },
-                        onclick: move |_| {
-                            if state.query.peek().is_some() {
-                                state.toggle_search();
-                                state.set_shelf(shelf, true);
-                                return;
-                            }
-                            if shelf == Shelf::Settled && expanded {
-                                settled_shown.set(SETTLED_FIRST);
-                            }
-                            state.toggle_shelf(shelf);
-                        },
+                        onclick: move |_| state.press_shelf(shelf),
                         "{shelf.title()}"
                         span { class: "tabular-nums", "{groups.shelf(shelf).len()}" }
                         span { class: "chevron",

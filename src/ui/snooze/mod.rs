@@ -13,6 +13,7 @@ use crate::{
         icons::{Glyph, Icon},
         save_storage, send_eval,
         settings::SNOOZE_ID,
+        shortcuts::{self, keymap::Command},
     },
 };
 use dioxus::prelude::*;
@@ -59,7 +60,6 @@ impl AppState {
     /// Snoozes item `id`, or sets its reminder for `kind`, with the option
     /// `picked` from the menu `shown`.
     fn snooze_with(mut self, id: ThreadId, kind: MenuKind, shown: &[SnoozeOption], picked: &str) {
-        self.close_snooze_menu();
         let presets = self.snooze_presets.peek().clone();
         match (presets::pick(shown, picked, &presets, &local_now()), kind) {
             (Some(option), MenuKind::Snooze) => self.snooze(id, option.until),
@@ -68,28 +68,30 @@ impl AppState {
                 "That time has passed. Choose another time.".to_owned(),
             )),
         }
+        self.close_snooze_menu();
     }
 
     /// Opens the snooze menu `menu` with its first preset focused, or closes
     /// it when it is open. Only one menu is open at a time.
-    fn toggle_snooze_menu(mut self, menu: String) {
+    pub(super) fn toggle_snooze_menu(mut self, menu: String) {
         if self.snooze_menu.peek().as_deref() == Some(menu.as_str()) {
-            self.snooze_menu.set(None);
+            self.close_snooze_menu();
             return;
         }
         let first = format!("{menu}-0");
         self.snooze_menu.set(Some(menu));
-        send_eval(FOCUS_AFTER_RENDER_SCRIPT, first);
+        shortcuts::focus(first);
     }
 
-    fn close_snooze_menu(mut self) {
+    pub(super) fn close_snooze_menu(mut self) {
         if self.snooze_menu.peek().is_some() {
             self.snooze_menu.set(None);
         }
+        self.shortcuts.forget_successor();
     }
 
     fn open_custom_snooze(mut self, id: ThreadId, kind: MenuKind) {
-        self.close_snooze_menu();
+        self.snooze_menu.set(None);
         self.custom_snooze.set(Some((id, kind)));
         send_eval(FOCUS_AFTER_RENDER_SCRIPT, CUSTOM_FIRST_FIELD);
     }
@@ -141,13 +143,14 @@ pub fn SnoozeMenu(
     let open = use_memo(move || app.snooze_menu.read().as_deref() == Some(open_for.as_str()))();
     let toggle_for = menu_id.clone();
     let label = kind.label();
+    let tip = app.shortcuts.tip(label, Command::Snooze);
     rsx! {
         span { class: "snooze-anchor",
             button {
                 r#type: "button",
                 id: "{menu_id}-trigger",
                 class: if labelled { "btn-icon btn-label" } else { "btn-icon" },
-                "data-tip": (!labelled).then_some(label),
+                "data-tip": (!labelled).then_some(tip),
                 "data-open": if open { "" },
                 aria_label: (!labelled).then_some(label),
                 aria_haspopup: "menu",
@@ -238,8 +241,8 @@ fn SnoozeMenuPopup(id: ThreadId, menu_id: String, kind: MenuKind, clearable: boo
                     class: "snooze-item",
                     tabindex: "-1",
                     onclick: move |_| {
-                        app.close_snooze_menu();
                         app.wait(clear_id.clone(), None);
+                        app.close_snooze_menu();
                     },
                     onkeydown: move |event| step_focus(&app, &event, clear_index, rows, &clear_menu),
                     "No reminder"
@@ -325,7 +328,10 @@ fn CustomSnoozeDialog(thread: ThreadId, kind: MenuKind) -> Element {
     let mut error = use_signal(|| None::<&'static str>);
     // Read on each render, so a dialog redrawn after midnight stops offering yesterday.
     let today = local_now().date().to_string();
-    let mut close = move || app.custom_snooze.set(None);
+    let mut close = move || {
+        app.custom_snooze.set(None);
+        app.shortcuts.forget_successor();
+    };
     let mut submit = move || {
         let (date, time, amount) = (date(), time(), amount());
         let input = match mode() {
@@ -345,11 +351,11 @@ fn CustomSnoozeDialog(thread: ThreadId, kind: MenuKind) -> Element {
             }));
             return;
         };
-        close();
         match kind {
             MenuKind::Snooze => app.snooze(thread.clone(), until),
             MenuKind::Remind => app.wait(thread.clone(), Some(until)),
         }
+        close();
     };
     let mut choose = move |next: CustomMode| {
         mode.set(next);

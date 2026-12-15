@@ -185,6 +185,11 @@
     text-align: left;
     cursor: pointer;
   }
+  /* The row that keys act on. WebKit does not always draw a focus ring when
+     a script moves the focus. */
+  .work-toggle:focus {
+    background: rgb(255 255 255 / 8%);
+  }
   .work-chevron {
     display: inline-flex;
     color: var(--color-muted);
@@ -1013,6 +1018,73 @@
     .settings-row {
       grid-template-columns: minmax(0, 1fr);
     }
+  }
+
+  /* An action and its key, as t3code's keybindings list them: a keycap per
+     key on a button that records a new one, and Reset and Unassign on hover */
+  .keybinding-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
+    padding: 0 4px;
+  }
+  .keybinding-search {
+    padding-left: 28px;
+  }
+  .keybinding-search-icon {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    display: inline-flex;
+  }
+  .keybinding-actions {
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+  .keybinding-row:is(:hover, :focus-within) .keybinding-actions {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    .keybinding-actions {
+      opacity: 1;
+    }
+  }
+  .keybinding-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    margin-right: -6px;
+    padding: 0 6px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  button.keybinding-key {
+    cursor: pointer;
+    transition: background-color 120ms ease-out;
+  }
+  button.keybinding-key:hover {
+    background: var(--color-control);
+  }
+  .keybinding-recorder {
+    width: 128px;
+    height: 26px;
+    font-size: 12px;
+  }
+  .keycap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: rgb(255 255 255 / 7%);
+    color: var(--color-text);
+    font: 500 12px var(--font-sans);
   }
 
   /* The sidebars around the outline. A wide window lays them in the
