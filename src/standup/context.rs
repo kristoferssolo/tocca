@@ -99,7 +99,7 @@ pub fn waiting_detail(context: &Context, now: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{ChannelKind, Message, Person, SlackThread};
+    use crate::{domain::ChannelKind, fixtures::builders};
     use claims::{assert_none, assert_ok, assert_some_eq};
     use rstest::{fixture, rstest};
 
@@ -109,42 +109,31 @@ mod tests {
 
     #[fixture]
     fn conversation() -> Context {
-        let messages = [
-            ("2026-12-07T08:00:00Z", false, "I will check."),
-            (
-                "2026-12-07T10:00:00Z",
-                false,
-                "The service is reachable again.",
+        let colleague = builders::person("author", "Author");
+        let me = builders::me();
+        let messages = vec![
+            builders::message(
+                &colleague,
+                "I will check.",
+                timestamp("2026-12-07T08:00:00Z"),
             ),
-            (
-                "2026-12-07T11:00:00Z",
-                true,
+            builders::message(
+                &colleague,
+                "The service is reachable again.",
+                timestamp("2026-12-07T10:00:00Z"),
+            ),
+            builders::message(
+                &me,
                 "I retried the import successfully.",
+                timestamp("2026-12-07T11:00:00Z"),
             ),
         ];
-        Context::Slack(SlackThread {
-            skipped: 0,
-            channel_id: "channel".to_owned(),
-            channel_name: "support".to_owned(),
-            kind: ChannelKind::Channel,
-            thread_ts: "thread".to_owned(),
-            permalink: "https://slack.example.test/link".to_owned(),
-            messages: messages
-                .into_iter()
-                .map(|(at, from_me, text)| Message {
-                    author: Person {
-                        id: "author".to_owned(),
-                        name: "Author".to_owned(),
-                    },
-                    from_me,
-                    text: text.to_owned(),
-                    at: timestamp(at),
-                    url: None,
-                    mentions_me: false,
-                })
-                .collect(),
-            ticket: None,
-        })
+        Context::Slack(builders::slack(
+            "support",
+            ChannelKind::Channel,
+            messages,
+            None,
+        ))
     }
 
     #[rstest]
