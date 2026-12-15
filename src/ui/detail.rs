@@ -1282,6 +1282,11 @@ fn Spans(spans: Vec<Span>, #[props(default)] attachments: Arc<[Attachment]>) -> 
     }
 }
 
+/// The note field of item `target`, or of the new-note composer
+pub fn composer_id(target: Option<&ThreadId>) -> String {
+    target.map_or_else(|| "note-new".to_owned(), |id| format!("note-{id}"))
+}
+
 /// Adds a note to `target`, or starts a note thread without one. Escape
 /// closes the new-note composer.
 #[component]
@@ -1313,6 +1318,7 @@ pub fn Composer(target: Option<ThreadId>) -> Element {
     rsx! {
         div { class: "flex min-w-[200px] flex-1 items-center gap-2 rounded-md border border-border-strong bg-control py-0.5 pr-0.5 pl-2.5",
             input {
+                id: composer_id(target.as_ref()),
                 class: "min-w-0 flex-1 bg-transparent py-1 text-text outline-none placeholder:text-muted",
                 aria_label: placeholder,
                 placeholder,

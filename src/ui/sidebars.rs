@@ -10,6 +10,7 @@ use crate::{
         AppState, focus_after_render,
         icons::{Glyph, Icon},
         navigator::{self, Details, Entry, Fact, RailView, Side, Tone},
+        shortcuts::keymap::Command,
         time,
         view::{self, Section},
     },
@@ -27,14 +28,14 @@ impl Side {
     }
 
     /// The narrow window's button that opens this side's drawer
-    const fn opener_id(self) -> &'static str {
+    pub const fn opener_id(self) -> &'static str {
         match self {
             Self::Left => "navigator-open",
             Self::Right => "rail-open",
         }
     }
 
-    const fn closer_id(self) -> &'static str {
+    pub const fn closer_id(self) -> &'static str {
         match self {
             Self::Left => "navigator-close",
             Self::Right => "rail-close",
@@ -45,6 +46,13 @@ impl Side {
         match self {
             Self::Left => Glyph::PanelLeft,
             Self::Right => Glyph::PanelRight,
+        }
+    }
+
+    const fn command(self) -> Command {
+        match self {
+            Self::Left => Command::LeftSidebar,
+            Self::Right => Command::RightSidebar,
         }
     }
 
@@ -77,14 +85,17 @@ pub fn ShowPanel(side: Side) -> Element {
     let shown = use_panel_shown(side);
     let drawer = use_memo(move || *state.drawer.read() == Some(side))();
     let label = format!("Show {}", side.name());
+    let tip = state.shortcuts.tip(&label, side.command());
+    let keys = state.shortcuts.aria(side.command());
     rsx! {
         if !shown {
             button {
                 r#type: "button",
                 class: "btn-icon panel-wide",
-                "data-tip": "{label}",
+                "data-tip": "{tip}",
                 "data-tip-side": "bottom",
                 aria_label: "{label}",
+                aria_keyshortcuts: keys.clone(),
                 aria_controls: side.panel_id(),
                 aria_expanded: "false",
                 onclick: move |_| state.toggle_panel(side),
@@ -95,9 +106,10 @@ pub fn ShowPanel(side: Side) -> Element {
             r#type: "button",
             id: side.opener_id(),
             class: "btn-icon panel-narrow",
-            "data-tip": "{label}",
+            "data-tip": "{tip}",
             "data-tip-side": "bottom",
             aria_label: "{label}",
+            aria_keyshortcuts: keys,
             aria_controls: side.panel_id(),
             aria_expanded: drawer,
             onclick: move |_| {
@@ -117,6 +129,7 @@ fn Panel(side: Side, label: String, heading: Element, children: Element) -> Elem
     let shown = use_panel_shown(side);
     let drawer = use_memo(move || *state.drawer.read() == Some(side))();
     let hide = format!("Hide {}", side.name());
+    let hide_tip = state.shortcuts.tip(&hide, side.command());
     let close_drawer = move || {
         state.close_drawer();
         focus_after_render(side.opener_id());
@@ -139,9 +152,10 @@ fn Panel(side: Side, label: String, heading: Element, children: Element) -> Elem
                 button {
                     r#type: "button",
                     class: "btn-icon panel-wide ml-auto",
-                    "data-tip": "{hide}",
+                    "data-tip": "{hide_tip}",
                     "data-tip-side": "bottom",
                     aria_label: "{hide}",
+                    aria_keyshortcuts: state.shortcuts.aria(side.command()),
                     aria_controls: side.panel_id(),
                     aria_expanded: "true",
                     onclick: move |_| state.toggle_panel(side),

@@ -9,6 +9,7 @@ mod icons;
 mod navigator;
 mod outline;
 mod settings;
+mod shortcuts;
 mod sidebars;
 mod snooze;
 mod time;
@@ -24,6 +25,7 @@ use crate::{
         navigator::{Focus, Listing, Panels, RailView, Side},
         outline::{Outline, Shelves},
         settings::{SettingsSlot, SettingsState, use_settings_state},
+        shortcuts::{ShortcutsState, keymap::Keymap, use_shortcuts, use_shortcuts_state},
         sidebars::{DrawerBackdrop, Navigator, Rail},
         snooze::presets::{self, SnoozePreset},
         title_bar::TitleBar,
@@ -51,6 +53,7 @@ const SHELVES_KEY: &str = "tocca.open-shelves";
 const PINS_KEY: &str = "tocca.pins";
 const PANELS_KEY: &str = "tocca.panels";
 const PRESETS_KEY: &str = "tocca.snooze-presets";
+const KEYMAP_KEY: &str = "tocca.keybindings";
 
 /// Read preferences together but decode each separately so a malformed
 /// entry cannot reset the others.
@@ -85,22 +88,6 @@ const REVEAL_AFTER_RENDER_SCRIPT: &str = "const [id, block] = await dioxus.recv(
 /// renderer, where a Rust timer would need a runtime per platform.
 const TOAST_TIMER_SCRIPT: &str =
     "await new Promise((done) => setTimeout(done, 4000)); return true;";
-
-/// Tooltip and ARIA key shortcuts. A web build can run on either platform.
-const SETTINGS_SHORTCUTS: (&str, &str) = if !cfg!(feature = "desktop") {
-    ("Settings Ctrl+, or ⌘,", "Control+, Meta+,")
-} else if cfg!(target_os = "macos") {
-    ("Settings ⌘,", "Meta+,")
-} else {
-    ("Settings Ctrl+,", "Control+,")
-};
-
-const SETTINGS_SHORTCUT_SCRIPT: &str = "const shortcuts = (await dioxus.recv()).split(' '); \
-    document.addEventListener('keydown', (event) => { \
-    if (event.metaKey === event.ctrlKey || event.altKey || event.shiftKey) return; \
-    if (shortcuts.includes((event.metaKey ? 'Meta+' : 'Control+') + event.key)) { \
-    event.preventDefault(); dioxus.send(true); } }); \
-    await new Promise(() => {});";
 
 #[component]
 pub fn App() -> Element {
@@ -221,6 +208,7 @@ struct AppState {
     custom_snooze: Signal<Option<(ThreadId, snooze::MenuKind)>>,
     /// The Settings screen
     settings: SettingsState,
+    shortcuts: ShortcutsState,
 }
 
 /// A right-click menu on a work item or a tab
@@ -250,6 +238,7 @@ fn initial_expanded(inbox: &Inbox) -> HashSet<ThreadId> {
 /// Creates the shared state with the most recent inbox item expanded.
 fn use_app_state(inbox: Inbox) -> AppState {
     let settings = use_settings_state(inbox.needs_config);
+    let shortcuts = use_shortcuts_state();
     let expanded = use_signal(|| initial_expanded(&inbox));
     let focus = use_signal(|| Focus::new(expanded.peek().iter().cloned()));
     let held = use_signal(HashSet::new);
@@ -348,6 +337,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
         snooze_menu,
         custom_snooze,
         settings,
+        shortcuts,
     })
 }
 
@@ -518,6 +508,25 @@ impl AppState {
         self.drawer.set((!open).then_some(side));
     }
 
+    /// Shows or hides the sidebar `side`: beside the outline in a `wide`
+    /// window, and over it in a narrow one.
+    fn press_panel(self, side: Side, wide: bool) {
+        if wide {
+            self.toggle_panel(side);
+            return;
+        }
+        self.toggle_drawer(side);
+        let open = *self.drawer.peek() == Some(side);
+        shortcuts::focus(
+            if open {
+                side.closer_id()
+            } else {
+                side.opener_id()
+            }
+            .to_owned(),
+        );
+    }
+
     fn close_drawer(mut self) {
         if self.drawer.peek().is_some() {
             self.drawer.set(None);
@@ -549,6 +558,7 @@ impl AppState {
 
     /// Takes up item `id`. A failure stays on the item until the next try.
     fn start(mut self, id: ThreadId) {
+        let next = self.shortcuts.take_successor(&id);
         if self.starting.peek().get(&id) == Some(&Starting::Pending) {
             return;
         }
@@ -558,6 +568,9 @@ impl AppState {
                 Ok(inbox) => {
                     self.starting.write().remove(&id);
                     self.finish(Ok(inbox));
+                    if let Some(next) = next {
+                        shortcuts::focus_successor(id, &next);
+                    }
                 }
                 Err(error) => {
                     self.starting
@@ -588,6 +601,20 @@ impl AppState {
 
     fn toggle_shelf(self, which: Shelf) {
         self.set_shelf(which, !self.shelf_open(which));
+    }
+
+    /// Opens or closes shelf `which` from the bar. Search results list every
+    /// section, so during a search it closes the search and opens the shelf.
+    fn press_shelf(mut self, which: Shelf) {
+        if self.query.peek().is_some() {
+            self.toggle_search();
+            self.set_shelf(which, true);
+            return;
+        }
+        if which == Shelf::Settled && self.shelf_open(which) {
+            self.settled_shown.set(navigator::SETTLED_FIRST);
+        }
+        self.toggle_shelf(which);
     }
 
     /// Opens or closes shelf `which` and remembers which are open. An opened
@@ -773,9 +800,13 @@ impl AppState {
         id: ThreadId,
         text: String,
     ) {
+        let next = self.shortcuts.take_successor(&id);
         spawn_forever(async move {
             if !self.finish(request.await) {
                 return;
+            }
+            if let Some(next) = next {
+                shortcuts::focus_successor(id.clone(), &next);
             }
             let serial = self.toast.write().show(text, id);
             let _ = document::eval(TOAST_TIMER_SCRIPT).join::<bool>().await;
@@ -792,7 +823,13 @@ impl AppState {
     }
 
     fn reopen(self, id: ThreadId) {
-        self.request(api::clear_mark(id));
+        let next = self.shortcuts.take_successor(&id);
+        spawn_forever(async move {
+            let reopened = self.finish(api::clear_mark(id.clone()).await);
+            if reopened && let Some(next) = next {
+                shortcuts::focus_successor(id, &next);
+            }
+        });
     }
 
     fn perform(mut self, action: Action) {
@@ -951,6 +988,7 @@ fn Shell(inbox: Inbox) -> Element {
             PINS_KEY,
             PANELS_KEY,
             PRESETS_KEY,
+            KEYMAP_KEY,
         ];
         let prefs = eval_with(LOAD_PREFS_SCRIPT, keys)
             .join::<HashMap<String, String>>()
@@ -970,6 +1008,9 @@ fn Shell(inbox: Inbox) -> Element {
         if let Some(stored) = preference(&prefs, PRESETS_KEY) {
             state.snooze_presets.set(presets::sanitize(stored));
         }
+        if let Some(stored) = preference(&prefs, KEYMAP_KEY) {
+            state.shortcuts.load(Keymap::from_stored(&stored));
+        }
     });
     // A drawer left open would come back over the outline the next time the
     // window narrows, so crossing the width closes it.
@@ -979,12 +1020,7 @@ fn Shell(inbox: Inbox) -> Element {
             state.close_drawer();
         }
     });
-    use_future(move || async move {
-        let mut eval = eval_with(SETTINGS_SHORTCUT_SCRIPT, SETTINGS_SHORTCUTS.1);
-        while eval.recv::<bool>().await.is_ok() {
-            state.settings.show(None);
-        }
-    });
+    use_shortcuts();
     // Live updates: in-process desktop waits directly on the sync service
     // watch channel with no 25-second timeout; remote clients long-poll.
     // Either way a restarted backend's inbox arrives at once.
