@@ -207,10 +207,8 @@ fn redacted_notes(thread: &Thread, end: Timestamp, redactor: &mut Redactor<'_>) 
 mod tests {
     use super::*;
     use crate::{
-        domain::{
-            Checks, Discussion, Note, NoteId, Person, PrRole, PrState, PullRequest, Relations,
-            ReviewDecision, Staging, StatusCategory, ThreadContext, ThreadId, Ticket, TicketKey,
-        },
+        domain::{Note, NoteId, PrState, StatusCategory, ThreadContext, ThreadId, TicketKey},
+        fixtures::builders,
         standup::{MeetingSchedule, PROMPT, SourceReference, meeting_window, render_prompt},
     };
     use claims::{assert_ok, assert_some};
@@ -235,36 +233,22 @@ mod tests {
     fn thread() -> Thread {
         let key = assert_some!(TicketKey::parse("APP-8"));
         let updated_at = timestamp("2026-12-08T08:15:00Z");
-        Thread {
-            id: ThreadId::for_ticket(&key),
-            title: "APP-8 Repair duplicate retries".to_owned(),
-            project: None,
-            contexts: vec![ThreadContext {
-                context: Context::Ticket(Ticket {
-                    key,
-                    summary: "Stop retries after the second attempt".to_owned(),
-                    status: "In progress".to_owned(),
-                    category: StatusCategory::InProgress,
-                    url: "https://jira.example.test/browse/APP-8".to_owned(),
-                    updated_at,
-                    discussion: Discussion::default(),
-                    relations: Relations::default(),
-                    not_mine: false,
-                    unavailable: None,
-                }),
-                turn: Turn::Mine,
-                manual: None,
-                ask: None,
-                placed: None,
-                unread: None,
-            }],
-            state: ThreadState::Inbox,
-            actions: Vec::new(),
-            automatic: Vec::new(),
-            waiting: None,
-            asked: None,
+        let mut ticket = builders::ticket(
+            &key,
+            "Stop retries after the second attempt",
+            ("In progress", StatusCategory::InProgress),
             updated_at,
+        );
+        if let Context::Ticket(ticket) = &mut ticket {
+            ticket.url = "https://jira.example.test/browse/APP-8".to_owned();
         }
+        builders::thread(
+            ThreadId::for_ticket(&key),
+            "APP-8 Repair duplicate retries",
+            None,
+            vec![builders::mine(ticket)],
+            ThreadState::Inbox,
+        )
     }
 
     #[rstest]
@@ -323,7 +307,6 @@ mod tests {
     #[rstest]
     #[case::just_over_threshold("2026-12-08T08:14:59Z", true)]
     #[case::at_threshold("2026-12-08T08:15:00Z", false)]
-    #[case::newly_waiting("2026-12-10T08:14:59Z", false)]
     #[case::future_update("2026-12-10T08:15:01Z", false)]
     fn flags_only_old_waits(
         mut thread: Thread,
@@ -360,35 +343,19 @@ mod tests {
     }
 
     fn pull_request(thread: &Thread, state: PrState, turn: Turn) -> ThreadContext {
+        let mut pr = builders::pull_request(
+            ("app", 42),
+            "Avoid retrying after validation errors",
+            builders::me(),
+            thread.updated_at,
+        );
+        pr.repo = "studio/app".to_owned();
+        pr.url = "https://github.example.test/studio/app/pull/42".to_owned();
+        pr.state = state;
+        pr.ticket = TicketKey::parse("APP-8");
         ThreadContext {
-            context: Context::PullRequest(PullRequest {
-                repo: "studio/app".to_owned(),
-                number: 42,
-                title: "Avoid retrying after validation errors".to_owned(),
-                url: "https://github.example.test/studio/app/pull/42".to_owned(),
-                description: String::new(),
-                author: Person {
-                    id: "author".to_owned(),
-                    name: "Author".to_owned(),
-                },
-                role: PrRole::Author,
-                state,
-                checks: Checks::Passing,
-                review: ReviewDecision::Pending,
-                unanswered: Vec::new(),
-                reviewed_at: None,
-                ticket: TicketKey::parse("APP-8"),
-                updated_at: thread.updated_at,
-                merged_at: None,
-                head_branch: String::new(),
-                base_branch: String::new(),
-                staging: Staging::Untracked,
-            }),
             turn,
-            manual: None,
-            ask: None,
-            placed: None,
-            unread: None,
+            ..builders::mine(Context::PullRequest(pr))
         }
     }
 

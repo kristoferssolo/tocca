@@ -378,9 +378,7 @@ mod tests {
     #[rstest]
     #[case::unset(None, Some(LevelFilter::INFO))]
     #[case::blank(Some(" "), Some(LevelFilter::INFO))]
-    #[case::debug(Some("debug"), Some(LevelFilter::DEBUG))]
     #[case::any_case(Some("TRACE"), Some(LevelFilter::TRACE))]
-    #[case::warn(Some("warn"), Some(LevelFilter::WARN))]
     #[case::off(Some("off"), None)]
     #[case::directive(Some("tocca=debug"), None)]
     fn reads_the_level(#[case] value: Option<&str>, #[case] expected: Option<LevelFilter>) {

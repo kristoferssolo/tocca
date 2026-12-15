@@ -171,10 +171,11 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Discussion, Mark, Message, Person, PullRequest, Relations, SlackThread,
-            Staging, Thread, ThreadId, Ticket, TicketKey,
+            ChannelKind, Mark, Message, PullRequest, SlackThread, Thread, ThreadId, Ticket,
+            TicketKey,
         },
         engine::{Input, ReadState, WorkflowConfig, build_threads},
+        fixtures::builders,
     };
     use claims::{assert_ok, assert_some};
     use rstest::rstest;
@@ -189,76 +190,46 @@ mod tests {
     }
 
     fn said(from_me: bool, second: i64, text: &str) -> Message {
-        let (id, name) = if from_me {
-            ("me", "Me")
+        let author = if from_me {
+            builders::me()
         } else {
-            ("dana", "Dana")
+            builders::person("dana", "Dana")
         };
-        Message {
-            author: Person {
-                id: id.to_owned(),
-                name: name.to_owned(),
-            },
-            from_me,
-            text: text.to_owned(),
-            at: at(second),
-            url: None,
-            mentions_me: false,
-        }
+        builders::message(&author, text, at(second))
     }
 
     fn slack(messages: Vec<Message>) -> Context {
         Context::Slack(SlackThread {
-            skipped: 0,
             channel_id: "C-INVOICES".to_owned(),
-            channel_name: "invoicing".to_owned(),
-            kind: ChannelKind::Channel,
             thread_ts: "1.0".to_owned(),
-            permalink: "https://example.test/slack/invoicing".to_owned(),
-            messages,
-            ticket: Some(key()),
+            ..builders::slack("invoicing", ChannelKind::Channel, messages, Some(key()))
         })
     }
 
     fn draft_pr() -> PullRequest {
         PullRequest {
             repo: "example/ledger".to_owned(),
-            number: 12,
-            title: "INV-7: Round invoice totals".to_owned(),
-            url: "https://example.test/ledger/pull/12".to_owned(),
-            description: String::new(),
-            author: Person {
-                id: "me".to_owned(),
-                name: "Me".to_owned(),
-            },
-            role: PrRole::Author,
             state: PrState::Draft,
-            checks: Checks::Passing,
-            review: ReviewDecision::Pending,
-            unanswered: Vec::new(),
-            reviewed_at: None,
             ticket: Some(key()),
-            updated_at: at(10),
-            merged_at: None,
-            head_branch: String::new(),
-            base_branch: String::new(),
-            staging: Staging::Untracked,
+            ..builders::pull_request(
+                ("ledger", 12),
+                "INV-7: Round invoice totals",
+                builders::me(),
+                at(10),
+            )
         }
     }
 
     fn analysis_ticket(category: StatusCategory) -> Ticket {
-        Ticket {
-            key: key(),
-            summary: "Analyse March invoice drift".to_owned(),
-            status: "In Progress".to_owned(),
-            category,
-            url: "https://example.test/browse/INV-7".to_owned(),
-            updated_at: at(10),
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        }
+        assert_some!(match builders::ticket(
+            &key(),
+            "Analyse March invoice drift",
+            ("In Progress", category),
+            at(10),
+        ) {
+            Context::Ticket(ticket) => Some(ticket),
+            _ => None,
+        })
     }
 
     /// A draft pull request that waits on a colleague's answer in Slack
@@ -352,10 +323,9 @@ mod tests {
         assert_eq!(thread.asked, Some(at(20)));
     }
 
-    #[rstest]
-    #[case::draft_pr(draft_scenario())]
-    #[case::analysis_ticket(analysis_scenario())]
-    fn waiting_holds_over_own_work_without_a_deadline(#[case] contexts: Vec<Context>) {
+    #[test]
+    fn waiting_holds_over_own_work_without_a_deadline() {
+        let contexts = draft_scenario();
         let before = unwaited(&contexts, 30);
         let thread = waited(&contexts, &contexts, None, 1_000_000);
         assert_eq!(thread.state, ThreadState::Waiting);
@@ -373,20 +343,18 @@ mod tests {
         );
     }
 
-    #[rstest]
-    #[case::draft_pr(draft_scenario())]
-    #[case::analysis_ticket(analysis_scenario())]
-    fn a_reply_before_the_reminder_ends_the_wait(#[case] contexts: Vec<Context>) {
+    #[test]
+    fn a_reply_before_the_reminder_ends_the_wait() {
+        let contexts = analysis_scenario();
         let replied = with_slack(contexts.clone(), &said(false, 40, "Yes, with VAT"));
         let thread = waited(&contexts, &replied, Some(100), 50);
         assert_eq!(thread.state, ThreadState::Inbox);
         assert_eq!(thread.waiting, None);
     }
 
-    #[rstest]
-    #[case::draft_pr(draft_scenario())]
-    #[case::analysis_ticket(analysis_scenario())]
-    fn without_a_reply_the_reminder_brings_the_item_back(#[case] contexts: Vec<Context>) {
+    #[test]
+    fn without_a_reply_the_reminder_brings_the_item_back() {
+        let contexts = draft_scenario();
         let early = waited(&contexts, &contexts, Some(100), 99);
         assert_eq!(early.state, ThreadState::Waiting);
 

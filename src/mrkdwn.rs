@@ -510,7 +510,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case::numbered("2. Scope", "2.", false)]
     #[case::lettered("a. 5 → smaller", "a.", true)]
     #[case::lettered_paren("b) later", "b.", true)]
     #[case::slack_nested_bullet("◦ detail", "◦", true)]

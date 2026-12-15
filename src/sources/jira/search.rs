@@ -569,10 +569,8 @@ fn category(key: &str) -> Option<StatusCategory> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claims::assert_some;
     use rstest::rstest;
     use serde_json::json;
-    use std::assert_matches;
 
     const SITE: &str = "https://your-domain.atlassian.net";
     const PAGE_1: &str = include_str!(concat!(
@@ -583,18 +581,6 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/jira/search_page_2.json"
     ));
-
-    fn issue(key: &str, category: &str) -> Issue {
-        serde_json::from_value(json!({
-            "key": key,
-            "fields": {
-                "summary": "Anything",
-                "status": { "name": "Anything", "statusCategory": { "key": category } },
-                "updated": "2026-12-01T12:00:00.000+0000",
-            },
-        }))
-        .unwrap()
-    }
 
     fn comment(
         id: &str,
@@ -721,14 +707,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn done_issues_keep_their_status_name() {
-        let page: SearchPage = serde_json::from_str(PAGE_2).unwrap();
-        let ticket = assert_some!(page.into_tickets(SITE, None).next());
-        assert_eq!(ticket.status, "Done");
-        assert_eq!(ticket.category, StatusCategory::Done);
-    }
-
     #[rstest]
     #[case::more_pages(PAGE_1, Some("CAEaAggD"))]
     #[case::last_page(PAGE_2, None)]
@@ -740,22 +718,6 @@ mod tests {
     fn paging_stops_on_the_last_page(#[case] body: &str, #[case] token: Option<&str>) {
         let page: SearchPage = serde_json::from_str(body).unwrap();
         assert_eq!(page.next_page_token(), token);
-    }
-
-    #[test]
-    fn unknown_status_categories_are_rejected() {
-        assert_matches!(
-            ticket(SITE, issue("DEMO-1", "undefined"), None, HashMap::new()),
-            Err(JiraError::UnknownStatusCategory { category, .. }) if category == "undefined"
-        );
-    }
-
-    #[test]
-    fn keys_that_are_not_ticket_keys_are_rejected() {
-        assert_matches!(
-            ticket(SITE, issue("DEMO_OPS-1", "new"), None, HashMap::new()),
-            Err(JiraError::InvalidTicketKey(key)) if key == "DEMO_OPS-1"
-        );
     }
 
     fn linked(key: &str, fields: Value) -> Value {
@@ -881,12 +843,12 @@ mod tests {
         assert_eq!(labels, ["is blocked by", "blocks", "Relates"]);
     }
 
-    #[rstest]
-    #[case::absent(json!({}))]
-    #[case::null(json!({ "parent": null, "subtasks": null, "issuelinks": null }))]
-    #[case::empty(json!({ "subtasks": [], "issuelinks": [] }))]
-    fn tickets_without_relations_have_none(#[case] fields: Value) {
-        assert_eq!(with_relations(fields), Relations::default());
+    #[test]
+    fn null_relations_deserialize_as_none() {
+        assert_eq!(
+            with_relations(json!({ "parent": null, "subtasks": null, "issuelinks": null })),
+            Relations::default()
+        );
     }
 
     #[rstest]

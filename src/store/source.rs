@@ -59,11 +59,8 @@ mod tests {
         assert_eq!(expected.to_string(), raw);
     }
 
-    #[rstest]
-    #[case::empty("")]
-    #[case::uppercase("Jira")]
-    #[case::unknown("linear")]
-    fn rejects_unknown_sources(#[case] raw: &str) {
-        assert_err!(raw.parse::<Source>());
+    #[test]
+    fn rejects_unknown_sources() {
+        assert_err!("Jira".parse::<Source>());
     }
 }

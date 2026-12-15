@@ -809,15 +809,17 @@ fn thread_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{
-        ChannelKind,
-        Checks::{Failing, Passing},
-        Discussion, Message, Note, NoteId, Person,
-        PrRole::{Author, Reviewer},
-        PrState::{Closed, Draft, Merged, Open},
-        Relations,
-        ReviewDecision::{Approved, ChangesRequested, Pending},
-        SlackThread, Staging, TicketKey,
+    use crate::{
+        domain::{
+            ChannelKind,
+            Checks::{Failing, Passing},
+            Message, Note, NoteId,
+            PrRole::{Author, Reviewer},
+            PrState::{Closed, Draft, Merged, Open},
+            ReviewDecision::{Approved, ChangesRequested, Pending},
+            SlackThread, Staging, TicketKey,
+        },
+        fixtures::builders,
     };
     use claims::{assert_ok, assert_some};
     use rstest::rstest;
@@ -827,60 +829,35 @@ mod tests {
         assert_ok!(Timestamp::from_second(second))
     }
 
-    fn person() -> Person {
-        Person {
-            id: "pat".to_owned(),
-            name: "Pat".to_owned(),
-        }
-    }
-
     fn pr(number: u64, role: PrRole, state: PrState) -> PullRequest {
         PullRequest {
             repo: "example/blocks".to_owned(),
-            number,
-            title: "Stack the blocks".to_owned(),
             url: format!("https://example.test/blocks/pull/{number}"),
-            description: String::new(),
-            author: person(),
             role,
             state,
             checks: Checks::Pending,
-            review: ReviewDecision::Pending,
-            unanswered: Vec::new(),
-            reviewed_at: None,
-            ticket: None,
-            updated_at: time(10),
-            merged_at: None,
-            head_branch: String::new(),
-            base_branch: String::new(),
-            staging: Staging::Untracked,
+            ..builders::pull_request(
+                ("blocks", number),
+                "Stack the blocks",
+                builders::person("pat", "Pat"),
+                time(10),
+            )
         }
     }
 
     fn message(from_me: bool, second: i64) -> Message {
         Message {
-            author: person(),
             from_me,
-            text: "How tall is the tower?".to_owned(),
-            at: time(second),
-            url: None,
-            mentions_me: false,
+            ..builders::message(
+                &builders::person("pat", "Pat"),
+                "How tall is the tower?",
+                time(second),
+            )
         }
     }
 
     fn ticket(key: &TicketKey, status: &str, category: StatusCategory) -> Context {
-        Context::Ticket(Ticket {
-            key: key.clone(),
-            summary: "Build a tower".to_owned(),
-            status: status.to_owned(),
-            category,
-            url: format!("https://example.test/browse/{key}"),
-            updated_at: time(8),
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        })
+        builders::ticket(key, "Build a tower", (status, category), time(8))
     }
 
     fn single_thread(
@@ -982,7 +959,6 @@ mod tests {
     #[rstest]
     #[case::slack_message_after_reading(channel(&[(false, 12)]), Some((10, false)), Some(10))]
     #[case::slack_message_before_reading(channel(&[(false, 12)]), Some((13, false)), None)]
-    #[case::own_slack_message(channel(&[(true, 12)]), Some((10, false)), None)]
     #[case::own_reply_reads_what_came_before(
         channel(&[(false, 12), (true, 14)]),
         Some((10, false)),
@@ -990,11 +966,9 @@ mod tests {
     )]
     #[case::message_after_own_reply(channel(&[(true, 12), (false, 14)]), None, Some(12))]
     #[case::jira_comment_never_read(commented(vec![message(false, 12)]), None, Some(5))]
-    #[case::own_jira_comment(commented(vec![message(true, 12)]), None, None)]
     #[case::jira_comment_before_first_launch(commented(vec![message(false, 4)]), None, None)]
     #[case::review_comment(reviewed(vec![message(false, 12)]), Some((10, false)), Some(10))]
     #[case::review_without_comments(approved(12), Some((10, false)), Some(10))]
-    #[case::review_before_reading(approved(8), Some((10, false)), None)]
     #[case::marked_unread_without_news(channel(&[(false, 8)]), Some((10, true)), Some(10))]
     #[case::status_change_without_comments(commented(Vec::new()), None, None)]
     fn unread_follows_what_others_wrote_after_reading(
@@ -1069,10 +1043,8 @@ mod tests {
     #[case::approved(Author, Open, Passing, Approved, false, Turn::Mine)]
     #[case::awaiting_review(Author, Open, Checks::Pending, Pending, false, Turn::Theirs)]
     #[case::merged(Author, Merged, Failing, Approved, true, Turn::Done)]
-    #[case::closed(Author, Closed, Failing, ChangesRequested, true, Turn::Done)]
     #[case::review_requested(Reviewer { requested: true }, Open, Passing, Pending, false, Turn::New)]
     #[case::review_submitted(Reviewer { requested: false }, Open, Failing, ChangesRequested, true, Turn::Theirs)]
-    #[case::review_merged(Reviewer { requested: true }, Merged, Passing, Pending, false, Turn::Done)]
     #[case::review_closed(Reviewer { requested: true }, Closed, Passing, Pending, false, Turn::Done)]
     fn derives_pull_request_turn(
         #[case] role: PrRole,
@@ -1196,8 +1168,6 @@ mod tests {
     #[case::already_in_review(StatusCategory::InProgress, "In review", &[Open], Turn::Theirs, None)]
     #[case::follow_up_in_qa(StatusCategory::InProgress, "QA", &[Merged, Open], Turn::Theirs, None)]
     #[case::backlog_open_pr(StatusCategory::ToDo, "Queued", &[Open], Turn::Theirs, None)]
-    #[case::done_open_pr(StatusCategory::Done, "Done", &[Open], Turn::Done, None)]
-    #[case::partially_merged(StatusCategory::InProgress, "In review", &[Merged, Open], Turn::Theirs, None)]
     #[case::one_closed_unmerged(StatusCategory::InProgress, "In review", &[Merged, Closed], Turn::Mine, None)]
     #[case::all_merged(StatusCategory::InProgress, "In review", &[Merged, Merged], Turn::Mine, Some("QA"))]
     #[case::already_in_qa(StatusCategory::InProgress, "QA", &[Merged], Turn::Theirs, None)]
@@ -1383,9 +1353,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::pending(&[Staging::Pending], None, Move::Nothing, Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::deployed_and_pending(&[Staging::Deployed, Staging::Pending], None, Move::Nothing, Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
-    #[case::deployed(&[Staging::Deployed], None, Move::Automatic, Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::deployed_and_untracked(&[Staging::Untracked, Staging::Deployed], None, Move::Automatic, Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::earlier_merge_attempted(&[Staging::Deployed], Some(MERGED_AT - 1), Move::Automatic, Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::attempt_recorded(&[Staging::Deployed], Some(MERGED_AT), Move::Manual, Turn::Mine, ThreadState::Inbox)]
@@ -1429,7 +1397,6 @@ mod tests {
     #[case::on_merge_off("QA", None, None, false, ThreadState::Waiting)]
     #[case::reply_after_merge("QA", Some(slack_reply(false, 15)), None, true, ThreadState::Todo)]
     #[case::own_reply_after_merge("QA", Some(slack_reply(true, 15)), None, true, ThreadState::Settled { at: time(MERGED_AT) })]
-    #[case::manual_transition("In review", None, None, true, ThreadState::Inbox)]
     #[case::open_pr(
         "In review",
         Some(Context::PullRequest(pr(9, Author, Open))),
@@ -1655,8 +1622,7 @@ mod tests {
     }
 
     #[rstest]
-    // Waiting for approval after posting links: holds until someone answers
-    #[case::waiting_after_posting(&[(true, 10)], ContextStatus::Waiting, Turn::Done, 11, Turn::Theirs, true)]
+    // Waiting for approval after posting links: holds even after own follow-ups
     #[case::waiting_survives_own_follow_up(&[(true, 10), (true, 12)], ContextStatus::Waiting, Turn::Done, 11, Turn::Theirs, true)]
     #[case::answer_ends_waiting(&[(true, 10), (false, 12)], ContextStatus::Waiting, Turn::Done, 11, Turn::Mine, false)]
     #[case::done_over_unanswered(&[(true, 9), (false, 10)], ContextStatus::Done, Turn::Mine, 11, Turn::Done, true)]

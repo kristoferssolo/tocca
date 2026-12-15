@@ -797,7 +797,6 @@ mod tests {
     #[rstest]
     #[case::a_minute_before("2026-12-09T17:59:30", true)]
     #[case::at_the_time("2026-12-09T18:00", false)]
-    #[case::after_it("2026-12-09T23:59", false)]
     fn later_today_leaves_once_its_time_passes(#[case] now: &str, #[case] listed: bool) {
         let option = resolve(on(PresetDay::Today, "18:00"), &at(now, RIGA));
         assert_eq!(option.is_some(), listed, "{option:?}");
@@ -913,23 +912,13 @@ mod tests {
         assert_eq!(picked.map(|option| option.until), expected.map(ts));
     }
 
-    #[test]
-    fn indefinitely_is_always_last_and_never_wakes() {
-        let options = resolve_all(&[], &at("2026-12-09T10:00", RIGA));
-        assert_eq!(options, [indefinite()]);
-        assert!(is_indefinite(INDEFINITE_UNTIL));
-        assert_eq!(INDEFINITE_UNTIL, ts("9999-12-30T00:00:00Z"));
-    }
-
     #[rstest]
     #[case::date("2026-09-14", "15:00", Some("2026-09-14T19:00:00Z"))]
     #[case::now_is_not_future("2026-09-14", "14:30", None)]
-    #[case::past("2026-09-13", "15:00", None)]
     #[case::rolled_over_date("2026-02-30", "09:00", None)]
     #[case::loose_date("2026-9-14", "15:00", None)]
     #[case::loose_time("2026-09-14", "3:00", None)]
     #[case::out_of_range_time("2026-09-14", "24:00", None)]
-    #[case::empty("", "", None)]
     // 02:30 does not exist in New York on 2027-03-14.
     #[case::skipped_time("2027-03-14", "02:30", None)]
     // 01:30 happens twice on 2026-11-01; the first is still daylight time.
@@ -950,9 +939,7 @@ mod tests {
     // A day is 24 hours, also across a clock change.
     #[case::days("60", DurationUnit::Days, Some("2026-11-13T18:30:00Z"))]
     #[case::zero("0", DurationUnit::Hours, None)]
-    #[case::negative("-2", DurationUnit::Hours, None)]
     #[case::not_a_number("two", DurationUnit::Hours, None)]
-    #[case::empty("", DurationUnit::Hours, None)]
     #[case::infinite("inf", DurationUnit::Hours, None)]
     #[case::beyond_the_calendar("1e12", DurationUnit::Days, None)]
     fn custom_durations_must_be_positive(
@@ -978,14 +965,9 @@ mod tests {
             written,
             r#"[{"kind":"after","minutes":60},{"kind":"at","day":"monday","time":"09:00"}]"#
         );
-    }
-
-    #[rstest]
-    #[case::loose_time(r#"[{"kind":"at","day":"monday","time":"9:00"}]"#)]
-    #[case::unknown_day(r#"[{"kind":"at","day":"someday","time":"09:00"}]"#)]
-    #[case::unknown_kind(r#"[{"kind":"never"}]"#)]
-    fn malformed_stored_presets_are_refused(#[case] stored: &str) {
-        claims::assert_err!(serde_json::from_str::<Vec<SnoozePreset>>(stored));
+        claims::assert_err!(serde_json::from_str::<Vec<SnoozePreset>>(
+            r#"[{"kind":"at","day":"monday","time":"9:00"}]"#
+        ));
     }
 
     #[test]

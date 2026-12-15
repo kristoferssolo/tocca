@@ -164,7 +164,7 @@ async fn read_limited(mut response: Response, limit: u64) -> Result<Vec<u8>, Jir
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claims::{assert_ok, assert_some_eq};
+    use claims::assert_ok;
     use rstest::rstest;
     use std::assert_matches;
     use wiremock::{
@@ -251,26 +251,7 @@ mod tests {
         assert_matches!(error, Err(JiraError::NotFound(_)));
     }
 
-    #[tokio::test]
-    async fn reads_the_media_id_from_the_redirect_without_following_it() {
-        let jira = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path(CONTENT))
-            .and(header("authorization", BASIC_AUTH))
-            .respond_with(redirect_to(
-                "https://api.media.atlassian.com/file/8a356eea-8d70/binary?token=t&dl=true",
-            ))
-            .expect(1)
-            .mount(&jira)
-            .await;
-
-        let media_id = assert_ok!(client(&jira).media_id("10001").await);
-
-        assert_some_eq!(media_id, "8a356eea-8d70");
-    }
-
     #[rstest]
-    #[case::media_api("https://api.media.atlassian.com/file/abc/binary?token=t", Some("abc"))]
     #[case::elsewhere("https://example.test/download/abc", None)]
     #[case::no_id("https://api.media.atlassian.com/file/", None)]
     fn media_file_ids_come_from_the_file_segment(

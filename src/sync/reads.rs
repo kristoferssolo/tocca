@@ -173,10 +173,8 @@ fn matching<T>(
 mod tests {
     use super::*;
     use crate::{
-        domain::{
-            ChannelKind, Discussion, Message, Person, Relations, SlackThread, StatusCategory,
-            Thread, Ticket, TicketKey,
-        },
+        domain::{ChannelKind, Message, SlackThread, StatusCategory, Thread, TicketKey},
+        fixtures::builders,
         store::{Source, Store},
         sync::{ContextSource, SourceError, SourceFetch},
     };
@@ -194,28 +192,21 @@ mod tests {
     }
 
     fn slack(said: &[(bool, &str)]) -> Context {
+        let messages = said
+            .iter()
+            .map(|&(from_me, at)| Message {
+                from_me,
+                ..builders::message(
+                    &builders::person(if from_me { "me" } else { "pat" }, "Pat"),
+                    "Is the release branch cut?",
+                    ts(at),
+                )
+            })
+            .collect();
         Context::Slack(SlackThread {
             channel_id: "C1".to_owned(),
-            channel_name: "releases".to_owned(),
-            kind: ChannelKind::Channel,
             thread_ts: "1.0".to_owned(),
-            permalink: "https://slack.example.test/1".to_owned(),
-            messages: said
-                .iter()
-                .map(|&(from_me, at)| Message {
-                    author: Person {
-                        id: if from_me { "me" } else { "pat" }.to_owned(),
-                        name: "Pat".to_owned(),
-                    },
-                    from_me,
-                    text: "Is the release branch cut?".to_owned(),
-                    at: ts(at),
-                    url: None,
-                    mentions_me: false,
-                })
-                .collect(),
-            ticket: None,
-            skipped: 0,
+            ..builders::slack("releases", ChannelKind::Channel, messages, None)
         })
     }
 
@@ -340,18 +331,12 @@ mod tests {
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         assert_ok!(store.set_read_since(ts("2026-12-14T09:00:00Z")).await);
         let assigned = |at: &str| {
-            Context::Ticket(Ticket {
-                key: assert_some!(TicketKey::parse("OPS-7")),
-                summary: "Rotate tokens".to_owned(),
-                status: "To Do".to_owned(),
-                category: StatusCategory::ToDo,
-                url: "https://jira.example.test/browse/OPS-7".to_owned(),
-                updated_at: ts(at),
-                discussion: Discussion::default(),
-                relations: Relations::default(),
-                not_mine: false,
-                unavailable: None,
-            })
+            builders::ticket(
+                &assert_some!(TicketKey::parse("OPS-7")),
+                "Rotate tokens",
+                ("To Do", StatusCategory::ToDo),
+                ts(at),
+            )
         };
         let jira = Arc::new(Mutex::new(vec![assigned("2026-12-14T08:00:00Z")]));
         let service = assert_ok!(

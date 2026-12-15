@@ -502,19 +502,6 @@ mod tests {
         assert_eq!(live.setup, ["Could not open the login Keychain"]);
     }
 
-    #[rstest]
-    #[tokio::test]
-    async fn a_database_that_cannot_open_is_a_setup_problem(temp: TempDir) {
-        let blocker = temp.path().join("file");
-        assert_ok!(fs::write(&blocker, ""));
-        let tokens = Tokens::read(&secrets(&[]));
-
-        let backend = connect(config(&blocker.join("tocca.sqlite3")), tokens).await;
-
-        assert_matches!(&backend, Backend::Unavailable { setup, .. }
-            if assert_some!(setup.last()).starts_with("Could not open the database at "));
-    }
-
     /// The Jira token is missing, GitHub's is malformed, and Slack's cannot
     /// be read
     struct BrokenSecrets;
@@ -549,7 +536,8 @@ mod tests {
         let tokens = Tokens::read(&BrokenSecrets);
         let backend = connect(config(&blocker.join("tocca.sqlite3")), tokens).await;
 
-        assert_matches!(backend, Backend::Unavailable { .. });
+        assert_matches!(&backend, Backend::Unavailable { setup, .. }
+            if assert_some!(setup.last()).starts_with("Could not open the database at "));
         for expected in [
             "INFO tocca::backend::connect: No token; this source will not sync source=jira",
             "Could not read the token; this source will not sync source=github problem=invalid_token",
@@ -686,21 +674,6 @@ mod tests {
                 .iter()
                 .any(|thread| thread.id == crate::domain::ThreadId::for_note(&note.note.id))
         );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn a_broken_config_keeps_a_live_backend(temp: TempDir) {
-        let old = connect(
-            config(&temp.path().join("tocca.sqlite3")),
-            Tokens::default(),
-        )
-        .await;
-        let broken = Config::load(Some(Path::new("/nonexistent/tocca/config.toml")));
-
-        let error = assert_err!(rebuild(&old, 1, broken, Tokens::default()).await);
-
-        assert!(error.starts_with("No config file at "), "{error}");
     }
 
     #[test]

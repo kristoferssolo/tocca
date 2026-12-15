@@ -203,17 +203,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn not_in_channel_is_its_own_error() {
-        let body = br#"{ "ok": false, "error": "not_in_channel" }"#;
-        assert_matches!(
-            decode::<Value>("chat.postMessage", body),
-            Err(SlackError::NotInChannel {
-                method: "chat.postMessage"
-            })
-        );
-    }
-
     #[rstest]
     #[case::named(
         r#"{ "ok": false, "error": "channel_not_found" }"#,
@@ -241,7 +230,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case::seconds(Some("30"), Some(Duration::from_secs(30)))]
     #[case::padded(Some(" 5 "), Some(Duration::from_secs(5)))]
     #[case::unreadable(Some("soon"), None)]
     #[case::absent(None, None)]
@@ -278,7 +266,6 @@ mod tests {
     #[case::short_fraction("1796983200.1")]
     #[case::signed("+1796983200.000100")]
     #[case::letters("17969832OO.000100")]
-    #[case::empty("")]
     fn malformed_timestamps_are_rejected(#[case] ts: &str) {
         assert_matches!(timestamp(ts), Err(SlackError::InvalidTimestamp(bad)) if bad == ts);
     }

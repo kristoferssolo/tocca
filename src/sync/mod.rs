@@ -255,9 +255,9 @@ impl fmt::Debug for SyncService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{
-        Checks, Context, Discussion, Mark, Person, PrRole, PrState, PullRequest, Relations,
-        ReviewDecision, Staging, StatusCategory, ThreadId, ThreadState, Ticket, TicketKey,
+    use crate::{
+        domain::{Context, Mark, PullRequest, StatusCategory, ThreadId, ThreadState, TicketKey},
+        fixtures::builders,
     };
     use claims::{assert_ok, assert_some, assert_some_eq};
     use std::{
@@ -288,40 +288,21 @@ mod tests {
     }
 
     fn sample_ticket_and_pr(key: &TicketKey, at: Timestamp) -> (Context, Context) {
-        let ticket = Context::Ticket(Ticket {
-            key: key.clone(),
-            summary: "Startup snapshot ticket".to_owned(),
-            status: "In review".to_owned(),
-            category: StatusCategory::InProgress,
-            url: format!("https://jira.example.test/browse/{key}"),
-            updated_at: at,
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        });
+        let ticket = builders::ticket(
+            key,
+            "Startup snapshot ticket",
+            ("In review", StatusCategory::InProgress),
+            at,
+        );
         let pr = Context::PullRequest(PullRequest {
             repo: "acme/api".to_owned(),
-            number: 12,
-            title: format!("{key}: Implement startup cache"),
-            url: "https://github.example.test/acme/api/pull/12".to_owned(),
-            description: String::new(),
-            author: Person {
-                id: "me".to_owned(),
-                name: "Me".to_owned(),
-            },
-            role: PrRole::Author,
-            state: PrState::Open,
-            checks: Checks::Passing,
-            review: ReviewDecision::Pending,
-            unanswered: Vec::new(),
-            reviewed_at: None,
             ticket: Some(key.clone()),
-            updated_at: at,
-            merged_at: None,
-            head_branch: String::new(),
-            base_branch: String::new(),
-            staging: Staging::Untracked,
+            ..builders::pull_request(
+                ("api", 12),
+                &format!("{key}: Implement startup cache"),
+                builders::me(),
+                at,
+            )
         });
         (ticket, pr)
     }

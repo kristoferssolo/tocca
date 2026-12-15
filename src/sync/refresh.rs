@@ -501,10 +501,8 @@ mod tests {
     use super::*;
     use crate::{
         bench,
-        domain::{
-            Checks, Context, Discussion, Message, Person, Placement, PrRole, PrState, PullRequest,
-            Relations, ReviewDecision, Staging, StatusCategory, ThreadId, Ticket, TicketKey,
-        },
+        domain::{Context, Placement, PullRequest, StatusCategory, ThreadId, Ticket, TicketKey},
+        fixtures::builders,
         store::Store,
         sync::{ContextSource, PullRequestRef, SourceFetch, SyncService, TicketFetcher},
     };
@@ -529,44 +527,20 @@ mod tests {
     }
 
     fn ticket(key: &str, summary: &str, at: Timestamp) -> Context {
-        Context::Ticket(Ticket {
-            key: TicketKey::parse(key).expect("valid key"),
-            summary: summary.to_owned(),
-            status: "In Progress".to_owned(),
-            category: StatusCategory::InProgress,
-            url: format!("https://jira.example.test/browse/{key}"),
-            updated_at: at,
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        })
+        let key = TicketKey::parse(key).expect("valid key");
+        builders::ticket(
+            &key,
+            summary,
+            ("In Progress", StatusCategory::InProgress),
+            at,
+        )
     }
 
     fn pr(repo: &str, number: u64, title: &str, at: Timestamp) -> Context {
-        let author = Person {
-            id: "me".to_owned(),
-            name: "Me".to_owned(),
-        };
         Context::PullRequest(PullRequest {
             repo: repo.to_owned(),
-            number,
-            title: title.to_owned(),
             url: format!("https://github.example.test/{repo}/pull/{number}"),
-            description: String::new(),
-            author,
-            role: PrRole::Author,
-            state: PrState::Open,
-            checks: Checks::Passing,
-            review: ReviewDecision::Pending,
-            unanswered: Vec::new(),
-            reviewed_at: None,
-            ticket: None,
-            updated_at: at,
-            merged_at: None,
-            head_branch: String::new(),
-            base_branch: String::new(),
-            staging: Staging::Untracked,
+            ..builders::pull_request(("api", number), title, builders::me(), at)
         })
     }
 
@@ -1051,17 +1025,11 @@ mod tests {
                     panic!("expected pull request");
                 };
                 p.ticket = TicketKey::parse(&format!("OPS-{idx}"));
-                p.unanswered = vec![Message {
-                    author: Person {
-                        id: "rev-1".to_owned(),
-                        name: "Reviewer 1".to_owned(),
-                    },
-                    from_me: false,
-                    text: "Should we cap retries on 429?".to_owned(),
-                    at: base_ts,
-                    url: None,
-                    mentions_me: false,
-                }];
+                p.unanswered = vec![builders::message(
+                    &builders::person("rev-1", "Reviewer 1"),
+                    "Should we cap retries on 429?",
+                    base_ts,
+                )];
                 Context::PullRequest(p)
             })
             .collect()

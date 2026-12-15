@@ -312,54 +312,7 @@ struct Comment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::github::graphql::SearchData;
-    use claims::{assert_ok, assert_some, assert_some_eq};
     use rstest::rstest;
-    use serde_json::Value;
-
-    #[rstest]
-    fn maps_an_authored_pr_and_only_its_unanswered_reviews() {
-        let fixture = include_str!("../../../tests/fixtures/github/authored.json");
-        let envelope: Value = assert_ok!(serde_json::from_str(fixture));
-        let data: SearchData = assert_ok!(serde_json::from_value(envelope["data"].clone()));
-        let mut node = assert_some!(
-            assert_some!(data.search.page.nodes)
-                .into_iter()
-                .flatten()
-                .next()
-        );
-        let threads = assert_some!(assert_some!(node.review_threads.take()).nodes)
-            .into_iter()
-            .flatten()
-            .collect();
-
-        let pr = node.into_pull_request(PrRole::Author, "fern-owl", &["APP"], threads);
-        assert_eq!(pr.author.name, "Fern Owl");
-        assert_eq!(pr.head_branch, "feature/app-214-delivery");
-        assert_eq!(pr.base_branch, "main");
-        assert_some_eq!(pr.ticket.as_ref().map(TicketKey::as_str), "APP-214");
-        assert_eq!(
-            pr.reviewed_at,
-            Some(assert_ok!("2026-07-26T11:00:00Z".parse())),
-            "the latest review by someone else, not the user's own or a pending one"
-        );
-        assert_eq!(
-            pr.unanswered,
-            [Message {
-                author: Person {
-                    id: "moss-tern".to_owned(),
-                    name: "moss-tern".to_owned()
-                },
-                from_me: false,
-                text: "Can we retry after a timeout?".to_owned(),
-                at: assert_ok!("2026-07-26T10:30:00Z".parse()),
-                url: Some(
-                    "https://github.com/paper-grove/relay/pull/41#discussion_r811".to_owned()
-                ),
-                mentions_me: false,
-            }],
-        );
-    }
 
     #[rstest]
     #[case::plain("@samb can you check?", true)]

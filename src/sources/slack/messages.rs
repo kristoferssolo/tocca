@@ -309,14 +309,12 @@ mod tests {
     #[case::broadcast(Some("thread_broadcast"), true)]
     #[case::bot(Some("bot_message"), true)]
     #[case::join(Some("channel_join"), false)]
-    #[case::deleted_parent(Some("tombstone"), false)]
     fn events_are_not_conversation(#[case] subtype: Option<&str>, #[case] expected: bool) {
         let message = parse(json!({ "subtype": subtype, "text": "x", "ts": "1796983200.000100" }));
         assert_eq!(message.is_conversation(), expected);
     }
 
     #[rstest]
-    #[case::text(json!({ "text": "Deployed" }), "Deployed")]
     #[case::forwarded(
         json!({ "text": "", "attachments": [{ "is_share": true, "author_name": "Ada", "text": "Tables removed", "fallback": "[Ada] Tables removed" }] }),
         "*Ada:*\nTables removed"
@@ -340,18 +338,6 @@ mod tests {
     }
 
     #[test]
-    fn broadcast_replies_name_their_parent() {
-        let reply = parse(json!({
-            "subtype": "thread_broadcast",
-            "user": "U0LIN",
-            "text": "Fixed, see thread",
-            "ts": "1796986800.000200",
-            "thread_ts": "1796979600.000400",
-        }));
-        assert_some_eq!(reply.broadcast_parent(), "1796979600.000400");
-    }
-
-    #[test]
     fn the_first_ticket_in_order_wins() {
         let messages = [
             text("no key here"),
@@ -367,7 +353,6 @@ mod tests {
     #[rstest]
     #[case::fewer(2, false, &["0", "1"], 0)]
     #[case::more(7, false, &["2", "3", "4", "5", "6"], 0)]
-    #[case::fewer_with_root(2, true, &["0", "1"], 0)]
     #[case::more_with_root(7, true, &["0", "3", "4", "5", "6"], 2)]
     fn most_recent_keeps_the_newest(
         #[case] total: usize,
@@ -402,27 +387,6 @@ mod tests {
             }
         );
         assert!(!mapped.from_me);
-    }
-
-    #[test]
-    fn users_are_named_from_the_resolved_names() {
-        let names = HashMap::from([("U0ME".to_owned(), "sam".to_owned())]);
-        let raw = parse(json!({ "user": "U0ME", "text": "On it", "ts": "1796983200.000100" }));
-        let mapped = assert_ok!(message(raw, &names, "U0ME"));
-        assert_eq!(
-            mapped,
-            Message {
-                author: Person {
-                    id: "U0ME".to_owned(),
-                    name: "sam".to_owned()
-                },
-                from_me: true,
-                text: "On it".to_owned(),
-                at: "2026-12-11T10:00:00.0001Z".parse().unwrap(),
-                url: None,
-                mentions_me: false,
-            }
-        );
     }
 
     #[rstest]

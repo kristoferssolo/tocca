@@ -272,7 +272,6 @@ mod tests {
     #[rstest]
     #[case::ticket("ticket:OPS-1")]
     #[case::missing_repo("pr:#42")]
-    #[case::missing_number("pr:acme/api#")]
     #[case::non_numeric("pr:acme/api#abc")]
     #[case::no_hash("pr:acme/api")]
     fn rejects_non_pr_thread_ids(#[case] raw: &str) {

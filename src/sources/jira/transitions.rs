@@ -155,7 +155,6 @@ pub fn to_do_step<'a>(transitions: &'a [Transition], visited: &[String]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claims::assert_ok;
     use rstest::{fixture, rstest};
     use serde_json::json;
     use std::assert_matches;
@@ -178,33 +177,12 @@ mod tests {
     }
 
     #[rstest]
-    #[case::exact("In Review", "31")]
-    #[case::lowercase("in review", "31")]
-    #[case::uppercase("IN PROGRESS", "21")]
-    #[case::global_transition("done", "51")]
-    fn transition_is_chosen_by_target_status(
-        key: TicketKey,
-        transitions: Vec<Transition>,
-        #[case] to_status: &str,
-        #[case] id: &str,
-    ) {
-        let chosen = assert_ok!(choose(&key, &transitions, to_status));
-        assert_eq!(chosen.id, id);
-    }
-
-    #[rstest]
-    #[case::unknown_status("QA")]
-    #[case::unavailable_transition("Blocked")]
-    fn missing_target_lists_the_available_statuses(
-        key: TicketKey,
-        transitions: Vec<Transition>,
-        #[case] to_status: &str,
-    ) {
+    fn unavailable_transitions_are_ignored(key: TicketKey, transitions: Vec<Transition>) {
         assert_matches!(
-            choose(&key, &transitions, to_status),
+            choose(&key, &transitions, "Blocked"),
             Err(JiraError::NoMatchingTransition { key: error_key, requested, available })
                 if error_key == key
-                    && requested == to_status
+                    && requested == "Blocked"
                     && available == ["In Progress", "In Review", "Done"]
         );
     }

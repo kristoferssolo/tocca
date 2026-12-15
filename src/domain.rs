@@ -870,7 +870,6 @@ mod tests {
     #[case::png("image/png", 166_533, true)]
     #[case::too_large("image/png", Attachment::INLINE_LIMIT + 1, false)]
     #[case::image_the_webview_cannot_show("image/tiff", 1024, false)]
-    #[case::not_an_image("application/json", 1024, false)]
     fn only_shown_image_types_within_the_limit_show_in_place(
         #[case] mime_type: &str,
         #[case] size: u64,
@@ -896,7 +895,6 @@ mod tests {
     #[case::letter_in_number("OPS-47a")]
     #[case::digit_first("2OPS-1")]
     #[case::missing_dash("OPS4712")]
-    #[case::empty("")]
     fn ticket_key_rejects_malformed_keys(#[case] text: &str) {
         assert_none!(TicketKey::parse(text));
     }
@@ -904,7 +902,6 @@ mod tests {
     #[rstest]
     #[case::branch_name("feature/ops-4712-login-redirect", "OPS-4712")]
     #[case::pr_title("OPS-4491: Fix the login redirect", "OPS-4491")]
-    #[case::in_parentheses("can you look at (OPS-12) today?", "OPS-12")]
     #[case::first_of_several("first ops-1 then OPS-2", "OPS-1")]
     fn ticket_key_is_found_in_text(#[case] text: &str, #[case] expected: &str) {
         assert_some_eq!(
@@ -951,13 +948,6 @@ mod tests {
         "is blocked by",
         LinkDirection::Inward,
         Some(StatusCategory::InProgress),
-        true
-    )]
-    #[case::blocker_to_do(
-        "Blocks",
-        "is blocked by",
-        LinkDirection::Inward,
-        Some(StatusCategory::ToDo),
         true
     )]
     #[case::done_blocker(

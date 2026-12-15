@@ -941,16 +941,12 @@ mod tests {
         let first = open.find(r#"id="menu-0""#).expect("first row");
         assert!(first < positions[0], "{open}");
 
+        let other = screen.after(|mut state| state.snooze_menu.set(Some("other".to_owned())));
+        assert!(!other.contains(r#"role="menu""#), "{other}");
+
+        screen.after(|mut state| state.snooze_menu.set(Some("menu".to_owned())));
         let closed = screen.after(AppState::close_snooze_menu);
         assert!(!closed.contains(r#"role="menu""#), "{closed}");
-    }
-
-    #[test]
-    fn opening_another_menu_closes_this_one() {
-        let mut screen = Screen::new(row_menu);
-        screen.after(|mut state| state.snooze_menu.set(Some("menu".to_owned())));
-        let html = screen.after(|mut state| state.snooze_menu.set(Some("other".to_owned())));
-        assert!(!html.contains(r#"role="menu""#), "{html}");
     }
 
     /// The row menu, shown while Settings is closed, to stand in for a row

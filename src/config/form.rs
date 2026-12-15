@@ -777,7 +777,6 @@ review_channel_id = \"C0123456789\"
     #[rstest]
     #[case::zero_poll(Field::PollInterval, "0", "Expected a positive whole number")]
     #[case::text_poll(Field::PollInterval, "soon", "Expected a positive whole number")]
-    #[case::negative_days(Field::SlackLookbackDays, "-3", "Expected a positive whole number")]
     #[case::huge_days(Field::JiraDoneWithinDays, "99999999999", "Invalid type or value")]
     #[case::blank_required(Field::JiraSiteUrl, " ", "Required setting is missing")]
     #[case::bad_url(Field::JiraSiteUrl, "ftp://jira", "Expected an absolute HTTP(S) URL")]

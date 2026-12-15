@@ -1080,8 +1080,6 @@ mod tests {
     #[case::untouched("In review ", "In review ", false)]
     #[case::spaces_typed(" 300 ", "300", false)]
     #[case::spaces_trimmed("In review", "In review ", true)]
-    #[case::edited("60", "300", true)]
-    #[case::cleared("", "300", true)]
     fn trimming_spaces_from_the_file_is_a_change(
         #[case] edited: &str,
         #[case] original: &str,

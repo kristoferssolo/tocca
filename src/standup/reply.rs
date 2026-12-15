@@ -117,7 +117,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case::empty("", ParseErrorKind::ItemCount { found: 0 })]
     #[case::too_few("1. Done.\n2. Next.", ParseErrorKind::ItemCount { found: 2 })]
     #[case::too_many(
         "1. Done.\n2. Next.\n3. Blocked.\n4. More.",

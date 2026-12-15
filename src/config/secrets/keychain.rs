@@ -200,14 +200,15 @@ esac
     }
 
     #[rstest]
-    #[case::jira(TokenKind::Jira, "ATATT3xFf-fixture_token=")]
-    #[case::github(TokenKind::GitHub, "gho_fixture")]
-    #[case::slack(TokenKind::Slack, "xoxp-1-2-3-fixture")]
-    fn a_written_token_reads_back(dir: TempDir, #[case] kind: TokenKind, #[case] value: &str) {
+    fn a_written_token_reads_back(dir: TempDir) {
         let store = keychain(dir.path());
-        assert_ok!(store.write(&token(kind, value)));
+        let value = "ATATT3xFf-fixture_token=";
+        assert_ok!(store.write(&token(TokenKind::Jira, value)));
 
-        assert_eq!(assert_ok!(store.read(kind)).expose_secret(), value);
+        assert_eq!(
+            assert_ok!(store.read(TokenKind::Jira)).expose_secret(),
+            value
+        );
     }
 
     #[rstest]

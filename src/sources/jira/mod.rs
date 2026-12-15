@@ -430,6 +430,7 @@ impl fmt::Debug for JiraClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::StatusCategory;
     use claims::{assert_ok, assert_some};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
@@ -515,6 +516,8 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(keys, ["DEMO-42", "DEMO-57", "DEMO-31"]);
         assert_eq!(tickets[0].url, format!("{}/browse/DEMO-42", server.uri()));
+        assert_eq!(tickets[2].status, "Done");
+        assert_eq!(tickets[2].category, StatusCategory::Done);
     }
 
     /// An issue shaped like a real one: a screenshot that `alt` names, and a

@@ -179,7 +179,8 @@ impl SyncService {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Discussion, LinkType, Placed, Relations, StatusCategory, Thread, Ticket},
+        domain::{LinkType, Placed, StatusCategory, Thread, Ticket},
+        fixtures::builders,
         store::Store,
         sync::{ContextSource, SourceError, SourceFetch, TicketFetcher, TicketLinker},
     };
@@ -200,18 +201,17 @@ mod tests {
     }
 
     fn ticket(raw: &str, not_mine: bool) -> Ticket {
-        Ticket {
-            key: key(raw),
-            summary: format!("Work on {raw}"),
-            status: "In Progress".to_owned(),
-            category: StatusCategory::InProgress,
-            url: format!("https://jira.example.test/browse/{raw}"),
-            updated_at: Timestamp::UNIX_EPOCH,
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine,
-            unavailable: None,
-        }
+        let mut ticket = assert_some!(match builders::ticket(
+            &key(raw),
+            &format!("Work on {raw}"),
+            ("In Progress", StatusCategory::InProgress),
+            Timestamp::UNIX_EPOCH,
+        ) {
+            Context::Ticket(ticket) => Some(ticket),
+            _ => None,
+        });
+        ticket.not_mine = not_mine;
+        ticket
     }
 
     /// How the fake Jira answers a read of tickets by key

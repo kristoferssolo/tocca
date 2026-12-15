@@ -113,8 +113,9 @@ fn slack_timestamp(thread_ts: &str) -> Option<Timestamp> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{ChannelKind, Message, Person, ReadState, SlackThread, Thread, ThreadState, Turn},
+        domain::{ChannelKind, Message, ReadState, SlackThread, Thread, ThreadState, Turn},
         engine::{Input, WorkflowConfig, build_threads},
+        fixtures::builders,
     };
     use claims::{assert_ok, assert_some_eq};
     use rstest::rstest;
@@ -125,32 +126,25 @@ mod tests {
     }
 
     fn slack_thread(speakers: &[bool], first_message: &str, thread_ts: &str) -> Thread {
+        let pat = builders::person("pat", "Pat");
         let messages = (2..)
             .zip(speakers)
             .enumerate()
             .map(|(index, (second, &from_me))| Message {
-                author: Person {
-                    id: "pat".to_owned(),
-                    name: "Pat".to_owned(),
-                },
                 from_me,
-                text: if index == 0 { first_message } else { "A reply" }.to_owned(),
-                at: time(second),
-                url: None,
-                mentions_me: false,
+                ..builders::message(
+                    &pat,
+                    if index == 0 { first_message } else { "A reply" },
+                    time(second),
+                )
             })
             .collect();
         let mut threads = build_threads(
             &Input {
                 contexts: &[Context::Slack(SlackThread {
-                    skipped: 0,
                     channel_id: "C-TOWERS".to_owned(),
-                    channel_name: "tower-planning".to_owned(),
-                    kind: ChannelKind::Channel,
                     thread_ts: thread_ts.to_owned(),
-                    permalink: "https://example.test/slack/towers".to_owned(),
-                    messages,
-                    ticket: None,
+                    ..builders::slack("tower-planning", ChannelKind::Channel, messages, None)
                 })],
                 marks: &HashMap::new(),
                 waits: &HashMap::new(),

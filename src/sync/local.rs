@@ -209,9 +209,10 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Context, Discussion, Message, Person, Relations, SlackThread,
-            StatusCategory, ThreadState, Ticket, TicketKey, Waiting,
+            ChannelKind, Context, Message, SlackThread, StatusCategory, ThreadState, TicketKey,
+            Waiting,
         },
+        fixtures::builders,
         store::{Source, Store},
         sync::{ContextSource, SourceError, SourceFetch},
     };
@@ -228,18 +229,13 @@ mod tests {
     }
 
     fn ticket(key: &str, at: Timestamp) -> Context {
-        Context::Ticket(Ticket {
-            key: TicketKey::parse(key).expect("valid key"),
-            summary: "Ship feature".to_owned(),
-            status: "In Progress".to_owned(),
-            category: StatusCategory::InProgress,
-            url: format!("https://jira.example.test/browse/{key}"),
-            updated_at: at,
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        })
+        let key = TicketKey::parse(key).expect("valid key");
+        builders::ticket(
+            &key,
+            "Ship feature",
+            ("In Progress", StatusCategory::InProgress),
+            at,
+        )
     }
 
     #[tokio::test]
@@ -308,29 +304,24 @@ mod tests {
     }
 
     fn message(from_me: bool, at: Timestamp, text: &str) -> Message {
-        Message {
-            author: Person {
-                id: if from_me { "me" } else { "dana" }.to_owned(),
-                name: if from_me { "Me" } else { "Dana" }.to_owned(),
-            },
-            from_me,
-            text: text.to_owned(),
-            at,
-            url: None,
-            mentions_me: false,
-        }
+        let author = if from_me {
+            builders::me()
+        } else {
+            builders::person("dana", "Dana")
+        };
+        builders::message(&author, text, at)
     }
 
     fn slack(messages: Vec<Message>) -> Context {
         Context::Slack(SlackThread {
-            skipped: 0,
             channel_id: "C-INVOICES".to_owned(),
-            channel_name: "invoicing".to_owned(),
-            kind: ChannelKind::Channel,
             thread_ts: "1.0".to_owned(),
-            permalink: "https://slack.example.test/invoicing".to_owned(),
-            messages,
-            ticket: TicketKey::parse("OPS-1"),
+            ..builders::slack(
+                "invoicing",
+                ChannelKind::Channel,
+                messages,
+                TicketKey::parse("OPS-1"),
+            )
         })
     }
 

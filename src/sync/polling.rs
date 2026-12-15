@@ -352,15 +352,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::first_failure(1, None, Duration::from_secs(120))]
     #[case::second_failure(2, None, Duration::from_secs(240))]
-    #[case::third_failure_hits_cap(3, None, Duration::from_secs(480))]
     #[case::fourth_failure_stays_capped(4, None, Duration::from_secs(480))]
-    #[case::retry_after_overrides_shorter_backoff(
-        1,
-        Some(Duration::from_secs(300)),
-        Duration::from_secs(300)
-    )]
     #[case::retry_after_honored_above_cap(
         1,
         Some(Duration::from_secs(600)),

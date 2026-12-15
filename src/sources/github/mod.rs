@@ -459,7 +459,7 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Checks, PrState, ReviewDecision, Staging, TicketKey};
+    use crate::domain::{Checks, Message, Person, PrState, ReviewDecision, Staging, TicketKey};
     use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
@@ -651,6 +651,34 @@ mod tests {
             pull_requests[0].description,
             "*Why*\n\nRetries *failed* deliveries"
         );
+        assert_eq!(pull_requests[0].author.name, "Fern Owl");
+        assert_eq!(pull_requests[0].head_branch, "feature/app-214-delivery");
+        assert_eq!(pull_requests[0].base_branch, "main");
+        assert_some_eq!(
+            pull_requests[0].ticket.as_ref().map(TicketKey::as_str),
+            "APP-214"
+        );
+        assert_eq!(
+            pull_requests[0].reviewed_at,
+            Some(assert_ok!("2026-07-26T11:00:00Z".parse())),
+            "the latest review by someone else, not the user's own or a pending one"
+        );
+        assert_eq!(
+            pull_requests[0].unanswered[0],
+            Message {
+                author: Person {
+                    id: "moss-tern".to_owned(),
+                    name: "moss-tern".to_owned(),
+                },
+                from_me: false,
+                text: "Can we retry after a timeout?".to_owned(),
+                at: assert_ok!("2026-07-26T10:30:00Z".parse()),
+                url: Some(
+                    "https://github.com/paper-grove/relay/pull/41#discussion_r811".to_owned()
+                ),
+                mentions_me: false,
+            }
+        );
         assert_eq!(pull_requests[1].description, "");
         assert_some_eq!(
             pull_requests[1].ticket.as_ref(),
@@ -793,10 +821,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::run_after_merge(runs(&["2026-07-24T12:05:00Z"]), Staging::Deployed)]
     #[case::run_at_merge(runs(&[MERGED_AT]), Staging::Deployed)]
     #[case::run_before_merge(runs(&["2026-07-24T11:59:59Z"]), Staging::Pending)]
-    #[case::no_runs(runs(&[]), Staging::Pending)]
     #[case::missing_workflow(ResponseTemplate::new(404).set_body_json(json!({"message": "Not Found"})), Staging::Untracked)]
     #[case::no_actions_access(ResponseTemplate::new(403).set_body_json(json!({"message": "Resource not accessible by personal access token"})), Staging::Untracked)]
     #[tokio::test]

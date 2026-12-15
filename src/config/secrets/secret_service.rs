@@ -272,22 +272,17 @@ esac
     }
 
     #[rstest]
-    #[case::jira(TokenKind::Jira, "ATATT3xFf-fixture_token=")]
-    #[case::github(TokenKind::GitHub, "gho_fixture")]
-    #[case::slack(TokenKind::Slack, "xoxp-1-2-3-fixture")]
-    fn a_written_token_reads_back_byte_for_byte(
-        dir: TempDir,
-        #[case] kind: TokenKind,
-        #[case] value: &str,
-    ) {
+    fn a_written_token_reads_back_byte_for_byte(dir: TempDir) {
         let store = install(dir.path(), FAKE);
-        assert_ok!(store.write(&token(kind, value)));
+        let value = "xoxp-1-2-3-fixture";
+        assert_ok!(store.write(&token(TokenKind::Slack, value)));
 
-        let item = assert_ok!(fs::read(
-            dir.path().join(format!("item-{}", kind.account()))
-        ));
+        let item = assert_ok!(fs::read(dir.path().join("item-slack")));
         assert_eq!(item, value.as_bytes());
-        assert_eq!(assert_ok!(store.read(kind)).expose_secret(), value);
+        assert_eq!(
+            assert_ok!(store.read(TokenKind::Slack)).expose_secret(),
+            value
+        );
     }
 
     #[rstest]

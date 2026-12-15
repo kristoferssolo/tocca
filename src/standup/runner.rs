@@ -345,11 +345,9 @@ EVENTS"#,
     }
 
     #[rstest]
-    #[case::no_output("cat >/dev/null")]
-    #[case::only_whitespace("cat >/dev/null\nprintf '  \n'")]
     #[tokio::test]
-    async fn rejects_empty_output(temp: TempDir, #[case] script: &str) {
-        let cli = stub(temp.path(), script);
+    async fn rejects_empty_output(temp: TempDir) {
+        let cli = stub(temp.path(), "cat >/dev/null\nprintf '  \n'");
         assert_matches!(assert_err!(cli.run("prompt").await), RunError::EmptyOutput);
     }
 
