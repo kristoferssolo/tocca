@@ -493,7 +493,7 @@ pub fn first_unread(messages: &[Message], since: Option<Timestamp>) -> Option<us
     let since = since?;
     messages
         .iter()
-        .position(|message| !message.from_me && message.at > since)
+        .position(|message| !message.from_me && !message.is_informational() && message.at > since)
 }
 
 /// How long a pause starts a new group of messages under the same author.
@@ -1727,10 +1727,13 @@ fn step(context: &Context, turn: Turn) -> String {
         }
         Context::Ticket(ticket) => format!("Continue {}", ticket.key),
         Context::PullRequest(pr) => pull_request_step(pr),
-        Context::Slack(slack) => unanswered(slack).last().map_or_else(
-            || format!("Reply in {}", channel_label(slack)),
-            |message| format!("Reply to {}", message.author.name),
-        ),
+        Context::Slack(slack) => unanswered(slack)
+            .iter()
+            .rfind(|message| !message.is_informational())
+            .map_or_else(
+                || format!("Reply in {}", channel_label(slack)),
+                |message| format!("Reply to {}", message.author.name),
+            ),
         Context::Note(_) => "Note".to_owned(),
     }
 }
@@ -2001,7 +2004,7 @@ mod tests {
     use super::*;
     use crate::{
         bench,
-        domain::{NoteId, Person, TicketKey, Waiting},
+        domain::{JiraNotice, NoteId, Person, TicketKey, Waiting},
         fixtures,
         ui::navigator,
     };
@@ -2047,6 +2050,7 @@ mod tests {
                     at: ts("2026-12-10T12:00:00Z"),
                     url: None,
                     mentions_me: false,
+                    notice: None,
                 })
                 .collect(),
             ticket: None,
@@ -2081,6 +2085,7 @@ mod tests {
                 at: ts(&format!("2026-12-10T{at}:00Z")),
                 url: None,
                 mentions_me: false,
+                notice: None,
             })
             .collect::<Vec<_>>();
         assert_eq!(starts_group(&messages, index), expected);
@@ -3035,6 +3040,7 @@ mod tests {
             at: ts(at),
             url: None,
             mentions_me: false,
+            notice: None,
         };
         let messages = [
             message(true, "2026-12-10T10:00:00Z"),
@@ -3043,6 +3049,40 @@ mod tests {
             message(false, "2026-12-10T11:40:00Z"),
         ];
         assert_eq!(first_unread(&messages, since.map(ts)), expected);
+    }
+
+    #[test]
+    fn jira_updates_are_neither_new_nor_the_message_to_reply_to() {
+        let mut thread = fixture("Payment holds API");
+        let slack = assert_some!(thread.contexts.iter_mut().find_map(|context| {
+            match &mut context.context {
+                Context::Slack(slack) => Some(slack),
+                _ => None,
+            }
+        }));
+        let at = ts("2026-12-10T11:00:00Z");
+        let sent = |name: &str, notice: Option<JiraNotice>| Message {
+            author: Person {
+                id: name.to_lowercase(),
+                name: name.to_owned(),
+            },
+            from_me: false,
+            text: "Ann transitioned OPS-7 from Review ⟶ Done".to_owned(),
+            at,
+            url: None,
+            mentions_me: false,
+            notice,
+        };
+        let update = || sent("Jira", Some(JiraNotice::Update));
+        slack.messages = vec![update(), sent("Pat", None), update()];
+        assert_eq!(
+            first_unread(&slack.messages, Some(Timestamp::UNIX_EPOCH)),
+            Some(1)
+        );
+        assert_eq!(
+            step(&Context::Slack(slack.clone()), Turn::New),
+            "Reply to Pat"
+        );
     }
 
     fn fixture_threads() -> Vec<Arc<Thread>> {

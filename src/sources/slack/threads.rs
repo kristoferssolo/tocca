@@ -16,11 +16,12 @@
 //! - Mentions of a user group, `@here`, or `@channel`.
 
 use crate::{
-    domain::{SlackThread, TicketKey},
+    domain::{ChannelKind, SlackThread, TicketKey},
     sources::slack::{
         PAGE_SIZE, SlackClient, SlackError,
         conversations::{self, Conversation, ConversationPage},
         messages::{self, MessagePage, SlackMessage},
+        notices,
         review::SharedPullRequests,
     },
 };
@@ -291,6 +292,7 @@ impl SlackClient {
         if messages.is_empty() {
             return Ok(None);
         }
+        let kind = conversation.kind();
         let ticket = messages::ticket(&messages, projects);
         let (messages, skipped) = messages::most_recent(messages, MAX_MESSAGES, true);
         let user_ids = messages
@@ -309,12 +311,19 @@ impl SlackClient {
         )?;
         let messages = messages
             .into_iter()
-            .map(|message| messages::message(message, &names, &self.user_id))
-            .collect::<Result<_, _>>()?;
+            .map(|message| {
+                let may_be_notice = kind == ChannelKind::DirectMessage && message.is_from_bot();
+                let mut message = messages::message(message, &names, &self.user_id)?;
+                if may_be_notice {
+                    message.notice = notices::jira_notice(&message.author.name, &message.text);
+                }
+                Ok(message)
+            })
+            .collect::<Result<_, SlackError>>()?;
         Ok(Some(SlackThread {
             channel_id: conversation.id.clone(),
             channel_name: channel_name.to_owned(),
-            kind: conversation.kind(),
+            kind,
             thread_ts,
             permalink,
             messages,
@@ -341,7 +350,7 @@ fn unreadable(error: &SlackError) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        domain::{ChannelKind, Message, Person, TicketKey},
+        domain::{JiraNotice, Message, Person},
         sources::slack::{
             Page,
             tests::{ME, client, fixture_json, ok_json, server},
@@ -582,6 +591,7 @@ mod tests {
             at: at.parse().unwrap(),
             url: None,
             mentions_me: false,
+            notice: None,
         }
     }
 
@@ -617,6 +627,60 @@ mod tests {
         } else {
             assert_err!(result);
         }
+    }
+
+    #[rstest]
+    #[case::jira_app(
+        json!({ "is_im": true, "user": "U0JIRA" }),
+        json!({ "user": "U0JIRA", "bot_id": "B0JIRA" }),
+        Some(JiraNotice::Update)
+    )]
+    #[case::person_named_jira(
+        json!({ "is_im": true, "user": "U0JIRA" }),
+        json!({ "user": "U0JIRA" }),
+        None
+    )]
+    #[case::group(
+        json!({ "is_mpim": true, "name": "mpdm-sam--ada-1" }),
+        json!({ "user": "U0JIRA", "bot_id": "B0JIRA" }),
+        None
+    )]
+    #[tokio::test]
+    async fn only_direct_messages_from_the_jira_app_are_notices(
+        #[future(awt)] server: MockServer,
+        #[case] mut conversation: Value,
+        #[case] mut notice: Value,
+        #[case] expected: Option<JiraNotice>,
+    ) {
+        let ts = "1796988600.000800";
+        conversation["id"] = json!("D0JIRA");
+        notice["text"] = json!("");
+        notice["attachments"] =
+            json!([{ "fallback": "Ann transitioned DEMO-42 Export totals from Review ⟶ Done" }]);
+        notice["ts"] = json!(ts);
+        conversations()
+            .respond_with(ok_json(&json!({ "ok": true, "channels": [conversation] })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/conversations.history"))
+            .respond_with(ok_json(&json!({ "ok": true, "messages": [notice] })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/users.info"))
+            .respond_with(ok_json(&user("U0JIRA", "Jira")))
+            .mount(&server)
+            .await;
+        mount_permalink(&server, "D0JIRA", ts).await;
+
+        let oldest = assert_ok!(Timestamp::from_second(0));
+        let threads = assert_ok!(client(&server).threads_since(oldest).await);
+
+        let notices = threads
+            .iter()
+            .flat_map(|thread| &thread.messages)
+            .map(|message| message.notice)
+            .collect::<Vec<_>>();
+        assert_eq!(notices, [expected]);
     }
 
     #[rstest]

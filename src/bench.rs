@@ -42,6 +42,7 @@ pub fn pull_request(repo: &str, idx: u64, comments: u32, at: Timestamp) -> PullR
                 "https://github.example.test/{repo}/pull/{idx}#r{comment}"
             )),
             mentions_me: false,
+            notice: None,
         })
         .collect();
     PullRequest {
@@ -85,6 +86,7 @@ pub fn slack(idx: u32, at: Timestamp, text: impl Fn(u32) -> String) -> Context {
             at,
             url: None,
             mentions_me: false,
+            notice: None,
         })
         .collect();
     Context::Slack(SlackThread {
