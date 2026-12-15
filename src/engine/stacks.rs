@@ -1,11 +1,8 @@
 //! Finds stacks among the user's open pull requests, so a stack can be shared
 //! for review in one post.
 
-use crate::domain::{Action, Context, PrRole, PrState, PullRequest, ThreadId};
-use std::{
-    collections::{HashMap, HashSet},
-    ptr,
-};
+use crate::domain::{Action, Context, PrRole, PrState, ThreadId};
+use std::collections::{HashMap, HashSet};
 
 /// Open pull requests stacked on one another, bottom first
 #[derive(Debug, PartialEq, Eq)]
@@ -22,9 +19,10 @@ pub(super) fn share_stack_actions<'a>(
 ) -> HashMap<(&'a str, u64), Action> {
     let mut actions = HashMap::new();
     for Stack { repo, numbers } in stacks(contexts) {
-        if numbers
-            .iter()
-            .any(|&number| shared.contains(&ThreadId::for_pull_request(repo, number)))
+        if !shared.is_empty()
+            && numbers
+                .iter()
+                .any(|&number| shared.contains(&ThreadId::for_pull_request(repo, number)))
         {
             continue;
         }
@@ -65,34 +63,47 @@ fn stacks(contexts: &[Context]) -> Vec<Stack<'_>> {
         .collect::<Vec<_>>();
     open.sort_unstable_by(|a, b| a.repo.cmp(&b.repo).then(a.number.cmp(&b.number)));
     open.dedup_by(|a, b| a.repo == b.repo && a.number == b.number);
-    let on_top_of = |pr: &PullRequest, below: &PullRequest| {
-        !ptr::eq(pr, below) && pr.repo == below.repo && pr.base_branch == below.head_branch
-    };
+    if open.len() < 2 {
+        return Vec::new();
+    }
+
+    let mut heads = HashMap::with_capacity(open.len());
+    let mut by_base = HashMap::with_capacity(open.len());
+    for &pr in &open {
+        let count = heads.entry((&pr.repo, &pr.head_branch)).or_insert(0_usize);
+        *count = count.saturating_add(1);
+        by_base
+            .entry((&pr.repo, &pr.base_branch))
+            .or_insert_with(Vec::new)
+            .push(pr);
+    }
 
     let mut stacks = Vec::new();
+    let mut pending = Vec::new();
     let mut visited = HashSet::new();
-    for (bottom_index, &bottom) in open.iter().enumerate() {
-        if open.iter().any(|&below| on_top_of(bottom, below)) {
+    for bottom in open {
+        // A fork can have the same head and base name. A PR cannot be its own parent.
+        let parents = heads
+            .get(&(&bottom.repo, &bottom.base_branch))
+            .copied()
+            .unwrap_or_default();
+        if parents > usize::from(bottom.head_branch == bottom.base_branch)
+            || !by_base.contains_key(&(&bottom.repo, &bottom.head_branch))
+        {
             continue;
         }
         let mut numbers = Vec::new();
-        let mut pending = vec![bottom_index];
-        while let Some(index) = pending.pop() {
-            let Some(&pr) = open.get(index) else {
-                continue;
-            };
-            if !visited.insert(index) {
+        pending.push(bottom);
+        while let Some(pr) = pending.pop() {
+            // Forks can reuse a head name. Visit on pop so a nested PR
+            // still precedes a sibling already waiting on the stack.
+            if !visited.insert((&pr.repo, pr.number)) {
                 continue;
             }
             numbers.push(pr.number);
-            // `open` is sorted by number, so the lowest sibling is popped first
-            pending.extend(
-                open.iter()
-                    .enumerate()
-                    .rev()
-                    .filter(|&(_, &above)| on_top_of(above, pr))
-                    .map(|(above_index, _)| above_index),
-            );
+            if let Some(above) = by_base.get(&(&pr.repo, &pr.head_branch)) {
+                pending.extend(above.iter().rev().copied());
+            }
         }
         if numbers.len() >= 2 {
             stacks.push(Stack {
@@ -107,7 +118,7 @@ fn stacks(contexts: &[Context]) -> Vec<Stack<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Checks, Person, ReviewDecision, Staging};
+    use crate::domain::{Checks, Person, PullRequest, ReviewDecision, Staging};
     use jiff::Timestamp;
     use rstest::rstest;
 
@@ -162,6 +173,16 @@ mod tests {
         ],
         vec![(REPO, vec![1, 2, 3, 4])]
     )]
+    #[case::shared_head_keeps_depth_first_order(
+        vec![
+            pr(REPO, 1, "a", "main"),
+            pr(REPO, 2, "b", "a"),
+            pr(REPO, 3, "c", "a"),
+            pr(REPO, 4, "a", "b"),
+            pr(REPO, 5, "d", "b"),
+        ],
+        vec![(REPO, vec![1, 2, 4, 3, 5])]
+    )]
     #[case::same_branch_in_another_repo(
         vec![pr(REPO, 1, "bottom", "main"), pr("example/other", 2, "top", "bottom")],
         Vec::new()
@@ -196,6 +217,16 @@ mod tests {
         ],
         vec![(REPO, vec![1, 2]), (REPO, vec![3, 4])]
     )]
+    #[case::reviewed_pr(
+        vec![
+            pr(REPO, 1, "bottom", "main"),
+            PullRequest {
+                role: PrRole::Reviewer { requested: true },
+                ..pr(REPO, 2, "top", "bottom")
+            },
+        ],
+        Vec::new()
+    )]
     fn finds_stacks_bottom_first(
         #[case] prs: Vec<PullRequest>,
         #[case] expected: Vec<(&str, Vec<u64>)>,
@@ -209,18 +240,5 @@ mod tests {
             .map(|stack| (stack.repo, stack.numbers))
             .collect::<Vec<_>>();
         assert_eq!(found, expected);
-    }
-
-    #[test]
-    fn reviewed_pull_requests_are_not_members() {
-        let reviewed = PullRequest {
-            role: PrRole::Reviewer { requested: true },
-            ..pr(REPO, 2, "top", "bottom")
-        };
-        let contexts = [
-            Context::PullRequest(pr(REPO, 1, "bottom", "main")),
-            Context::PullRequest(reviewed),
-        ];
-        assert_eq!(stacks(&contexts), []);
     }
 }

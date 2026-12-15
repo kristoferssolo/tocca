@@ -37,7 +37,10 @@ pub(super) fn group_contexts<'a>(
                     placement.map_or(note.thread.as_ref(), |placed| placed.target.as_ref());
                 notes.insert(
                     ThreadId::for_note(&note.id),
-                    (target.map(|target| aliases.resolve(target)), context),
+                    (
+                        target.cloned().map(|target| aliases.resolve(target)),
+                        context,
+                    ),
                 );
                 continue;
             }
@@ -85,10 +88,7 @@ pub(super) fn group_contexts<'a>(
                 })
                 .unwrap_or_else(|| ThreadId::for_slack_thread(&slack.channel_id, &slack.thread_ts)),
         };
-        groups
-            .entry(aliases.resolve(&id))
-            .or_default()
-            .push(context);
+        groups.entry(aliases.resolve(id)).or_default().push(context);
     }
 
     // Resolve note targets first so a note can attach to a standalone note in
@@ -131,12 +131,15 @@ impl<'a> TicketAliases<'a> {
 
     /// Follows ticket moves from `id` to the work item they end in. Moves that
     /// form a cycle leave `id` where it is.
-    fn resolve(&self, id: &ThreadId) -> ThreadId {
-        let mut current = id;
+    fn resolve(&self, id: ThreadId) -> ThreadId {
+        let Some(&first) = self.0.get(id.as_str()) else {
+            return id;
+        };
+        let mut current = first;
         let mut seen = Vec::new();
         while let Some(&next) = self.0.get(current.as_str()) {
-            if next == id || seen.contains(&next) {
-                return id.clone();
+            if next == &id || seen.contains(&next) {
+                return id;
             }
             seen.push(next);
             current = next;
