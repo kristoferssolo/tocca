@@ -20,11 +20,12 @@
 //! mentions the user, after the user's last reply makes it a new ask again.
 //! A direct message from Jira's Slack app that reports a change of status,
 //! description, or attachments is informational: it stays visible, but is
-//! passed over here as if it were not there, never counts as unread, and ends
-//! no wait. One that reports an assigned or new ticket is a new ask until
-//! that ticket is done. The app's comments, mentions, and any wording tocca
-//! does not know are ordinary messages. Attached notes are informational.
-//! Standalone notes are the user's move.
+//! passed over here as if it were not there, reopens no settled item, ends no
+//! wait, and is unread only when the user marks it so. One that reports an
+//! assigned or new ticket is a new ask until that ticket is done. The app's
+//! comments, mentions, and any wording tocca does not know are ordinary
+//! messages. Attached notes are informational. Standalone notes are the user's
+//! move.
 //!
 //! The user can place a context by hand, which overrides the grouping above. A
 //! moved ticket takes its whole work item along: everything grouped under it,
@@ -129,7 +130,7 @@ use crate::{
     },
     engine::{
         grouping::group_contexts,
-        presentation::{project, title, updated_at},
+        presentation::{active_at, project, title, updated_at},
         stacks::share_stack_actions,
         waits::{unanswered_question, with_wait},
     },
@@ -378,7 +379,8 @@ fn build_thread(
         .filter(|_| input.auto_settle_on_merge && authored.all_finished() && actions.is_empty());
     let stored = input.marks.get(&id).copied();
     let mark = with_merge_settle(stored, settled_on_merge, now);
-    let derived = thread_state(&thread_contexts, &actions, mark, updated_at, now);
+    let active_at = active_at(contexts).unwrap_or(updated_at);
+    let derived = thread_state(&thread_contexts, &actions, mark, active_at, now);
     let wait = input.waits.get(&id).filter(|_| stored.is_none());
     let (state, waiting) = with_wait(
         derived,
@@ -848,7 +850,7 @@ fn thread_state(
     contexts: &[ThreadContext],
     actions: &[Action],
     mark: Option<Mark>,
-    updated_at: Timestamp,
+    active_at: Timestamp,
     now: Timestamp,
 ) -> ThreadState {
     let mut is_my_move = !actions.is_empty();
@@ -864,7 +866,7 @@ fn thread_state(
     }
     match mark {
         Some(Mark::Snoozed { until }) if until > now => return ThreadState::Snoozed { until },
-        Some(Mark::Settled { at }) if updated_at <= at || !(is_my_move || is_new) => {
+        Some(Mark::Settled { at }) if active_at <= at || !(is_my_move || is_new) => {
             return ThreadState::Settled { at };
         }
         _ => {}
@@ -875,7 +877,7 @@ fn thread_state(
     } else if is_new {
         ThreadState::Todo
     } else if all_done {
-        ThreadState::Settled { at: updated_at }
+        ThreadState::Settled { at: active_at }
     } else {
         ThreadState::Waiting
     }
@@ -1826,6 +1828,23 @@ mod tests {
             assert_eq!(thread.state, expected);
             assert_eq!(thread.contexts.len(), 3, "the message stays visible");
         }
+    }
+
+    #[rstest]
+    #[case::update(Some(JiraNotice::Update), ThreadState::Settled { at: time(15) })]
+    #[case::comment_or_unknown(None, ThreadState::Todo)]
+    fn a_jira_update_does_not_bring_back_an_ask_settled_before_it(
+        #[case] notice: Option<JiraNotice>,
+        #[case] expected: ThreadState,
+    ) {
+        let contexts = [
+            ticket(&tower_key(), "Done", StatusCategory::Done),
+            dm("1.0", 10, Some("TWR-17")),
+            jira_dm(18, notice, "TWR-17"),
+        ];
+        let mark = Some(Mark::Settled { at: time(15) });
+        let thread = ticket_thread(&contexts, mark, None, true);
+        assert_eq!(thread.state, expected);
     }
 
     #[rstest]

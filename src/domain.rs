@@ -194,8 +194,8 @@ pub struct Message {
 }
 
 impl Message {
-    /// Whether it only reports a change, so it never asks, counts as unread,
-    /// or ends a wait.
+    /// Whether it only reports a change, so on its own it never asks, makes
+    /// its context unread, reopens a settled item, or ends a wait.
     #[must_use]
     pub fn is_informational(&self) -> bool {
         self.notice == Some(JiraNotice::Update)
