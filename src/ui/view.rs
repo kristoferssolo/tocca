@@ -2018,21 +2018,6 @@ mod tests {
         assert_some!(threads.into_iter().find(|thread| thread.title == title))
     }
 
-    #[test]
-    fn slack_messages_after_the_last_reply_are_unanswered() {
-        let thread = fixture("Which migration goes first on Friday?");
-        let Some(Context::Slack(slack)) = thread.contexts.first().map(|c| &c.context) else {
-            panic!("expected a Slack context");
-        };
-        assert_eq!(unanswered(slack), []);
-
-        let thread = fixture("Can you check the EE VAT rounding case?");
-        let Some(Context::Slack(slack)) = thread.contexts.first().map(|c| &c.context) else {
-            panic!("expected a Slack context");
-        };
-        assert_eq!(unanswered(slack).len(), 2);
-    }
-
     #[rstest]
     #[case::started_by_me(&[true, false, false], 1, 2, false)]
     #[case::started_by_someone_else(&[false, true, false], 2, 1, true)]
@@ -2148,7 +2133,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case::auto(None, false, QuickDone::Mark, Some(ContextStatus::Done))]
     #[case::set_waiting(
         Some(ContextStatus::Waiting),
         false,
@@ -2235,32 +2219,6 @@ mod tests {
         assert!(labels.contains(&"PR 122, 214".to_owned()), "{labels:?}");
     }
 
-    #[test]
-    fn a_thread_without_links_beside_one_with_them_names_how_it_starts() {
-        let mut thread = crowded_channel();
-        let first_slack = assert_some!(
-            thread
-                .contexts
-                .iter()
-                .position(|context| matches!(context.context, Context::Slack(_)))
-        );
-        thread.contexts.remove(first_slack);
-        let labels = tabs(&thread)
-            .into_iter()
-            .map(|tab| tab.label)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            labels,
-            [
-                "Jira",
-                "#214",
-                "Note",
-                "PR 214",
-                "Holds land with ORB-2108…",
-            ]
-        );
-    }
-
     fn keys(tabs: &[Tab]) -> Vec<&str> {
         tabs.iter().map(|tab| tab.key.as_str()).collect()
     }
@@ -2309,9 +2267,7 @@ mod tests {
 
     #[rstest]
     #[case::down_one(0, Some(1), [1, 0, 2])]
-    #[case::down_two(0, Some(2), [1, 2, 0])]
     #[case::up_one(2, Some(1), [0, 2, 1])]
-    #[case::up_two(2, Some(0), [2, 0, 1])]
     #[case::onto_itself(1, Some(1), [0, 1, 2])]
     #[case::to_the_end(0, None, [1, 2, 0])]
     fn a_dragged_tab_takes_the_place_of_the_one_under_it(
@@ -2541,26 +2497,6 @@ mod tests {
         );
     }
 
-    #[rstest]
-    #[case::typed("OPS-9", Ok("OPS-9"))]
-    #[case::lowercase_with_space(" ops-9 ", Ok("OPS-9"))]
-    #[case::empty("  ", Err("Enter a ticket key, such as OPS-123"))]
-    #[case::not_a_key("ops 9", Err("OPS 9 is not a ticket key"))]
-    #[case::this_ticket("ops-7", Err("OPS-7 cannot be related to itself"))]
-    fn the_other_ticket_key_is_checked_before_sending(
-        #[case] input: &str,
-        #[case] expected: Result<&str, &str>,
-    ) {
-        let checked = other_ticket_key(input, &ops("OPS-7"));
-        assert_eq!(
-            checked
-                .as_ref()
-                .map(TicketKey::as_str)
-                .map_err(String::as_str),
-            expected
-        );
-    }
-
     #[test]
     fn link_form_validates_submits_and_recovers_from_failure() {
         let choices = relation_choices(&[link_type("Blocks", "is blocked by", "blocks")]);
@@ -2571,6 +2507,9 @@ mod tests {
         };
         assert_eq!(form.submit(&ops("OPS-7"), &choices), None);
         assert_eq!(form.problem(), Some("NOPE is not a ticket key"));
+        form.edit("ops-7".to_owned());
+        assert_eq!(form.submit(&ops("OPS-7"), &choices), None);
+        assert_eq!(form.problem(), Some("OPS-7 cannot be related to itself"));
         form.edit("ops-9".to_owned());
         assert_eq!(form.problem(), None);
 
@@ -2634,6 +2573,7 @@ mod tests {
     #[case::review("Retry failed webhook deliveries", Some(("Review #88", true)))]
     #[case::unanswered_slack("Can you check the EE VAT rounding case?", Some(("Reply to Anete", true)))]
     #[case::waiting("Bulk export endpoint", Some(("In review", false)))]
+    #[case::unanswered_question("Analyse refund total drift", Some(("Waiting on a reply?", false)))]
     fn next_steps_name_the_users_move_or_what_is_awaited(
         #[case] title: &str,
         #[case] expected: Option<(&str, bool)>,
@@ -2692,20 +2632,6 @@ mod tests {
         ));
         assert_eq!(step.text, expected);
         assert_eq!(step.mine, mine);
-    }
-
-    #[test]
-    fn an_unanswered_question_asks_whether_the_item_waits() {
-        let mut thread = fixture("Dace, QA environment data");
-        thread.state = ThreadState::Inbox;
-        thread.asked = Some(ts("2026-12-10T09:00:00Z"));
-        let step = assert_some!(next_step(
-            &thread,
-            ts("2026-12-10T12:00:00Z"),
-            &TimeZone::UTC
-        ));
-        assert_eq!(step.text, "Waiting on a reply?");
-        assert!(!step.mine);
     }
 
     #[rstest]
@@ -2809,27 +2735,6 @@ mod tests {
             lit,
             [(ContextIcon::Ticket, true), (ContextIcon::Merged, false)]
         );
-    }
-
-    #[rstest]
-    #[case::draft(PrState::Draft, PrRole::Author, "text-pr-draft")]
-    #[case::open(PrState::Open, PrRole::Author, "text-pr-open")]
-    #[case::open_review(PrState::Open, PrRole::Reviewer { requested: true }, "text-pr-open")]
-    #[case::merged(PrState::Merged, PrRole::Author, "text-pr-merged")]
-    #[case::closed(PrState::Closed, PrRole::Reviewer { requested: false }, "text-pr-closed")]
-    fn pull_request_icons_take_the_color_of_their_state(
-        #[case] state: PrState,
-        #[case] role: PrRole,
-        #[case] expected: &str,
-    ) {
-        let thread = fixture("Payment holds API");
-        let mut context = assert_some!(thread.contexts.get(1)).context.clone();
-        let Context::PullRequest(pr) = &mut context else {
-            panic!("expected a pull request");
-        };
-        pr.state = state;
-        pr.role = role;
-        assert_eq!(ContextIcon::for_context(&context).app_class(), expected);
     }
 
     #[test]

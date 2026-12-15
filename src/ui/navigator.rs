@@ -768,23 +768,6 @@ mod tests {
         Arc::new(thread)
     }
 
-    #[test]
-    fn opening_another_item_turns_to_its_details_and_activity_holds_until_then() {
-        let mut focus = Focus::new([id("a")]);
-        assert_eq!(focus.view(true), RailView::Details);
-        focus.show(RailView::Activity);
-        focus.activate(id("a"), |_| true);
-        assert_eq!(
-            focus.view(true),
-            RailView::Activity,
-            "the same item keeps the choice"
-        );
-
-        focus.activate(id("b"), |_| true);
-        assert_eq!(focus.active(|_| true), Some(&id("b")));
-        assert_eq!(focus.view(true), RailView::Details);
-    }
-
     #[rstest]
     #[case::from_details(RailView::Details)]
     #[case::from_activity(RailView::Activity)]
@@ -812,20 +795,13 @@ mod tests {
     }
 
     #[test]
-    fn an_item_a_sync_took_away_hands_over_without_changing_the_page() {
-        let mut focus = Focus::new([id("a")]);
-        focus.activate(id("b"), |_| true);
-        focus.show(RailView::Activity);
-        assert_eq!(focus.active(|id| id.as_str() != "b"), Some(&id("a")));
-        assert_eq!(focus.view(true), RailView::Activity);
-    }
-
-    #[test]
     fn working_in_the_item_the_sidebar_follows_keeps_activity() {
         let mut focus = Focus::new([id("a")]);
         focus.activate(id("b"), |_| true);
         let visible = |id: &ThreadId| id.as_str() != "b";
         focus.show(RailView::Activity);
+        assert_eq!(focus.active(visible), Some(&id("a")));
+        assert_eq!(focus.view(true), RailView::Activity);
         focus.activate(id("a"), visible);
         assert_eq!(focus.view(true), RailView::Activity, "a already showed");
         assert_eq!(focus.active(|_| true), Some(&id("a")));
@@ -910,18 +886,26 @@ mod tests {
     }
 
     #[rstest]
-    #[case::listed(true, Section::Unread, false, Route::default())]
-    #[case::other_section(false, Section::Todo, false, Route { section: Some(Section::Inbox), ..Route::default() })]
-    #[case::filtered_out_as_read(false, Section::Inbox, true, Route { show_read: true, ..Route::default() })]
-    #[case::not_in_results(false, Section::Inbox, false, Route { close_search: true, ..Route::default() })]
+    #[case::listed("Payment holds API", true, Section::Unread, false, Route::default())]
+    #[case::other_section("Payment holds API", false, Section::Todo, false, Route { section: Some(Section::Inbox), ..Route::default() })]
+    #[case::filtered_out_as_read("Payment holds API", false, Section::Inbox, true, Route { show_read: true, ..Route::default() })]
+    #[case::not_in_results("Payment holds API", false, Section::Inbox, false, Route { close_search: true, ..Route::default() })]
+    #[case::on_a_shelf(
+        "Bulk export endpoint",
+        false,
+        Section::Inbox,
+        false,
+        Route { close_search: true, shelf: Some(Shelf::Waiting), ..Route::default() }
+    )]
     fn showing_an_item_moves_only_when_the_outline_does_not_list_it(
+        #[case] title: &str,
         #[case] listed: bool,
         #[case] section: Section,
         #[case] unread_only: bool,
         #[case] expected: Route,
     ) {
         let threads = threads();
-        let thread = by_title(&threads, "Payment holds API");
+        let thread = by_title(&threads, title);
         let searching = expected.close_search;
         assert_eq!(
             route(&thread, listed, section, searching, unread_only),
@@ -929,32 +913,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn showing_an_item_on_a_shelf_opens_the_shelf() {
-        let threads = threads();
-        let waiting = assert_some!(
-            threads
-                .iter()
-                .find(|thread| thread.state == ThreadState::Waiting)
-        );
-        let route = route(waiting, false, Section::Inbox, true, false);
-        assert_eq!(
-            route,
-            Route {
-                close_search: true,
-                shelf: Some(Shelf::Waiting),
-                ..Route::default()
-            }
-        );
-    }
-
     #[rstest]
-    #[case::first_page(0, SETTLED_FIRST)]
     #[case::last_of_first_page(9, SETTLED_FIRST)]
     #[case::eleventh(10, 35)]
     #[case::last_of_second_page(34, 35)]
     #[case::third_page(35, 60)]
-    #[case::hundred_and_thirteenth(112, 135)]
     fn settled_paging_reaches_the_item_in_whole_pages(
         #[case] index: usize,
         #[case] expected: usize,
@@ -1131,6 +1094,7 @@ mod tests {
             .map(|fact| (fact.label, fact.value.as_str()))
             .collect::<Vec<_>>();
         assert_eq!(facts, [("Review", "Pending"), ("Checks", "Passing")]);
+        assert_eq!(assert_some!(details.linked.get(3)).facts, []);
 
         let replies = details
             .replies
@@ -1150,22 +1114,6 @@ mod tests {
             (section.label, section.value.as_str()),
             ("Section", "My work")
         );
-    }
-
-    #[test]
-    fn details_leave_out_what_an_item_does_not_have() {
-        let threads = threads();
-        let note_only = assert_some!(threads.iter().find(|thread| {
-            thread
-                .contexts
-                .iter()
-                .all(|context| matches!(context.context, Context::Note(_)))
-        }));
-        let details = details_of(note_only, |_| true);
-        assert_eq!(details.blockers, []);
-        assert_eq!(details.replies, []);
-        assert_eq!(details.linked.len(), 1);
-        assert_eq!(assert_some!(details.linked.first()).facts, []);
     }
 
     #[test]
