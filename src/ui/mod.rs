@@ -1061,125 +1061,14 @@ fn Desk(covered: bool) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        api::SourceStatus,
-        domain::{
-            Checks, Context, Discussion, Message, Person, PrRole, PrState, PullRequest, Relations,
-            ReviewDecision, Staging, StatusCategory, Thread, ThreadContext, Ticket, TicketKey,
-            Turn,
-        },
-    };
+    use crate::{api::SourceStatus, bench};
     use claims::assert_ok;
     use dioxus::core::{Mutation, Mutations};
-    use jiff::SignedDuration;
     use rstest::rstest;
     use std::{
         sync::Arc,
         time::{Duration, Instant},
     };
-
-    fn bench_threads(title_suffix: &str) -> Vec<Arc<Thread>> {
-        let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
-        (1_u32..=200)
-            .map(|idx| {
-                let key = TicketKey::parse(&format!("OPS-{idx}")).expect("valid key");
-                let at = assert_ok!(now.checked_sub(SignedDuration::from_mins(i64::from(idx))));
-                let state = match idx % 4 {
-                    0 => ThreadState::Inbox,
-                    1 => ThreadState::Waiting,
-                    2 => ThreadState::Snoozed {
-                        until: assert_ok!(Timestamp::from_second(
-                            now.as_second()
-                                .saturating_add(i64::from(idx).saturating_mul(60))
-                        )),
-                    },
-                    _ => ThreadState::Settled { at },
-                };
-                let title = if idx == 4 {
-                    format!("Harden background sync retry queue {title_suffix} #{idx}")
-                } else {
-                    format!("Harden background sync retry queue #{idx}")
-                };
-                Arc::new(Thread {
-                    id: ThreadId::for_ticket(&key),
-                    title,
-                    project: Some("backend-service".to_owned()),
-                    contexts: vec![
-                        ThreadContext {
-                            context: Context::Ticket(Ticket {
-                                key: key.clone(),
-                                summary: format!("Summary #{idx}"),
-                                status: "In Progress".to_owned(),
-                                category: StatusCategory::InProgress,
-                                url: format!("https://jira.example.test/browse/OPS-{idx}"),
-                                updated_at: at,
-                                discussion: Discussion::default(),
-                                relations: Relations::default(),
-                                not_mine: false,
-                                unavailable: None,
-                            }),
-                            turn: Turn::Mine,
-                            manual: None,
-                            ask: None,
-                            placed: None,
-                            unread: None,
-                        },
-                        ThreadContext {
-                            context: Context::PullRequest(PullRequest {
-                                repo: "acme/backend-service".to_owned(),
-                                number: u64::from(idx),
-                                title: format!("OPS-{idx}: Fix retry"),
-                                url: format!(
-                                    "https://github.example.test/acme/backend-service/pull/{idx}"
-                                ),
-                                description: String::new(),
-                                author: Person {
-                                    id: format!("dev-{idx}"),
-                                    name: format!("Developer {idx}"),
-                                },
-                                role: PrRole::Author,
-                                state: PrState::Open,
-                                checks: Checks::Passing,
-                                review: ReviewDecision::Pending,
-                                unanswered: vec![Message {
-                                    author: Person {
-                                        id: "rev-1".to_owned(),
-                                        name: "Reviewer".to_owned(),
-                                    },
-                                    from_me: false,
-                                    text: "Looks good, one question on retry budget.".to_owned(),
-                                    at,
-                                    url: None,
-                                    mentions_me: false,
-                                }],
-                                reviewed_at: None,
-                                ticket: Some(key.clone()),
-                                updated_at: at,
-                                merged_at: None,
-                                head_branch: String::new(),
-                                base_branch: String::new(),
-                                staging: Staging::Untracked,
-                            }),
-                            turn: Turn::Mine,
-                            manual: None,
-                            ask: None,
-                            placed: None,
-                            unread: None,
-                        },
-                    ],
-                    state,
-                    actions: vec![Action::TransitionTicket {
-                        key,
-                        to_status: "In review".to_owned(),
-                    }],
-                    automatic: Vec::new(),
-                    waiting: None,
-                    asked: None,
-                    updated_at: at,
-                })
-            })
-            .collect()
-    }
 
     fn bench_inbox(revision: u64, threads: Arc<[Arc<Thread>]>) -> Inbox {
         let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
@@ -1254,7 +1143,7 @@ mod tests {
     #[test]
     fn opening_shelves_lists_them_below_my_work_and_pages_settled() {
         let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
-        let threads: Arc<[Arc<Thread>]> = bench_threads("v1").into();
+        let threads: Arc<[Arc<Thread>]> = bench::threads().into();
         let title_in = |state: fn(ThreadState) -> bool| -> HashSet<String> {
             threads
                 .iter()
@@ -1517,7 +1406,7 @@ mod tests {
 
     #[test]
     fn showing_a_settled_item_past_the_first_page_lists_its_page() {
-        let threads = bench_threads("v1")
+        let threads = bench::threads()
             .iter()
             .map(|thread| (**thread).clone())
             .collect::<Vec<_>>();
@@ -1694,7 +1583,7 @@ mod tests {
     #[test]
     fn receive_ignores_same_or_older_revisions_and_updates_newer() {
         let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
-        let base_threads: Arc<[Arc<Thread>]> = bench_threads("v1").into();
+        let base_threads: Arc<[Arc<Thread>]> = bench::threads().into();
         let initial = bench_inbox(2, Arc::clone(&base_threads));
         let mut vdom = VirtualDom::new_with_props(
             TestHarness,
@@ -1729,7 +1618,7 @@ mod tests {
         const ITERATIONS: usize = 50;
 
         let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
-        let base_threads: Arc<[Arc<Thread>]> = bench_threads("v1").into();
+        let base_threads: Arc<[Arc<Thread>]> = bench::threads().into();
         let initial = bench_inbox(1, Arc::clone(&base_threads));
         let id_b = initial
             .threads

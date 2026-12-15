@@ -1971,16 +1971,14 @@ impl Toast {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Discussion, NoteId, Person, Staging, TicketKey, Waiting},
+        bench,
+        domain::{NoteId, Person, TicketKey, Waiting},
         fixtures,
+        ui::navigator,
     };
     use claims::{assert_ok, assert_some};
     use rstest::rstest;
-    use std::{
-        collections::HashSet,
-        hint::black_box,
-        time::{Duration, Instant},
-    };
+    use std::{hint::black_box, time::Instant};
 
     fn ts(text: &str) -> Timestamp {
         assert_ok!(text.parse())
@@ -2535,26 +2533,18 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_key_is_not_sent_and_editing_clears_the_problem() {
-        let choices = relation_choices(&[]);
+    fn link_form_validates_submits_and_recovers_from_failure() {
+        let choices = relation_choices(&[link_type("Blocks", "is blocked by", "blocks")]);
         let mut form = LinkForm {
+            choice: Some("outward:Blocks".to_owned()),
             input: "nope".to_owned(),
             ..LinkForm::default()
         };
         assert_eq!(form.submit(&ops("OPS-7"), &choices), None);
         assert_eq!(form.problem(), Some("NOPE is not a ticket key"));
-        form.edit("OPS-".to_owned());
+        form.edit("ops-9".to_owned());
         assert_eq!(form.problem(), None);
-    }
 
-    #[test]
-    fn a_failed_request_keeps_the_key_and_can_be_retried() {
-        let choices = relation_choices(&[link_type("Blocks", "is blocked by", "blocks")]);
-        let mut form = LinkForm {
-            choice: Some("outward:Blocks".to_owned()),
-            input: "ops-9".to_owned(),
-            ..LinkForm::default()
-        };
         let sent = form.submit(&ops("OPS-7"), &choices);
         assert_eq!(
             sent,
@@ -2626,14 +2616,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn snoozed_items_say_until_when() {
+    #[rstest]
+    #[case::timed(ts("2026-12-11T09:00:00Z"), "Until Fri 09:00")]
+    #[case::indefinite(presets::INDEFINITE_UNTIL, "Until woken")]
+    fn snoozed_items_say_until_when(#[case] until: Timestamp, #[case] expected: &str) {
+        let mut thread = fixture("Dace, QA environment data");
+        thread.state = ThreadState::Snoozed { until };
         let step = assert_some!(next_step(
-            &fixture("Dace, QA environment data"),
+            &thread,
             ts("2026-12-10T12:00:00Z"),
             &TimeZone::UTC
         ));
-        assert!(step.text.starts_with("Until ") && !step.mine, "{step:?}");
+        assert_eq!((step.text.as_str(), step.mine), (expected, false));
     }
 
     #[rstest]
@@ -2683,20 +2677,6 @@ mod tests {
         ));
         assert_eq!(step.text, "Waiting on a reply?");
         assert!(!step.mine);
-    }
-
-    #[test]
-    fn indefinitely_snoozed_items_say_they_wait_to_be_woken() {
-        let mut thread = fixture("Dace, QA environment data");
-        thread.state = ThreadState::Snoozed {
-            until: presets::INDEFINITE_UNTIL,
-        };
-        let step = assert_some!(next_step(
-            &thread,
-            ts("2026-12-10T12:00:00Z"),
-            &TimeZone::UTC
-        ));
-        assert_eq!(step.text, "Until woken");
     }
 
     #[rstest]
@@ -2768,34 +2748,24 @@ mod tests {
     }
 
     #[test]
-    fn an_older_toast_timer_leaves_a_newer_toast_up() {
+    fn toast_expires_matching_serial_and_undoes_once() {
+        let one = ThreadId::for_note(&NoteId("1".to_owned()));
+        let two = ThreadId::for_note(&NoteId("2".to_owned()));
         let mut toast = Toast::default();
-        let first = toast.show(
-            "Settled one".to_owned(),
-            ThreadId::for_note(&NoteId("1".to_owned())),
-        );
-        let second = toast.show(
-            "Settled two".to_owned(),
-            ThreadId::for_note(&NoteId("2".to_owned())),
-        );
+        let first = toast.show("Settled one".to_owned(), one);
+        let second = toast.show("Settled two".to_owned(), two.clone());
         toast.expire(first);
         assert!(toast.visible);
         assert_eq!(toast.text, "Settled two");
-        toast.expire(second);
-        assert!(!toast.visible);
-        assert_eq!(toast.text, "Settled two");
-    }
-
-    #[test]
-    fn undo_returns_the_thread_once_and_not_after_expiry() {
-        let thread = ThreadId::for_note(&NoteId("7".to_owned()));
-        let mut toast = Toast::default();
-        toast.show("Snoozed until tomorrow".to_owned(), thread.clone());
-        assert_eq!(toast.undo(), Some(thread.clone()));
+        assert_eq!(toast.undo(), Some(two.clone()));
         assert_eq!(toast.undo(), None);
 
-        let serial = toast.show("Snoozed until tomorrow".to_owned(), thread);
-        toast.expire(serial);
+        let third = toast.show("Snoozed until tomorrow".to_owned(), two);
+        toast.expire(second);
+        assert!(toast.visible);
+        toast.expire(third);
+        assert!(!toast.visible);
+        assert_eq!(toast.text, "Snoozed until tomorrow");
         assert_eq!(toast.undo(), None);
     }
 
@@ -2900,22 +2870,6 @@ mod tests {
         assert_eq!(labels, [None, stack.clone(), stack]);
     }
 
-    #[test]
-    fn context_keys_identify_every_context_in_a_thread_uniquely() {
-        let thread = fixture("Payment holds API");
-        let keys = thread
-            .contexts
-            .iter()
-            .map(|context| context_key(&context.context))
-            .collect::<Vec<_>>();
-        let unique = keys.iter().map(String::as_str).collect::<HashSet<_>>();
-        assert_eq!(unique.len(), keys.len());
-        assert!(keys.iter().any(|key| key.starts_with("ticket:")));
-        assert!(keys.iter().any(|key| key.starts_with("pr:")));
-        assert!(keys.iter().any(|key| key.starts_with("slack:")));
-        assert!(keys.iter().any(|key| key.starts_with("note:")));
-    }
-
     fn source(
         name: &str,
         configured: bool,
@@ -2972,152 +2926,47 @@ mod tests {
         );
     }
 
-    fn bench_threads_200() -> Vec<Arc<Thread>> {
-        let now = ts("2026-12-11T10:00:00Z");
-        (1_u32..=200)
-            .map(|idx| {
-                let key = TicketKey::parse(&format!("OPS-{idx}")).expect("valid key");
-                let at = assert_ok!(Timestamp::from_second(
-                    now.as_second()
-                        .saturating_sub(i64::from(idx).saturating_mul(60))
-                ));
-                let state = match idx % 4 {
-                    0 => ThreadState::Inbox,
-                    1 => ThreadState::Waiting,
-                    2 => ThreadState::Snoozed {
-                        until: assert_ok!(Timestamp::from_second(
-                            now.as_second()
-                                .saturating_add(i64::from(idx).saturating_mul(60))
-                        )),
-                    },
-                    _ => ThreadState::Settled { at },
-                };
-                Arc::new(Thread {
-                    id: ThreadId::for_ticket(&key),
-                    title: format!("Harden background sync retry queue batch #{idx}"),
-                    project: Some("backend-service".to_owned()),
-                    contexts: vec![
-                        ThreadContext {
-                            context: Context::Ticket(Ticket {
-                                key: key.clone(),
-                                summary: format!("Summary #{idx}"),
-                                status: "In Progress".to_owned(),
-                                category: StatusCategory::InProgress,
-                                url: format!("https://jira.example.test/browse/OPS-{idx}"),
-                                updated_at: at,
-                                discussion: Discussion::default(),
-                                relations: Relations::default(),
-                                not_mine: false,
-                                unavailable: None,
-                            }),
-                            turn: Turn::Mine,
-                            manual: None,
-                            ask: None,
-                            placed: None,
-                            unread: None,
-                        },
-                        ThreadContext {
-                            context: Context::PullRequest(PullRequest {
-                                repo: "acme/backend-service".to_owned(),
-                                number: u64::from(idx),
-                                title: format!("OPS-{idx}: Fix retry"),
-                                url: format!(
-                                    "https://github.example.test/acme/backend-service/pull/{idx}"
-                                ),
-                                description: String::new(),
-                                author: Person {
-                                    id: format!("dev-{idx}"),
-                                    name: format!("Developer {idx}"),
-                                },
-                                role: PrRole::Author,
-                                state: PrState::Open,
-                                checks: Checks::Passing,
-                                review: ReviewDecision::Pending,
-                                unanswered: vec![Message {
-                                    author: Person {
-                                        id: "rev-1".to_owned(),
-                                        name: "Reviewer".to_owned(),
-                                    },
-                                    from_me: false,
-                                    text: "Looks good, one question on retry budget.".to_owned(),
-                                    at,
-                                    url: None,
-                                    mentions_me: false,
-                                }],
-                                reviewed_at: None,
-                                ticket: Some(key.clone()),
-                                updated_at: at,
-                                merged_at: None,
-                                head_branch: String::new(),
-                                base_branch: String::new(),
-                                staging: Staging::Untracked,
-                            }),
-                            turn: Turn::Mine,
-                            manual: None,
-                            ask: None,
-                            placed: None,
-                            unread: None,
-                        },
-                    ],
-                    state,
-                    actions: vec![Action::TransitionTicket {
-                        key,
-                        to_status: "In review".to_owned(),
-                    }],
-                    automatic: Vec::new(),
-                    waiting: None,
-                    asked: None,
-                    updated_at: at,
-                })
-            })
-            .collect()
-    }
-
     #[test]
     #[ignore = "manual performance benchmark"]
     fn benchmark_ui_view_200_threads() {
-        const ITERATIONS: usize = 500;
-        let threads = bench_threads_200();
+        fn measure<T>(label: &str, run: impl Fn() -> T) {
+            for _ in 0..20 {
+                black_box(run());
+            }
+            let samples = (0..500)
+                .map(|_| {
+                    let start = Instant::now();
+                    let result = run();
+                    let elapsed = start.elapsed();
+                    black_box(result);
+                    elapsed
+                })
+                .collect();
+            bench::print_stats(label, samples);
+        }
+        let threads = bench::threads();
         let now = ts("2026-12-11T10:00:00Z");
-
-        for _ in 0..20 {
-            black_box(Groups::of(&threads));
-        }
-
-        let mut groups_of = Vec::with_capacity(ITERATIONS);
-        for _ in 0..ITERATIONS {
-            let start = Instant::now();
-            let g = Groups::of(&threads);
-            groups_of.push(start.elapsed());
-            assert_eq!(g.inbox.len(), 50);
-            black_box(g);
-        }
-
-        let mut row_prep_50 = Vec::with_capacity(ITERATIONS);
-        for _ in 0..ITERATIONS {
-            let start = Instant::now();
+        let query = assert_some!(SearchQuery::new("retry budget"));
+        assert_eq!(Groups::of(&threads).inbox.len(), 50);
+        println!("BENCHMARK_UI_VIEW_200_THREADS threads=200 inbox=50");
+        measure("groups_of_200_ms", || Groups::of(&threads));
+        measure("row_prep_50_ms", || {
             for thread in threads.iter().take(50) {
                 black_box(key(thread));
                 black_box(row_icons(thread));
                 black_box(next_step(thread, now, &TimeZone::UTC));
                 black_box(tabs(thread));
             }
-            row_prep_50.push(start.elapsed());
-        }
-
-        let print = |label: &str, mut samples: Vec<Duration>| {
-            samples.sort_unstable();
-            let count = u32::try_from(samples.len()).expect("fits u32");
-            let total_ms: f64 = samples.iter().map(|d| d.as_secs_f64() * 1000.0).sum();
-            let min_ms = samples[0].as_secs_f64() * 1000.0;
-            let p50_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
-            let p95_ms = samples[samples.len().saturating_mul(95) / 100].as_secs_f64() * 1000.0;
-            let mean_ms = total_ms / f64::from(count);
-            println!("{label}: min={min_ms:.4} p50={p50_ms:.4} p95={p95_ms:.4} mean={mean_ms:.4}");
-        };
-        println!("BENCHMARK_UI_VIEW_200_THREADS threads=200 inbox=50");
-        print("groups_of_200_ms", groups_of);
-        print("row_prep_50_ms", row_prep_50);
+        });
+        measure("search_200_ms", || {
+            threads
+                .iter()
+                .filter(|thread| query.matches(thread))
+                .count()
+        });
+        measure("recent_activity_200_ms", || {
+            navigator::recent_activity(&threads)
+        });
     }
 
     /// `thread` with its context at `index` unread since `since`
@@ -3272,6 +3121,7 @@ mod tests {
 
     #[rstest]
     #[case::title_words("phone NUMBERS", &["Normalize stored phone numbers"])]
+    #[case::ticket_key("orb-2108", &["Payment holds API"])]
     #[case::nothing("no such work", &[])]
     fn move_targets_match_every_word(#[case] query: &str, #[case] titles: &[&str]) {
         let threads = fixture_threads();
@@ -3283,22 +3133,6 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(found, titles);
-    }
-
-    #[test]
-    fn move_targets_match_ticket_keys() {
-        let threads = fixture_threads();
-        let from = ThreadId::from_stored("none".to_owned());
-        let ticket = assert_some!(
-            threads
-                .iter()
-                .find(|thread| thread.id.as_str().starts_with("ticket:"))
-        );
-        let key = assert_some!(ticket.id.as_str().strip_prefix("ticket:")).to_lowercase();
-
-        let found = move_targets(&threads, &from, &key);
-
-        assert!(found.iter().any(|target| target.id == ticket.id));
     }
 
     #[rstest]

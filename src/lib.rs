@@ -4,6 +4,8 @@
 pub mod api;
 #[cfg(feature = "server")]
 pub mod backend;
+#[cfg(test)]
+mod bench;
 #[cfg(feature = "config")]
 pub mod config;
 pub mod domain;

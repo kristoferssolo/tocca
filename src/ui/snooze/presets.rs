@@ -686,7 +686,7 @@ fn wake_text(until: Timestamp, now: &ZonedDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claims::{assert_none, assert_ok, assert_some, assert_some_eq};
+    use claims::{assert_ok, assert_some, assert_some_eq};
     use jiff::tz::TimeZone;
     use rstest::rstest;
 
@@ -841,72 +841,76 @@ mod tests {
     #[case::tomorrow_across_spring_forward(
         "2027-03-27T23:30",
         on(PresetDay::Tomorrow, "09:00"),
-        "2027-03-28T06:00:00Z"
+        "2027-03-28T06:00:00Z",
+        "09:00"
     )]
     #[case::tomorrow_across_fall_back(
         "2026-10-24T23:30",
         on(PresetDay::Tomorrow, "09:00"),
-        "2026-10-25T07:00:00Z"
+        "2026-10-25T07:00:00Z",
+        "09:00"
     )]
     // 03:30 does not exist that day; the clock already reads 04:30 then.
     #[case::skipped_time(
         "2027-03-28T00:30",
         on(PresetDay::Today, "03:30"),
-        "2027-03-28T01:30:00Z"
+        "2027-03-28T01:30:00Z",
+        "04:30"
     )]
     // 03:30 happens twice; the first one, still in summer time, wins.
     #[case::repeated_time(
         "2026-10-25T00:30",
         on(PresetDay::Today, "03:30"),
-        "2026-10-25T00:30:00Z"
+        "2026-10-25T00:30:00Z",
+        "03:30"
     )]
     // Durations are elapsed time, whatever the clock does.
-    #[case::duration_across_spring_forward("2027-03-28T01:30", after(180), "2027-03-28T02:30:00Z")]
+    #[case::duration_across_spring_forward(
+        "2027-03-28T01:30",
+        after(180),
+        "2027-03-28T02:30:00Z",
+        "05:30"
+    )]
     fn set_times_keep_their_local_time_across_daylight_saving(
         #[case] now: &str,
         #[case] preset: SnoozePreset,
         #[case] expected: &str,
+        #[case] when: &str,
     ) {
         let option = assert_some!(resolve(preset, &at(now, RIGA)));
         assert_eq!(option.until, ts(expected));
+        assert_eq!(option.when, when);
     }
 
-    #[test]
-    fn a_duration_across_spring_forward_shows_the_new_clock_time() {
-        let option = assert_some!(resolve(after(180), &at("2027-03-28T01:30", RIGA)));
-        assert_eq!(
-            (option.label.as_str(), option.when.as_str()),
-            ("In 3 hours", "05:30")
-        );
-    }
-
-    #[test]
-    fn picking_a_duration_starts_it_at_the_pick() {
-        let shown = resolve_all(&DEFAULT_PRESETS, &at("2026-12-09T10:00", RIGA));
-        let later = at("2026-12-09T10:05", RIGA);
-        let picked = assert_some!(pick(&shown, "after:60", &DEFAULT_PRESETS, &later));
-        assert_eq!(picked.until, ts("2026-12-09T09:05:00Z"));
-    }
-
-    #[test]
-    fn picking_a_set_time_keeps_the_wake_the_menu_showed() {
-        // Drawn before midnight, picked after: still the Thursday morning shown.
-        let shown = resolve_all(&DEFAULT_PRESETS, &at("2026-12-09T23:59", RIGA));
-        let after_midnight = at("2026-12-10T00:01", RIGA);
-        let picked = assert_some!(pick(
-            &shown,
-            "at:tomorrow:09:00",
-            &DEFAULT_PRESETS,
-            &after_midnight
-        ));
-        assert_eq!(picked.until, ts("2026-12-10T07:00:00Z"));
-    }
-
-    #[test]
-    fn picking_a_set_time_that_has_passed_gives_nothing() {
-        let shown = resolve_all(&DEFAULT_PRESETS, &at("2026-12-09T17:59", RIGA));
-        let too_late = at("2026-12-09T18:01", RIGA);
-        assert_none!(pick(&shown, "at:today:18:00", &DEFAULT_PRESETS, &too_late));
+    #[rstest]
+    #[case::duration_starts_at_pick(
+        "2026-12-09T10:00",
+        "2026-12-09T10:05",
+        "after:60",
+        Some("2026-12-09T09:05:00Z")
+    )]
+    // Drawn before midnight, picked after: still the Thursday morning shown.
+    #[case::set_time_keeps_shown_wake(
+        "2026-12-09T23:59",
+        "2026-12-10T00:01",
+        "at:tomorrow:09:00",
+        Some("2026-12-10T07:00:00Z")
+    )]
+    #[case::passed_set_time_gives_nothing(
+        "2026-12-09T17:59",
+        "2026-12-09T18:01",
+        "at:today:18:00",
+        None
+    )]
+    fn pick_resolves_durations_fresh_and_keeps_live_set_times(
+        #[case] drawn_at: &str,
+        #[case] picked_at: &str,
+        #[case] id: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        let shown = resolve_all(&DEFAULT_PRESETS, &at(drawn_at, RIGA));
+        let picked = pick(&shown, id, &DEFAULT_PRESETS, &at(picked_at, RIGA));
+        assert_eq!(picked.map(|option| option.until), expected.map(ts));
     }
 
     #[test]

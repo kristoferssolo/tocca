@@ -492,10 +492,10 @@ async fn wait_for_refresh(mut rx: watch::Receiver<Option<RefreshResult>>) -> Res
 mod tests {
     use super::*;
     use crate::{
+        bench,
         domain::{
-            ChannelKind, Checks, Context, Discussion, Message, Person, Placement, PrRole, PrState,
-            PullRequest, Relations, ReviewDecision, SlackThread, Staging, StatusCategory, ThreadId,
-            Ticket, TicketKey,
+            Checks, Context, Discussion, Message, Person, Placement, PrRole, PrState, PullRequest,
+            Relations, ReviewDecision, Staging, StatusCategory, ThreadId, Ticket, TicketKey,
         },
         store::Store,
         sync::{ContextSource, PullRequestRef, SourceFetch, SyncService, TicketFetcher},
@@ -1060,31 +1060,10 @@ mod tests {
     }
 
     fn bench_slack(base_ts: Timestamp) -> SourceFetch {
-        let contexts = (1_u32..=200)
+        let contexts = (1..=200)
             .map(|idx| {
-                Context::Slack(SlackThread {
-                    skipped: 0,
-                    channel_id: format!("C01OPS{idx:03}"),
-                    channel_name: "backend-ops".to_owned(),
-                    kind: ChannelKind::Channel,
-                    thread_ts: format!("171257{idx:04}.000100"),
-                    permalink: format!(
-                        "https://slack.example.test/archives/C01OPS{idx:03}/p171257{idx:04}000100"
-                    ),
-                    messages: (1_u32..=3)
-                        .map(|msg| Message {
-                            author: Person {
-                                id: format!("U{msg:04}"),
-                                name: format!("Teammate {msg}"),
-                            },
-                            from_me: msg == 2,
-                            text: format!("Rollout status OPS-{idx} msg {msg}"),
-                            at: base_ts,
-                            url: None,
-                            mentions_me: false,
-                        })
-                        .collect(),
-                    ticket: TicketKey::parse(&format!("OPS-{idx}")),
+                bench::slack(idx, base_ts, |msg| {
+                    format!("Rollout status OPS-{idx} msg {msg}")
                 })
             })
             .collect();
@@ -1092,17 +1071,6 @@ mod tests {
             .map(|idx| PullRequestRef::new("acme/backend-service", idx))
             .collect();
         SourceFetch::with_shared_prs(contexts, shared_prs)
-    }
-
-    fn print_refresh_stats(label: &str, mut samples: Vec<Duration>) {
-        samples.sort_unstable();
-        let count = u32::try_from(samples.len()).expect("fits u32");
-        let total_ms: f64 = samples.iter().map(|d| d.as_secs_f64() * 1000.0).sum();
-        let min_ms = samples[0].as_secs_f64() * 1000.0;
-        let p50_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
-        let p95_ms = samples[samples.len().saturating_mul(95) / 100].as_secs_f64() * 1000.0;
-        let mean_ms = total_ms / f64::from(count);
-        println!("{label}: min={min_ms:.3} p50={p50_ms:.3} p95={p95_ms:.3} mean={mean_ms:.3}");
     }
 
     #[tokio::test]
@@ -1178,7 +1146,7 @@ mod tests {
         }
 
         println!("BENCHMARK_REFRESH_3_SOURCES_500_CONTEXTS contexts=500 shared_prs=30");
-        print_refresh_stats("refresh_changed_ms", changed_samples);
-        print_refresh_stats("refresh_unchanged_ms", unchanged_samples);
+        bench::print_stats("refresh_changed_ms", changed_samples);
+        bench::print_stats("refresh_unchanged_ms", unchanged_samples);
     }
 }
