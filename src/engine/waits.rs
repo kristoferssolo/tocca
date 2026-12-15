@@ -1,14 +1,12 @@
 //! Work items the user put in Waiting by hand, and the questions that
 //! suggest doing so. The rules are in the [`crate::engine`] docs.
 
-use crate::{
-    domain::{
-        Action, Checks, Context, PrRole, PrState, ReviewDecision, StatusCategory, ThreadContext,
-        ThreadState, Turn, Wait, Waiting,
-    },
-    engine::others_activity_at,
+use crate::domain::{
+    Action, Checks, Context, PrRole, PrState, ReviewDecision, StatusCategory, ThreadContext,
+    ThreadState, Turn, Wait, Waiting,
 };
 use jiff::Timestamp;
+use std::fmt::Write;
 
 /// What asks the user in a work item, sorted, for [`Wait::baseline`].
 ///
@@ -19,11 +17,18 @@ use jiff::Timestamp;
 #[must_use]
 pub fn wait_signals(contexts: &[ThreadContext], actions: &[Action]) -> Vec<String> {
     let mut signals = Vec::new();
+    let mut key_buf = String::new();
     for entry in contexts {
-        let key = entry.context.key();
+        key_buf.clear();
+        let mut signal = |kind: &str| {
+            if key_buf.is_empty() {
+                entry.context.write_key(&mut key_buf);
+            }
+            signals.push(format!("{key_buf} {kind}"));
+        };
         match entry.turn {
-            Turn::Mine => signals.push(format!("{key} mine")),
-            Turn::New => signals.push(format!("{key} new")),
+            Turn::Mine => signal("mine"),
+            Turn::New => signal("new"),
             Turn::Theirs | Turn::Done => {}
         }
         let Context::PullRequest(pr) = &entry.context else {
@@ -33,11 +38,11 @@ pub fn wait_signals(contexts: &[ThreadContext], actions: &[Action]) -> Vec<Strin
             continue;
         }
         if pr.checks == Checks::Failing {
-            signals.push(format!("{key} checks failing"));
+            signal("checks failing");
         }
         match pr.review {
-            ReviewDecision::Approved => signals.push(format!("{key} approved")),
-            ReviewDecision::ChangesRequested => signals.push(format!("{key} changes requested")),
+            ReviewDecision::Approved => signal("approved"),
+            ReviewDecision::ChangesRequested => signal("changes requested"),
             ReviewDecision::Pending => {}
         }
     }
@@ -46,8 +51,14 @@ pub fn wait_signals(contexts: &[ThreadContext], actions: &[Action]) -> Vec<Strin
             Action::TransitionTicket { key, to_status } => format!("move {key} to {to_status}"),
             Action::ShareForReview { repo, number } => format!("share {repo}#{number}"),
             Action::ShareStack { repo, numbers } => {
-                let numbers = numbers.iter().map(u64::to_string).collect::<Vec<_>>();
-                format!("share {repo}#{}", numbers.join(","))
+                let mut out = format!("share {repo}#");
+                for (index, number) in numbers.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    let _ = write!(out, "{number}");
+                }
+                out
             }
         });
     }
@@ -64,11 +75,13 @@ pub(super) fn with_wait(
     wait: Option<&Wait>,
     contexts: &[ThreadContext],
     actions: &[Action],
+    latest_others: Option<Timestamp>,
     now: Timestamp,
 ) -> (ThreadState, Option<Waiting>) {
     let waiting = wait
         .filter(|wait| {
-            !matches!(derived, ThreadState::Settled { .. }) && wait_holds(wait, contexts, actions)
+            !matches!(derived, ThreadState::Settled { .. })
+                && wait_holds(wait, contexts, actions, latest_others)
         })
         .map(|wait| Waiting {
             at: wait.at,
@@ -87,10 +100,13 @@ pub(super) fn with_wait(
 
 /// Whether `wait` still holds: nobody else wrote or reviewed in the item
 /// since it was set, and nothing asks the user that did not then
-fn wait_holds(wait: &Wait, contexts: &[ThreadContext], actions: &[Action]) -> bool {
-    let answered = contexts
-        .iter()
-        .any(|entry| others_activity_at(&entry.context).is_some_and(|activity| activity > wait.at));
+fn wait_holds(
+    wait: &Wait,
+    contexts: &[ThreadContext],
+    actions: &[Action],
+    latest_others: Option<Timestamp>,
+) -> bool {
+    let answered = latest_others.is_some_and(|activity| activity > wait.at);
     !answered
         && wait_signals(contexts, actions)
             .iter()
@@ -101,7 +117,10 @@ fn wait_holds(wait: &Wait, contexts: &[ThreadContext], actions: &[Action]) -> bo
 /// item asks nothing of the user beyond its own ongoing work, and the user's
 /// latest message in a conversation is its last word, ends in a question
 /// mark, and is newer than anything someone else wrote in the item
-pub(super) fn unanswered_question(contexts: &[ThreadContext]) -> Option<Timestamp> {
+pub(super) fn unanswered_question(
+    contexts: &[ThreadContext],
+    latest_others: Option<Timestamp>,
+) -> Option<Timestamp> {
     let only_own_work = contexts.iter().all(|entry| {
         entry.ask.is_none()
             && match entry.turn {
@@ -127,9 +146,7 @@ pub(super) fn unanswered_question(contexts: &[ThreadContext]) -> Option<Timestam
                 .map(|message| message.at)
         })
         .max()?;
-    let answered = contexts
-        .iter()
-        .any(|entry| others_activity_at(&entry.context).is_some_and(|activity| activity >= asked));
+    let answered = latest_others.is_some_and(|activity| activity >= asked);
     (!answered).then_some(asked)
 }
 

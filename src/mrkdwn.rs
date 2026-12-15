@@ -62,31 +62,15 @@ pub enum Span {
 #[must_use]
 pub fn parse(text: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
-    if !text.contains("```") {
-        push_plain_part(&mut blocks, text);
-        trim_trailing_gap(&mut blocks);
-        return blocks;
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("```")
+        && let Some((code, tail)) = after.split_once("```")
+    {
+        push_plain_part(&mut blocks, before);
+        push_code_part(&mut blocks, code);
+        rest = tail;
     }
-    let mut fences = text
-        .match_indices("```")
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    if !fences.len().is_multiple_of(2) {
-        fences.pop();
-    }
-    let mut cursor = 0;
-    let mut in_code = false;
-    for fence in fences {
-        let part = text.get(cursor..fence).unwrap_or_default();
-        if in_code {
-            push_code_part(&mut blocks, part);
-        } else {
-            push_plain_part(&mut blocks, part);
-        }
-        cursor = fence.saturating_add(3);
-        in_code = !in_code;
-    }
-    push_plain_part(&mut blocks, text.get(cursor..).unwrap_or_default());
+    push_plain_part(&mut blocks, rest);
     trim_trailing_gap(&mut blocks);
     blocks
 }
@@ -94,7 +78,12 @@ pub fn parse(text: &str) -> Vec<Block> {
 /// The message as one line of plain text, for titles.
 #[must_use]
 pub fn plain(text: &str) -> String {
-    let mut out = String::new();
+    if !text.contains(['\n', '`', '<', '*', '_', '~', '&'])
+        && list_item(text.trim_start(), false).is_none()
+    {
+        return text.trim().to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
     let mut line = String::new();
     for block in parse(text) {
         line.clear();
@@ -179,7 +168,9 @@ fn line_block(line: &str) -> Block {
     if let Some(quoted) = line.strip_prefix("&gt;") {
         return Block::Quote(spans(quoted.trim_start()));
     }
-    if let [Span::Attachment { id, label }] = spans(line.trim()).as_slice() {
+    if line.contains("<attachment:")
+        && let [Span::Attachment { id, label }] = spans(line.trim()).as_slice()
+    {
         return Block::Attachment {
             id: id.clone(),
             label: label.clone(),
@@ -404,6 +395,23 @@ fn flush_slice(pending: &str, style: Style, out: &mut Vec<Span>) {
         text: unescape(pending),
         style,
     });
+}
+
+/// Escapes text shared by the Jira, GitHub and Slack converters
+#[cfg(any(feature = "jira", feature = "github", feature = "slack"))]
+pub(crate) fn push_escaped(out: &mut String, text: &str) {
+    let mut rest = text;
+    while let Some(index) = rest.find(['&', '<', '>']) {
+        let (prefix, tail) = rest.split_at(index);
+        out.push_str(prefix);
+        out.push_str(match tail.as_bytes().first() {
+            Some(b'&') => "&amp;",
+            Some(b'<') => "&lt;",
+            _ => "&gt;",
+        });
+        rest = tail.get(1..).unwrap_or_default();
+    }
+    out.push_str(rest);
 }
 
 fn unescape(text: &str) -> String {

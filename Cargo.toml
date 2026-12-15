@@ -24,7 +24,7 @@ reqwest = { version = "0.13", default-features = false, features = [
   "rustls",
 ], optional = true }
 serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = { version = "1.0", features = ["raw_value"], optional = true }
+serde_json = "1.0"
 serde_path_to_error = { version = "0.1", optional = true }
 sqlx = { version = "0.9", default-features = false, features = [
   "macros",
@@ -78,10 +78,10 @@ server = [
   "sync",
 ]
 # Server-only modules. Each one turns on its own optional dependencies.
-store = ["dep:serde_json", "dep:sqlx", "dep:thiserror", "dep:tokio"]
-github = ["dep:pulldown-cmark", "dep:reqwest", "dep:serde_json", "dep:thiserror"]
-jira = ["dep:reqwest", "dep:serde_json", "dep:thiserror"]
-standup = ["dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio"]
+store = ["dep:sqlx", "dep:thiserror", "dep:tokio"]
+github = ["dep:pulldown-cmark", "dep:reqwest", "serde_json/raw_value", "dep:thiserror"]
+jira = ["dep:reqwest", "serde_json/raw_value", "dep:thiserror"]
+standup = ["dep:regex", "dep:thiserror", "dep:tokio"]
 config = [
   "dep:rpassword",
   "dep:serde_path_to_error",
@@ -91,7 +91,7 @@ config = [
   "dep:url",
   "dep:zeroize",
 ]
-slack = ["dep:reqwest", "dep:serde_json", "dep:thiserror", "dep:tokio"]
+slack = ["dep:reqwest", "dep:thiserror", "dep:tokio"]
 sync = ["store", "dep:thiserror", "dep:tokio", "tokio/rt", "tokio/sync"]
 
 [lints.clippy]

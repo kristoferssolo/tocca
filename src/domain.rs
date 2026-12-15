@@ -42,7 +42,7 @@ impl TicketKey {
     /// the same shape as a key.
     #[must_use]
     pub fn find_in(text: &str, projects: &[&str]) -> Option<Self> {
-        if projects.is_empty() {
+        if projects.is_empty() || !text.contains('-') {
             return None;
         }
         for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {

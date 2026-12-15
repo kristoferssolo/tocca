@@ -789,120 +789,12 @@ fn is_merged_dm_key(key: &str) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        domain::{
-            ChannelKind, Checks, Discussion, Message, Person, PrRole, PrState, Relations,
-            ReviewDecision, SlackThread, Staging, StatusCategory, Ticket, TicketKey,
-        },
+        bench,
+        domain::{Checks, PrState, TicketKey},
         engine::wait_signals,
     };
     use claims::assert_ok;
-    use std::{
-        hint::black_box,
-        time::{Duration, Instant},
-    };
-
-    fn bench_ticket(idx: u32, at: Timestamp) -> Context {
-        Context::Ticket(Ticket {
-            key: TicketKey::parse(&format!("OPS-{idx}")).expect("valid ticket key"),
-            summary: format!("Harden background sync retry queue and metrics batch #{idx}"),
-            status: "In Progress".to_owned(),
-            category: StatusCategory::InProgress,
-            url: format!("https://jira.example.test/browse/OPS-{idx}"),
-            updated_at: at,
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        })
-    }
-
-    fn bench_pr(repo: &str, idx: u64, at: Timestamp) -> Context {
-        let unanswered = (1_u32..=2)
-            .map(|comment| Message {
-                author: Person {
-                    id: format!("rev-{comment}"),
-                    name: format!("Reviewer {comment}"),
-                },
-                from_me: false,
-                text: format!(
-                    "Should we cap retries when the upstream returns 429 on attempt {comment}?"
-                ),
-                at,
-                url: Some(format!(
-                    "https://github.example.test/{repo}/pull/{idx}#r{comment}"
-                )),
-                mentions_me: false,
-            })
-            .collect();
-        Context::PullRequest(PullRequest {
-            repo: repo.to_owned(),
-            number: idx,
-            title: format!("OPS-{idx}: Tighten idempotency checks for webhook ingest"),
-            url: format!("https://github.example.test/{repo}/pull/{idx}"),
-            description: String::new(),
-            author: Person {
-                id: format!("dev-{idx}"),
-                name: format!("Developer {idx}"),
-            },
-            role: if idx.is_multiple_of(2) {
-                PrRole::Author
-            } else {
-                PrRole::Reviewer { requested: true }
-            },
-            state: PrState::Open,
-            checks: Checks::Passing,
-            review: ReviewDecision::Pending,
-            unanswered,
-            reviewed_at: None,
-            ticket: TicketKey::parse(&format!("OPS-{idx}")),
-            updated_at: at,
-            merged_at: None,
-            head_branch: String::new(),
-            base_branch: String::new(),
-            staging: Staging::Untracked,
-        })
-    }
-
-    fn bench_slack(idx: u32, at: Timestamp) -> Context {
-        let messages = (1_u32..=3)
-            .map(|msg| Message {
-                author: Person {
-                    id: format!("U{msg:04}"),
-                    name: format!("Teammate {msg}"),
-                },
-                from_me: msg == 2,
-                text: format!(
-                    "Checking on rollout status for OPS-{idx} message {msg}, logs look steady."
-                ),
-                at,
-                url: None,
-                mentions_me: false,
-            })
-            .collect();
-        Context::Slack(SlackThread {
-            skipped: 0,
-            channel_id: format!("C01OPS{idx:03}"),
-            channel_name: "backend-ops".to_owned(),
-            kind: ChannelKind::Channel,
-            thread_ts: format!("171257{idx:04}.000100"),
-            permalink: format!(
-                "https://slack.example.test/archives/C01OPS{idx:03}/p171257{idx:04}000100"
-            ),
-            messages,
-            ticket: TicketKey::parse(&format!("OPS-{idx}")),
-        })
-    }
-
-    fn print_bench_stats(label: &str, mut samples: Vec<Duration>) {
-        samples.sort_unstable();
-        let count = u32::try_from(samples.len()).expect("sample count fits u32");
-        let total_ms: f64 = samples.iter().map(|d| d.as_secs_f64() * 1000.0).sum();
-        let min_ms = samples[0].as_secs_f64() * 1000.0;
-        let p50_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
-        let p95_ms = samples[samples.len().saturating_mul(95) / 100].as_secs_f64() * 1000.0;
-        let mean_ms = total_ms / f64::from(count);
-        println!("{label}: min={min_ms:.3} p50={p50_ms:.3} p95={p95_ms:.3} mean={mean_ms:.3}");
-    }
+    use std::{hint::black_box, time::Instant};
 
     #[test]
     #[ignore = "manual performance benchmark"]
@@ -912,9 +804,16 @@ mod tests {
 
         let base_ts: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         let mut contexts = Vec::with_capacity(500);
-        contexts.extend((1_u32..=150).map(|i| bench_ticket(i, base_ts)));
-        contexts.extend((1_u64..=150).map(|i| bench_pr("acme/backend-service", i, base_ts)));
-        contexts.extend((1_u32..=200).map(|i| bench_slack(i, base_ts)));
+        contexts.extend((1_u32..=150).map(|i| Context::Ticket(bench::ticket(i, base_ts))));
+        contexts.extend(
+            (1_u64..=150)
+                .map(|i| Context::PullRequest(bench::pull_request(bench::REPO, i, 2, base_ts))),
+        );
+        contexts.extend((1_u32..=200).map(|i| {
+            bench::slack(i, base_ts, |msg| {
+                format!("Checking on rollout status for OPS-{i} message {msg}, logs look steady.")
+            })
+        }));
         assert_eq!(contexts.len(), 500);
 
         let mut inputs = CachedInputs {
@@ -977,8 +876,8 @@ mod tests {
         let read_ns = read_start.elapsed().as_secs_f64() * 1e9 / 10_000.0;
 
         println!("BENCHMARK_SYNC_REBUILD_500_CONTEXTS contexts=500 threads=200");
-        print_bench_stats("rebuild_only_ms", rebuild_only);
-        print_bench_stats("rebuild_and_publish_ms", rebuild_and_publish);
+        bench::print_stats("rebuild_only_ms", rebuild_only);
+        bench::print_stats("rebuild_and_publish_ms", rebuild_and_publish);
         println!("snapshot_arc_read_ns: mean={read_ns:.1}");
     }
 
@@ -986,7 +885,7 @@ mod tests {
     fn a_lapsed_wait_stays_lapsed_when_the_item_changes_back_before_pruning() {
         let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         let draft = |checks| {
-            let mut context = bench_pr("acme/api", 2, now);
+            let mut context = Context::PullRequest(bench::pull_request("acme/api", 2, 2, now));
             if let Context::PullRequest(pr) = &mut context {
                 pr.state = PrState::Draft;
                 pr.unanswered.clear();
@@ -1046,7 +945,10 @@ mod tests {
     fn rebuild_reuses_arc_pointers_for_unchanged_threads() {
         let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         let mut inputs = CachedInputs {
-            contexts: vec![bench_ticket(1, now), bench_ticket(2, now)],
+            contexts: vec![
+                Context::Ticket(bench::ticket(1, now)),
+                Context::Ticket(bench::ticket(2, now)),
+            ],
             marks: HashMap::new(),
             waits: HashMap::new(),
             lapsed_waits: Vec::new(),

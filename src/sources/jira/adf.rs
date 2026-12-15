@@ -13,7 +13,7 @@
 //! media. Media that matches nothing shows its `alt` text, usually the file
 //! name, as `[name]`, or `[attachment]` without one.
 
-use crate::domain::Attachment;
+use crate::{domain::Attachment, mrkdwn::push_escaped};
 use jiff::Timestamp;
 use serde_json::Value;
 use std::{
@@ -416,27 +416,6 @@ fn push_plain(node: &Value, out: &mut String) {
     for child in children(node) {
         push_plain(child, out);
     }
-}
-
-fn push_escaped(out: &mut String, text: &str) {
-    let mut rest = text;
-    while let Some(pos) = rest.find(['&', '<', '>']) {
-        out.push_str(rest.get(..pos).unwrap_or_default());
-        let after = rest.get(pos..).unwrap_or_default();
-        if let Some(tail) = after.strip_prefix('&') {
-            out.push_str("&amp;");
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix('<') {
-            out.push_str("&lt;");
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix('>') {
-            out.push_str("&gt;");
-            rest = tail;
-        } else {
-            break;
-        }
-    }
-    out.push_str(rest);
 }
 
 #[cfg(test)]

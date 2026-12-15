@@ -7,6 +7,7 @@
 //! breaks in descriptions, so they stay line breaks. Text is escaped, so `&`,
 //! `<`, and `>` read as written.
 
+use crate::mrkdwn::push_escaped;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 /// The description `markdown` as mrkdwn, with an empty line between blocks.
@@ -228,27 +229,6 @@ impl Writer {
         }
         kept.join("\n")
     }
-}
-
-fn push_escaped(out: &mut String, text: &str) {
-    let mut rest = text;
-    while let Some(pos) = rest.find(['&', '<', '>']) {
-        out.push_str(rest.get(..pos).unwrap_or_default());
-        let after = rest.get(pos..).unwrap_or_default();
-        if let Some(tail) = after.strip_prefix('&') {
-            out.push_str("&amp;");
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix('<') {
-            out.push_str("&lt;");
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix('>') {
-            out.push_str("&gt;");
-            rest = tail;
-        } else {
-            break;
-        }
-    }
-    out.push_str(rest);
 }
 
 #[cfg(test)]

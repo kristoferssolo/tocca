@@ -410,16 +410,8 @@ fn capitalize(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        domain::{
-            ChannelKind, Checks, Context, Discussion, Message, Person, PrRole, PrState,
-            PullRequest, Relations, ReviewDecision, SlackThread, Staging, StatusCategory, Ticket,
-            TicketKey,
-        },
-        store::Source,
-    };
+    use crate::{bench, store::Source};
     use claims::{assert_err, assert_ok, assert_some};
-    use jiff::Timestamp;
     use reqwest::Url;
     use rstest::{fixture, rstest};
     use serde_json::json;
@@ -721,109 +713,6 @@ mod tests {
         );
     }
 
-    fn bench_contexts_500() -> (Vec<Context>, Vec<Context>, Vec<Context>, Timestamp) {
-        let at: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
-        let jira = (1_u32..=150)
-            .map(|idx| {
-                Context::Ticket(Ticket {
-                    key: TicketKey::parse(&format!("OPS-{idx}")).expect("valid key"),
-                    summary: format!("Harden background sync retry queue batch #{idx}"),
-                    status: "In Progress".to_owned(),
-                    category: StatusCategory::InProgress,
-                    url: format!("https://jira.example.test/browse/OPS-{idx}"),
-                    updated_at: at,
-                    discussion: Discussion::default(),
-                    relations: Relations::default(),
-                    not_mine: false,
-                    unavailable: None,
-                })
-            })
-            .collect();
-        let github = (1_u64..=150)
-            .map(|idx| {
-                Context::PullRequest(PullRequest {
-                    repo: "acme/backend-service".to_owned(),
-                    number: idx,
-                    title: format!("OPS-{idx}: Tighten idempotency checks for webhook ingest"),
-                    url: format!("https://github.example.test/acme/backend-service/pull/{idx}"),
-                    description: String::new(),
-                    author: Person {
-                        id: format!("dev-{idx}"),
-                        name: format!("Developer {idx}"),
-                    },
-                    role: if idx.is_multiple_of(2) {
-                        PrRole::Author
-                    } else {
-                        PrRole::Reviewer { requested: true }
-                    },
-                    state: PrState::Open,
-                    checks: Checks::Passing,
-                    review: ReviewDecision::Pending,
-                    unanswered: vec![Message {
-                        author: Person {
-                            id: "rev-1".to_owned(),
-                            name: "Reviewer 1".to_owned(),
-                        },
-                        from_me: false,
-                        text: "Should we cap retries when upstream returns 429?".to_owned(),
-                        at,
-                        url: Some(format!(
-                            "https://github.example.test/acme/backend-service/pull/{idx}#r1"
-                        )),
-                        mentions_me: false,
-                    }],
-                    reviewed_at: None,
-                    ticket: TicketKey::parse(&format!("OPS-{idx}")),
-                    updated_at: at,
-                    merged_at: None,
-                    head_branch: String::new(),
-                    base_branch: String::new(),
-                    staging: Staging::Untracked,
-                })
-            })
-            .collect();
-        let slack = (1_u32..=200)
-            .map(|idx| {
-                Context::Slack(SlackThread {
-                    skipped: 0,
-                    channel_id: format!("C01OPS{idx:03}"),
-                    channel_name: "backend-ops".to_owned(),
-                    kind: ChannelKind::Channel,
-                    thread_ts: format!("171257{idx:04}.000100"),
-                    permalink: format!(
-                        "https://slack.example.test/archives/C01OPS{idx:03}/p171257{idx:04}000100"
-                    ),
-                    messages: (1_u32..=3)
-                        .map(|msg| Message {
-                            author: Person {
-                                id: format!("U{msg:04}"),
-                                name: format!("Teammate {msg}"),
-                            },
-                            from_me: msg == 2,
-                            text: format!("Rollout status for OPS-{idx} message {msg}"),
-                            at,
-                            url: None,
-                            mentions_me: false,
-                        })
-                        .collect(),
-                    ticket: TicketKey::parse(&format!("OPS-{idx}")),
-                })
-            })
-            .collect();
-        (jira, github, slack, at)
-    }
-
-    fn print_stats(label: &str, mut samples: Vec<Duration>) {
-        samples.sort_unstable();
-        let count = u32::try_from(samples.len()).expect("sample count fits u32");
-        let total_ms: f64 = samples.iter().map(|d| d.as_secs_f64() * 1000.0).sum();
-        let min_ms = samples[0].as_secs_f64() * 1000.0;
-        let p50_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
-        let p95_ms = samples[samples.len().saturating_mul(95) / 100].as_secs_f64() * 1000.0;
-        let mean_ms = total_ms / f64::from(count);
-        println!("{label}: min={min_ms:.3} p50={p50_ms:.3} p95={p95_ms:.3} mean={mean_ms:.3}");
-    }
-
     #[tokio::test]
     #[ignore = "manual performance benchmark"]
     async fn benchmark_startup_500_contexts() {
@@ -831,7 +720,7 @@ mod tests {
 
         let temp = assert_ok!(tempdir());
         let db_path = temp.path().join("tocca.sqlite3");
-        let (jira, github, slack, at) = bench_contexts_500();
+        let (jira, github, slack, at) = bench::contexts_500();
 
         {
             let store = assert_ok!(Store::open(&db_path).await);
@@ -913,11 +802,11 @@ mod tests {
         }
 
         println!("BENCHMARK_STARTUP_500_CONTEXTS contexts=500 notes=15 shared_prs=30");
-        print_stats("config_load_ms", config_load);
-        print_stats("store_open_ms", store_open);
-        print_stats("clients_build_shared_ms", clients_build);
-        print_stats("sync_build_load_and_snapshot_ms", sync_build);
-        print_stats("full_connect_ms", full_connect);
+        bench::print_stats("config_load_ms", config_load);
+        bench::print_stats("store_open_ms", store_open);
+        bench::print_stats("clients_build_shared_ms", clients_build);
+        bench::print_stats("sync_build_load_and_snapshot_ms", sync_build);
+        bench::print_stats("full_connect_ms", full_connect);
     }
 
     #[rstest]

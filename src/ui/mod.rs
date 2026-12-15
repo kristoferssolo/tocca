@@ -45,33 +45,32 @@ const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const SIDEBAR_MOTION_JS: Asset = asset!("/assets/sidebar-motion.js");
 const TOOLTIP_JS: Asset = asset!("/assets/tooltip.js");
 
-/// Where the webview keeps each item's tab order, by thread id.
-const LOAD_TAB_ORDER_SCRIPT: &str =
-    "return JSON.parse(localStorage.getItem('tocca.tab-order') ?? '{}');";
-const SAVE_TAB_ORDER_SCRIPT: &str =
-    "localStorage.setItem('tocca.tab-order', JSON.stringify(await dioxus.recv())); return true;";
+/// Webview `localStorage` keys for UI preferences that last across restarts.
+const TAB_ORDER_KEY: &str = "tocca.tab-order";
+const SHELVES_KEY: &str = "tocca.open-shelves";
+const PINS_KEY: &str = "tocca.pins";
+const PANELS_KEY: &str = "tocca.panels";
+const PRESETS_KEY: &str = "tocca.snooze-presets";
 
-/// Where the webview keeps the open [`Shelf`]s.
-const LOAD_SHELVES_SCRIPT: &str =
-    "return JSON.parse(localStorage.getItem('tocca.open-shelves') ?? '[]');";
-const SAVE_SHELVES_SCRIPT: &str =
-    "localStorage.setItem('tocca.open-shelves', JSON.stringify(await dioxus.recv())); return true;";
+/// Read preferences together but decode each separately so a malformed
+/// entry cannot reset the others.
+const LOAD_PREFS_SCRIPT: &str = "const prefs = {}; \
+    for (const key of await dioxus.recv()) { \
+        const value = localStorage.getItem(key); \
+        if (value !== null) prefs[key] = value; \
+    } return prefs;";
 
-/// Where the webview keeps the pinned items, by thread id.
-const LOAD_PINS_SCRIPT: &str = "return JSON.parse(localStorage.getItem('tocca.pins') ?? '[]');";
-const SAVE_PINS_SCRIPT: &str =
-    "localStorage.setItem('tocca.pins', JSON.stringify(await dioxus.recv())); return true;";
-
-/// Where the webview keeps which sidebars show.
-const LOAD_PANELS_SCRIPT: &str = "return JSON.parse(localStorage.getItem('tocca.panels'));";
-const SAVE_PANELS_SCRIPT: &str =
-    "localStorage.setItem('tocca.panels', JSON.stringify(await dioxus.recv())); return true;";
+const SAVE_STORAGE_SCRIPT: &str = "const [key, value] = await dioxus.recv(); \
+    localStorage.setItem(key, JSON.stringify(value)); return true;";
 
 /// Sends `true` each time the window narrows past the width where the
 /// sidebars stop fitting beside the outline, or widens past it again.
 const WATCH_WIDTH_SCRIPT: &str = "const wide = window.matchMedia('(width >= 1180px)'); \
     wide.addEventListener('change', () => dioxus.send(true)); \
     await new Promise(() => {});";
+
+/// Focuses the element whose id it receives once it renders.
+const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
 
 /// Scrolls the element whose id it receives into its scroller once it
 /// renders. The block, `start` or `nearest`, comes next: `start` keeps a
@@ -149,9 +148,15 @@ struct AppState {
     inbox: Signal<Inbox>,
     /// [`Inbox::mention_names`], apart so messages ignore other inbox changes
     mention_names: Memo<Vec<String>>,
+    /// [`Inbox::threads`], apart so sync-status-only updates reuse the same slice
+    threads: Memo<Arc<[Arc<Thread>]>>,
     /// The inbox's threads by section
     groups: Memo<Groups>,
-    /// The items the outline lists, as [`navigator::listed_ids`] gives them
+    /// The parsed search query, `None` when closed or blank
+    active_query: Memo<Option<SearchQuery>>,
+    /// The threads the outline lists, before the shelves
+    outline_threads: Memo<Vec<Arc<Thread>>>,
+    /// The ids of [`Self::outline_threads`]
     listed: Memo<HashSet<ThreadId>>,
     /// The items on screen, as [`navigator::visible_ids`] gives them
     visible: Memo<HashSet<ThreadId>>,
@@ -179,9 +184,9 @@ struct AppState {
     tab_orders: Signal<HashMap<ThreadId, Vec<String>>>,
     /// Start requests that are running or failed, by item
     starting: Signal<HashMap<ThreadId, Starting>>,
-    /// The context whose status is being saved, by [`view::context_key`]
+    /// The context whose status is being saved, by [`crate::domain::Context::key`]
     pending_status: Signal<Option<String>>,
-    /// Long descriptions the user unfolded, by [`view::context_key`]
+    /// Long descriptions the user unfolded, by [`crate::domain::Context::key`]
     unfolded: Signal<HashSet<String>>,
     section: Signal<Section>,
     /// The shelves the user opened, `None` until they load from the
@@ -224,25 +229,28 @@ struct Menu {
     /// Where it opened, in window coordinates
     x: f64,
     y: f64,
-    /// The contexts it acts on, by [`view::context_key`]
+    /// The contexts it acts on, by [`crate::domain::Context::key`]
     contexts: Vec<String>,
     /// They are unread, so the menu offers Mark read
     unread: bool,
 }
 
+/// The most recently updated inbox item, expanded on startup.
+fn initial_expanded(inbox: &Inbox) -> HashSet<ThreadId> {
+    inbox
+        .threads
+        .iter()
+        .filter(|thread| thread.state == ThreadState::Inbox)
+        .max_by_key(|thread| thread.updated_at)
+        .map(|thread| thread.id.clone())
+        .into_iter()
+        .collect()
+}
+
 /// Creates the shared state with the most recent inbox item expanded.
 fn use_app_state(inbox: Inbox) -> AppState {
     let settings = use_settings_state(inbox.needs_config);
-    let expanded = use_signal(|| {
-        inbox
-            .threads
-            .iter()
-            .filter(|thread| thread.state == ThreadState::Inbox)
-            .max_by_key(|thread| thread.updated_at)
-            .map(|thread| thread.id.clone())
-            .into_iter()
-            .collect::<HashSet<_>>()
-    });
+    let expanded = use_signal(|| initial_expanded(&inbox));
     let focus = use_signal(|| Focus::new(expanded.peek().iter().cloned()));
     let held = use_signal(HashSet::new);
     let pins = use_signal(|| None);
@@ -270,16 +278,24 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let standup = use_signal(|| Standup::Closed);
     let toast = use_signal(Toast::default);
     let unread_only = use_signal(|| false);
-    let listed = use_memo(move || {
-        let search = query.read();
-        navigator::listed_ids(Listing {
+    let active_query = use_memo(move || query.read().as_deref().and_then(SearchQuery::new));
+    let outline_threads = use_memo(move || {
+        let active_query = active_query.read();
+        navigator::outline_threads(Listing {
             threads: &threads.read(),
             groups: &groups.read(),
             section: section(),
-            query: search.as_deref().and_then(SearchQuery::new).as_ref(),
+            query: active_query.as_ref(),
             unread_only: unread_only(),
             held: &held.read(),
         })
+    });
+    let listed = use_memo(move || {
+        outline_threads
+            .read()
+            .iter()
+            .map(|thread| thread.id.clone())
+            .collect::<HashSet<_>>()
     });
     let visible = use_memo(move || {
         navigator::visible_ids(
@@ -298,7 +314,10 @@ fn use_app_state(inbox: Inbox) -> AppState {
     use_context_provider(|| AppState {
         inbox,
         mention_names,
+        threads,
         groups,
+        active_query,
+        outline_threads,
         listed,
         visible,
         expanded,
@@ -475,7 +494,7 @@ impl AppState {
             }
             pins.clone()
         };
-        save(SAVE_PINS_SCRIPT, stored);
+        save_storage(PINS_KEY, stored);
     }
 
     /// Shows or hides the sidebar `side` beside the outline and remembers
@@ -489,7 +508,7 @@ impl AppState {
             Side::Right => panels.right = !panels.right,
         }
         self.panels.set(Some(panels));
-        save(SAVE_PANELS_SCRIPT, panels);
+        save_storage(PANELS_KEY, panels);
     }
 
     /// Opens the sidebar `side` over the outline in a narrow window, or
@@ -513,11 +532,7 @@ impl AppState {
     fn order_tabs(mut self, id: ThreadId, order: Vec<String>) {
         self.tab_orders.write().insert(id, order);
         let orders = self.tab_orders.peek().clone();
-        spawn_forever(async move {
-            let eval = document::eval(SAVE_TAB_ORDER_SCRIPT);
-            let _ = eval.send(orders);
-            let _ = eval.join::<bool>().await;
-        });
+        save_storage(TAB_ORDER_KEY, orders);
     }
 
     /// Sets whose move a context is, or hands it back to tocca with `None`.
@@ -603,7 +618,7 @@ impl AppState {
                 .filter(|shelf| shelves.contains(shelf))
                 .collect::<Vec<_>>()
         };
-        save(SAVE_SHELVES_SCRIPT, stored);
+        save_storage(SHELVES_KEY, stored);
         true
     }
 
@@ -643,7 +658,7 @@ impl AppState {
             .iter()
             .filter(|thread| {
                 thread.contexts.iter().any(|context| {
-                    let key = view::context_key(&context.context);
+                    let key = context.context.key();
                     seen.iter().any(|(seen, _)| *seen == key)
                 })
             })
@@ -869,23 +884,38 @@ impl AppState {
     }
 }
 
-/// Saves `value` in the webview's storage with the script `script`.
-fn save(script: &'static str, value: impl serde::Serialize + 'static) {
+/// Starts a webview script with its first message.
+fn eval_with(script: &str, value: impl serde::Serialize) -> document::Eval {
+    let eval = document::eval(script);
+    let _ = eval.send(value);
+    eval
+}
+
+/// Let the script finish even if the caller disappears in the next render.
+fn send_eval(script: &'static str, value: impl serde::Serialize + 'static) {
     spawn_forever(async move {
-        let eval = document::eval(script);
-        let _ = eval.send(value);
-        let _ = eval.join::<bool>().await;
+        let _ = eval_with(script, value).join::<bool>().await;
+    });
+}
+
+/// Saves `value` in the webview's `localStorage` under `key`.
+fn save_storage(key: &'static str, value: impl serde::Serialize + 'static) {
+    send_eval(SAVE_STORAGE_SCRIPT, (key, value));
+}
+
+/// Move focus only while the caller is still mounted.
+fn focus_after_render(dom_id: impl AsRef<str> + 'static) {
+    spawn(async move {
+        let _ = eval_with(FOCUS_AFTER_RENDER_SCRIPT, dom_id.as_ref())
+            .join::<bool>()
+            .await;
     });
 }
 
 /// Scrolls the element with id `id` into view once it renders; `block` is
 /// `start` or `nearest`, as [`REVEAL_AFTER_RENDER_SCRIPT`] takes it.
 fn reveal(id: String, block: &'static str) {
-    spawn_forever(async move {
-        let eval = document::eval(REVEAL_AFTER_RENDER_SCRIPT);
-        let _ = eval.send((id, block));
-        let _ = eval.join::<bool>().await;
-    });
+    send_eval(REVEAL_AFTER_RENDER_SCRIPT, (id, block));
 }
 
 /// Which of two identical animation classes to show so that a change in
@@ -904,41 +934,42 @@ fn error_message(error: &ServerFnError) -> String {
     }
 }
 
+fn preference<T: serde::de::DeserializeOwned>(
+    prefs: &HashMap<String, String>,
+    key: &str,
+) -> Option<T> {
+    serde_json::from_str(prefs.get(key)?).ok()
+}
+
 #[component]
 fn Shell(inbox: Inbox) -> Element {
-    let state = use_app_state(inbox);
+    let mut state = use_app_state(inbox);
     use_future(move || async move {
-        let stored = document::eval(LOAD_TAB_ORDER_SCRIPT)
-            .join::<HashMap<ThreadId, Vec<String>>>()
+        let keys = [
+            TAB_ORDER_KEY,
+            SHELVES_KEY,
+            PINS_KEY,
+            PANELS_KEY,
+            PRESETS_KEY,
+        ];
+        let prefs = eval_with(LOAD_PREFS_SCRIPT, keys)
+            .join::<HashMap<String, String>>()
             .await
             .unwrap_or_default();
-        let mut tab_orders = state.tab_orders;
-        tab_orders.set(stored);
-    });
-    use_future(move || async move {
-        let stored = document::eval(LOAD_SHELVES_SCRIPT)
-            .join::<Vec<Shelf>>()
-            .await
-            .unwrap_or_default();
-        let mut shelves = state.shelves;
-        shelves.set(Some(stored.into_iter().collect()));
-    });
-    use_future(move || async move {
-        let stored = document::eval(LOAD_PINS_SCRIPT)
-            .join::<Vec<ThreadId>>()
-            .await
-            .unwrap_or_default();
-        let mut pins = state.pins;
-        pins.set(Some(navigator::sanitize_pins(stored)));
-    });
-    use_future(move || async move {
-        let stored = document::eval(LOAD_PANELS_SCRIPT)
-            .join::<Option<Panels>>()
-            .await
-            .ok()
-            .flatten();
-        let mut panels = state.panels;
-        panels.set(Some(stored.unwrap_or_default()));
+        state
+            .tab_orders
+            .set(preference(&prefs, TAB_ORDER_KEY).unwrap_or_default());
+        state
+            .shelves
+            .set(Some(preference(&prefs, SHELVES_KEY).unwrap_or_default()));
+        let pins = preference(&prefs, PINS_KEY).unwrap_or_default();
+        state.pins.set(Some(navigator::sanitize_pins(pins)));
+        state
+            .panels
+            .set(Some(preference(&prefs, PANELS_KEY).unwrap_or_default()));
+        if let Some(stored) = preference(&prefs, PRESETS_KEY) {
+            state.snooze_presets.set(presets::sanitize(stored));
+        }
     });
     // A drawer left open would come back over the outline the next time the
     // window narrows, so crossing the width closes it.
@@ -949,19 +980,7 @@ fn Shell(inbox: Inbox) -> Element {
         }
     });
     use_future(move || async move {
-        let stored = document::eval(snooze::LOAD_PRESETS_SCRIPT)
-            .join::<Option<Vec<SnoozePreset>>>()
-            .await
-            .ok()
-            .flatten();
-        if let Some(stored) = stored {
-            let mut snooze_presets = state.snooze_presets;
-            snooze_presets.set(presets::sanitize(stored));
-        }
-    });
-    use_future(move || async move {
-        let mut eval = document::eval(SETTINGS_SHORTCUT_SCRIPT);
-        let _ = eval.send(SETTINGS_SHORTCUTS.1);
+        let mut eval = eval_with(SETTINGS_SHORTCUT_SCRIPT, SETTINGS_SHORTCUTS.1);
         while eval.recv::<bool>().await.is_ok() {
             state.settings.show(None);
         }
@@ -1061,125 +1080,14 @@ fn Desk(covered: bool) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        api::SourceStatus,
-        domain::{
-            Checks, Context, Discussion, Message, Person, PrRole, PrState, PullRequest, Relations,
-            ReviewDecision, Staging, StatusCategory, Thread, ThreadContext, Ticket, TicketKey,
-            Turn,
-        },
-    };
+    use crate::{api::SourceStatus, bench};
     use claims::assert_ok;
     use dioxus::core::{Mutation, Mutations};
-    use jiff::SignedDuration;
     use rstest::rstest;
     use std::{
         sync::Arc,
         time::{Duration, Instant},
     };
-
-    fn bench_threads(title_suffix: &str) -> Vec<Arc<Thread>> {
-        let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
-        (1_u32..=200)
-            .map(|idx| {
-                let key = TicketKey::parse(&format!("OPS-{idx}")).expect("valid key");
-                let at = assert_ok!(now.checked_sub(SignedDuration::from_mins(i64::from(idx))));
-                let state = match idx % 4 {
-                    0 => ThreadState::Inbox,
-                    1 => ThreadState::Waiting,
-                    2 => ThreadState::Snoozed {
-                        until: assert_ok!(Timestamp::from_second(
-                            now.as_second()
-                                .saturating_add(i64::from(idx).saturating_mul(60))
-                        )),
-                    },
-                    _ => ThreadState::Settled { at },
-                };
-                let title = if idx == 4 {
-                    format!("Harden background sync retry queue {title_suffix} #{idx}")
-                } else {
-                    format!("Harden background sync retry queue #{idx}")
-                };
-                Arc::new(Thread {
-                    id: ThreadId::for_ticket(&key),
-                    title,
-                    project: Some("backend-service".to_owned()),
-                    contexts: vec![
-                        ThreadContext {
-                            context: Context::Ticket(Ticket {
-                                key: key.clone(),
-                                summary: format!("Summary #{idx}"),
-                                status: "In Progress".to_owned(),
-                                category: StatusCategory::InProgress,
-                                url: format!("https://jira.example.test/browse/OPS-{idx}"),
-                                updated_at: at,
-                                discussion: Discussion::default(),
-                                relations: Relations::default(),
-                                not_mine: false,
-                                unavailable: None,
-                            }),
-                            turn: Turn::Mine,
-                            manual: None,
-                            ask: None,
-                            placed: None,
-                            unread: None,
-                        },
-                        ThreadContext {
-                            context: Context::PullRequest(PullRequest {
-                                repo: "acme/backend-service".to_owned(),
-                                number: u64::from(idx),
-                                title: format!("OPS-{idx}: Fix retry"),
-                                url: format!(
-                                    "https://github.example.test/acme/backend-service/pull/{idx}"
-                                ),
-                                description: String::new(),
-                                author: Person {
-                                    id: format!("dev-{idx}"),
-                                    name: format!("Developer {idx}"),
-                                },
-                                role: PrRole::Author,
-                                state: PrState::Open,
-                                checks: Checks::Passing,
-                                review: ReviewDecision::Pending,
-                                unanswered: vec![Message {
-                                    author: Person {
-                                        id: "rev-1".to_owned(),
-                                        name: "Reviewer".to_owned(),
-                                    },
-                                    from_me: false,
-                                    text: "Looks good, one question on retry budget.".to_owned(),
-                                    at,
-                                    url: None,
-                                    mentions_me: false,
-                                }],
-                                reviewed_at: None,
-                                ticket: Some(key.clone()),
-                                updated_at: at,
-                                merged_at: None,
-                                head_branch: String::new(),
-                                base_branch: String::new(),
-                                staging: Staging::Untracked,
-                            }),
-                            turn: Turn::Mine,
-                            manual: None,
-                            ask: None,
-                            placed: None,
-                            unread: None,
-                        },
-                    ],
-                    state,
-                    actions: vec![Action::TransitionTicket {
-                        key,
-                        to_status: "In review".to_owned(),
-                    }],
-                    automatic: Vec::new(),
-                    waiting: None,
-                    asked: None,
-                    updated_at: at,
-                })
-            })
-            .collect()
-    }
 
     fn bench_inbox(revision: u64, threads: Arc<[Arc<Thread>]>) -> Inbox {
         let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
@@ -1254,7 +1162,7 @@ mod tests {
     #[test]
     fn opening_shelves_lists_them_below_my_work_and_pages_settled() {
         let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
-        let threads: Arc<[Arc<Thread>]> = bench_threads("v1").into();
+        let threads: Arc<[Arc<Thread>]> = bench::threads().into();
         let title_in = |state: fn(ThreadState) -> bool| -> HashSet<String> {
             threads
                 .iter()
@@ -1517,7 +1425,7 @@ mod tests {
 
     #[test]
     fn showing_a_settled_item_past_the_first_page_lists_its_page() {
-        let threads = bench_threads("v1")
+        let threads = bench::threads()
             .iter()
             .map(|thread| (**thread).clone())
             .collect::<Vec<_>>();
@@ -1694,7 +1602,7 @@ mod tests {
     #[test]
     fn receive_ignores_same_or_older_revisions_and_updates_newer() {
         let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
-        let base_threads: Arc<[Arc<Thread>]> = bench_threads("v1").into();
+        let base_threads: Arc<[Arc<Thread>]> = bench::threads().into();
         let initial = bench_inbox(2, Arc::clone(&base_threads));
         let mut vdom = VirtualDom::new_with_props(
             TestHarness,
@@ -1729,7 +1637,7 @@ mod tests {
         const ITERATIONS: usize = 50;
 
         let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
-        let base_threads: Arc<[Arc<Thread>]> = bench_threads("v1").into();
+        let base_threads: Arc<[Arc<Thread>]> = bench::threads().into();
         let initial = bench_inbox(1, Arc::clone(&base_threads));
         let id_b = initial
             .threads

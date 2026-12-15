@@ -8,7 +8,7 @@ use crate::{
 };
 use jiff::Timestamp;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, PoisonError},
 };
 
@@ -28,26 +28,28 @@ impl SyncService {
     ) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
-        let keys = matching(
-            &current,
-            |key| seen.iter().any(|(seen, _)| seen == key),
-            |context| context.unread.is_some(),
-        );
-        if keys.is_empty() {
+        if seen.is_empty() {
             return Ok(current);
         }
+        // The first timestamp for a repeated key is the activity the user saw.
+        let mut wanted = HashMap::with_capacity(seen.len());
+        for (key, through) in seen {
+            wanted.entry(key.as_str()).or_insert(*through);
+        }
         let since = self.read_since();
-        let reads = keys
-            .into_iter()
-            .map(|key| {
-                let through = seen
-                    .iter()
-                    .find_map(|(seen, through)| (*seen == key).then_some(*through))
-                    .flatten()
-                    .unwrap_or(since);
-                (key, through)
-            })
-            .collect::<Vec<_>>();
+        let reads = matching(
+            &current,
+            wanted.len(),
+            |context| context.unread.is_some(),
+            |key| {
+                wanted
+                    .remove(key)
+                    .map(|through| (key.to_owned(), through.unwrap_or(since)))
+            },
+        );
+        if reads.is_empty() {
+            return Ok(current);
+        }
         self.inner.store.mark_read(&reads).await?;
         Ok(self
             .inner
@@ -64,10 +66,18 @@ impl SyncService {
     pub async fn mark_unread(&self, context_keys: &[String]) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
+        if context_keys.is_empty() {
+            return Ok(current);
+        }
+        let mut wanted = context_keys
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
         let keys = matching(
             &current,
-            |key| context_keys.iter().any(|wanted| wanted == key),
+            wanted.len(),
             |context| context.unread.is_none() && !matches!(context.context, Context::Note(_)),
+            |key| wanted.take(key).map(str::to_owned),
         );
         if keys.is_empty() {
             return Ok(current);
@@ -91,25 +101,30 @@ impl SyncService {
     pub(super) async fn record_read_asks(&self) -> Result<Option<Arc<InboxSnapshot>>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
-        let mut seen = HashSet::new();
-        let mut reads = current
-            .threads
-            .iter()
-            .flat_map(|thread| &thread.contexts)
-            .filter(|context| context.ask.is_some() && context.unread.is_none())
-            .filter_map(|context| {
-                let key = context.context.key();
-                let through = engine::latest_activity(context)?;
-                seen.insert(key.clone()).then_some((key, through))
-            })
-            .collect::<Vec<_>>();
+        let mut reads = Vec::new();
         {
             let state = self
                 .inner
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            reads.retain(|(key, _)| !state.reads().contexts.contains_key(key));
+            let mut key_buf = String::new();
+            let mut seen = HashSet::new();
+            for context in current.threads.iter().flat_map(|thread| &thread.contexts) {
+                if context.ask.is_none() || context.unread.is_some() {
+                    continue;
+                }
+                context.context.write_key(&mut key_buf);
+                if state.reads().contexts.contains_key(key_buf.as_str()) {
+                    continue;
+                }
+                let Some(through) = engine::latest_activity(context) else {
+                    continue;
+                };
+                if seen.insert(key_buf.clone()) {
+                    reads.push((key_buf.clone(), through));
+                }
+            }
             drop(state);
         }
         if reads.is_empty() {
@@ -132,22 +147,26 @@ impl SyncService {
     }
 }
 
-/// The keys of current contexts that `wanted` names and that pass `keep`,
-/// each once
-fn matching(
+/// Scan eligible contexts once, stopping as soon as every requested key
+/// has been taken from the caller's map or set.
+fn matching<T>(
     snapshot: &InboxSnapshot,
-    wanted: impl Fn(&str) -> bool,
+    count: usize,
     keep: impl Fn(&ThreadContext) -> bool,
-) -> Vec<String> {
-    let mut key_buf = String::new();
-    let mut keys = Vec::new();
-    for context in snapshot.threads.iter().flat_map(|thread| &thread.contexts) {
-        context.context.write_key(&mut key_buf);
-        if keep(context) && wanted(&key_buf) && !keys.contains(&key_buf) {
-            keys.push(key_buf.clone());
-        }
-    }
-    keys
+    mut take: impl FnMut(&str) -> Option<T>,
+) -> Vec<T> {
+    let mut key = String::new();
+    snapshot
+        .threads
+        .iter()
+        .flat_map(|thread| &thread.contexts)
+        .filter(|context| keep(context))
+        .filter_map(|context| {
+            context.context.write_key(&mut key);
+            take(&key)
+        })
+        .take(count)
+        .collect()
 }
 
 #[cfg(test)]
@@ -291,12 +310,12 @@ mod tests {
         let setup = setup().await;
         // The user saw the thread before Pat's 10:00 message reached tocca
         let saw = ts("2026-12-14T09:30:00Z");
-        let read = assert_ok!(
-            setup
-                .service
-                .mark_read(&[(SLACK.to_owned(), Some(saw))])
-                .await
-        );
+        // A duplicate key must not advance the first receipt past what was visible.
+        let seen = [
+            (SLACK.to_owned(), Some(saw)),
+            (SLACK.to_owned(), Some(ts("2026-12-14T10:00:00Z"))),
+        ];
+        let read = assert_ok!(setup.service.mark_read(&seen).await);
         assert_eq!(slack_unread(&read), Some(saw));
     }
 

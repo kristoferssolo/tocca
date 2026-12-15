@@ -7,7 +7,7 @@
 use crate::{
     domain::Thread,
     ui::{
-        AppState,
+        AppState, focus_after_render,
         icons::{Glyph, Icon},
         navigator::{self, Details, Entry, Fact, RailView, Side, Tone},
         time,
@@ -17,17 +17,6 @@ use crate::{
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
 use std::sync::Arc;
-
-/// Focuses the element whose id it receives once it renders.
-const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
-
-fn focus_after_render(id: &'static str) {
-    spawn(async move {
-        let eval = document::eval(FOCUS_AFTER_RENDER_SCRIPT);
-        let _ = eval.send(id);
-        let _ = eval.join::<bool>().await;
-    });
-}
 
 impl Side {
     const fn panel_id(self) -> &'static str {
@@ -199,13 +188,11 @@ pub fn Navigator() -> Element {
     let groups = state.groups.read();
     let searching = use_memo(move || state.query.read().is_some())();
     let section = (state.section)();
-    let threads = use_memo(move || Arc::clone(&state.inbox.read().threads));
     let pinned = use_memo(move || {
         let pins = state.pins.read();
-        navigator::pinned(pins.as_deref().unwrap_or_default(), &threads.read())
+        navigator::pinned(pins.as_deref().unwrap_or_default(), &state.threads.read())
     });
     let pinned = pinned.read();
-    let active = use_memo(move || state.active())();
     let item = |which: Section, glyph: Glyph, unread_count: bool| {
         let threads = groups.section(which);
         rsx! {
@@ -213,7 +200,7 @@ pub fn Navigator() -> Element {
                 section: which,
                 glyph,
                 count: threads.len(),
-                new_count: if unread_count { 0 } else { view::unread_count(threads) },
+                new_count: if unread_count { 0 } else { groups.section_unread(which) },
                 current: section == which && !searching,
             }
         }
@@ -235,11 +222,7 @@ pub fn Navigator() -> Element {
                 }
                 ul {
                     for thread in pinned.iter() {
-                        PinItem {
-                            key: "{thread.id}",
-                            thread: Arc::clone(thread),
-                            active: active.as_ref() == Some(&thread.id),
-                        }
+                        PinItem { key: "{thread.id}", thread: Arc::clone(thread) }
                     }
                 }
                 h3 { class: "side-subtitle", "GitHub" }
@@ -302,8 +285,10 @@ fn NavItem(
 /// A pinned item: its key and title, opening it on a click, and Unpin on
 /// hover or focus.
 #[component]
-fn PinItem(thread: Arc<Thread>, active: bool) -> Element {
+fn PinItem(thread: Arc<Thread>) -> Element {
     let state = use_context::<AppState>();
+    let active_id = thread.id.clone();
+    let active = use_memo(move || state.active().as_ref() == Some(&active_id))();
     let open_id = thread.id.clone();
     let unpin_id = thread.id.clone();
     let key = view::key(&thread);
@@ -352,9 +337,8 @@ pub fn Rail() -> Element {
     let active = use_memo(move || {
         let id = state.active()?;
         state
-            .inbox
-            .read()
             .threads
+            .read()
             .iter()
             .find(|thread| thread.id == id)
             .cloned()
@@ -406,8 +390,7 @@ pub fn Rail() -> Element {
 #[component]
 fn Activity() -> Element {
     let state = use_context::<AppState>();
-    let threads = use_memo(move || Arc::clone(&state.inbox.read().threads));
-    let entries = use_memo(move || navigator::recent_activity(&threads.read()));
+    let entries = use_memo(move || navigator::recent_activity(&state.threads.read()));
     let now = Timestamp::now();
     let wake_ups = navigator::wake_ups(&state.groups.read().snoozed, now, &TimeZone::system());
     rsx! {
@@ -508,17 +491,14 @@ fn ItemDetails(thread: Arc<Thread>) -> Element {
         blockers,
         linked,
         replies,
-    } = {
-        let threads = state.inbox.read();
-        navigator::details(
-            &thread,
-            &tabs,
-            current.as_deref(),
-            |id| threads.threads.iter().any(|other| other.id == *id),
-            now,
-            &TimeZone::system(),
-        )
-    };
+    } = navigator::details(
+        &thread,
+        &tabs,
+        current.as_deref(),
+        |id| state.threads.read().iter().any(|other| other.id == *id),
+        now,
+        &TimeZone::system(),
+    );
     let key = view::key(&thread);
     let pinned = use_memo({
         let id = thread.id.clone();

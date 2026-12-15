@@ -4,6 +4,7 @@
 
 use crate::{
     domain::{PullRequest, pull_request_url},
+    mrkdwn::push_escaped,
     sources::slack::{SlackClient, SlackError, error, messages::SlackMessage},
 };
 use jiff::Timestamp;
@@ -96,24 +97,7 @@ fn review_text(title: &str, url: &str) -> String {
     out.push('<');
     out.push_str(url);
     out.push('|');
-    let mut rest = title;
-    while let Some(pos) = rest.find(['&', '<', '>']) {
-        out.push_str(rest.get(..pos).unwrap_or_default());
-        let after = rest.get(pos..).unwrap_or_default();
-        if let Some(tail) = after.strip_prefix('&') {
-            out.push_str("&amp;");
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix('<') {
-            out.push_str("&lt;");
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix('>') {
-            out.push_str("&gt;");
-            rest = tail;
-        } else {
-            break;
-        }
-    }
-    out.push_str(rest);
+    push_escaped(&mut out, title);
     out.push('>');
     out
 }
@@ -471,11 +455,6 @@ mod tests {
         2. <https://github.com/northwind/billing-api/pull/401|DEMO-60: Use &lt;T&gt; &amp; | in offers>";
 
     #[rstest]
-    fn post_text_numbers_a_stack_in_review_order(pull_request: PullRequest) {
-        assert_eq!(post_text(&stack(&pull_request)), STACK_TEXT);
-    }
-
-    #[rstest]
     #[tokio::test]
     async fn sharing_a_stack_posts_one_message_that_reads_back_as_every_member(
         #[future(awt)] server: MockServer,
@@ -516,10 +495,14 @@ mod tests {
     }
 
     #[rstest]
+    #[case::single_pr(false, "Northwind/Billing-API")]
+    #[case::stack_member(true, "northwind/billing-api")]
     #[tokio::test]
-    async fn a_stack_with_a_shared_member_is_refused_without_posting(
+    async fn refuses_already_shared_pull_requests_without_posting(
         #[future(awt)] server: MockServer,
         pull_request: PullRequest,
+        #[case] in_stack: bool,
+        #[case] shared_repo: &str,
     ) {
         mount_review_history(&server).await;
         Mock::given(method("POST"))
@@ -528,40 +511,21 @@ mod tests {
             .mount(&server)
             .await;
         let shared = ReviewPost {
-            repo: "northwind/billing-api",
+            repo: shared_repo,
             number: 365,
             title: "DEMO-59: Already posted",
             url: "https://github.com/northwind/billing-api/pull/365",
         };
+        let posts = if in_stack {
+            vec![(&pull_request).into(), shared]
+        } else {
+            vec![shared]
+        };
 
         assert_matches!(
-            client(&server)
-                .share_since("C0REVIEW", &[(&pull_request).into(), shared], oldest())
-                .await,
-            Err(SlackError::AlreadyShared { number: 365, .. })
-        );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn sharing_twice_is_refused_without_posting(
-        #[future(awt)] server: MockServer,
-        mut pull_request: PullRequest,
-    ) {
-        mount_review_history(&server).await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(500))
-            .expect(0)
-            .mount(&server)
-            .await;
-        pull_request.repo = "Northwind/Billing-API".to_owned();
-        pull_request.number = 365;
-
-        assert_matches!(
-            client(&server).share_since("C0REVIEW", &[(&pull_request).into()], oldest()).await,
+            client(&server).share_since("C0REVIEW", &posts, oldest()).await,
             Err(SlackError::AlreadyShared { repo, number: 365, shared_at })
-                if repo == "Northwind/Billing-API"
-                    && shared_at == at("2026-12-11T08:00:00.0004Z")
+                if repo == shared_repo && shared_at == at("2026-12-11T08:00:00.0004Z")
         );
     }
 

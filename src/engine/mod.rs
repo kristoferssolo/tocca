@@ -306,65 +306,58 @@ fn build_thread(
         .map_or(TicketStep::None, |ticket| {
             ticket_step(ticket, &authored, input)
         });
-    let thread_contexts = contexts
-        .iter()
-        .map(|&context| {
-            let primary = match context {
-                Context::Ticket(this) => ticket.is_some_and(|ticket| ticket.key == this.key),
-                _ => false,
-            };
-            let auto = context_turn(
-                context,
-                &id,
-                authored.has_open_pr(),
-                if primary { &step } else { &TicketStep::None },
-            );
-            let (mark, placement, read) = if input.context_marks.is_empty()
-                && input.placements.is_empty()
-                && input.reads.contexts.is_empty()
-            {
-                (None, None, None)
-            } else {
-                context.write_key(key_buf);
-                let key = key_buf.as_str();
-                (
-                    input.context_marks.get(key),
-                    input.placements.get(key),
-                    input.reads.contexts.get(key),
-                )
-            };
-            let mut thread_context = with_mark(context, auto, mark, placement);
-            thread_context.unread =
-                unread_since(context, thread_context.ask, input.reads.since, read);
-            thread_context
-        })
-        .collect::<Vec<_>>();
+    let mut thread_contexts = Vec::with_capacity(contexts.len());
+    let mut latest_others: Option<Timestamp> = None;
+    for &context in contexts {
+        let primary = match context {
+            Context::Ticket(this) => ticket.is_some_and(|ticket| ticket.key == this.key),
+            _ => false,
+        };
+        let auto = context_turn(
+            context,
+            &id,
+            authored.has_open_pr(),
+            if primary { &step } else { &TicketStep::None },
+        );
+        let (mark, placement, read) = if input.context_marks.is_empty()
+            && input.placements.is_empty()
+            && input.reads.contexts.is_empty()
+        {
+            (None, None, None)
+        } else {
+            context.write_key(key_buf);
+            let key = key_buf.as_str();
+            (
+                input.context_marks.get(key),
+                input.placements.get(key),
+                input.reads.contexts.get(key),
+            )
+        };
+        let activity = MessageActivity::of(context);
+        latest_others = latest_others.max(activity.others);
+        let mut thread_context = with_mark(context, auto, mark, placement, activity.incoming);
+        thread_context.unread = unread_since(
+            context,
+            thread_context.ask,
+            input.reads.since,
+            read,
+            activity,
+        );
+        thread_contexts.push(thread_context);
+    }
     let (manual, automatic) = match step {
         TicketStep::Manual(action) => (Some(action), Vec::new()),
         TicketStep::Automatic(action) => (None, vec![action]),
         TicketStep::Waiting | TicketStep::None => (None, Vec::new()),
     };
-    let mut actions = Vec::new();
-    if let Some(action) = manual {
-        actions.push(action);
-    }
-    if authored.has_open_non_draft() {
-        for context in contexts {
-            let Context::PullRequest(pr) = context else {
-                continue;
-            };
-            if pr.role != PrRole::Author {
-                continue;
-            }
-            if let Some(stack) = share_stacks.get(&(pr.repo.as_str(), pr.number)) {
-                if !actions.contains(stack) {
-                    actions.push(stack.clone());
-                }
-            } else if let Some(action) = share_for_review(pr, input.shared_for_review, key_buf) {
-                actions.push(action);
-            }
-        }
-    }
+    let actions = collect_thread_actions(
+        contexts,
+        &authored,
+        manual,
+        share_stacks,
+        input.shared_for_review,
+        key_buf,
+    );
     let updated_at = updated_at(contexts);
     // A manual action outranks settling on merge, so a "Move to QA" stays visible
     let settled_on_merge = authored
@@ -374,9 +367,16 @@ fn build_thread(
     let mark = with_merge_settle(stored, settled_on_merge, now);
     let derived = thread_state(&thread_contexts, &actions, mark, updated_at, now);
     let wait = input.waits.get(&id).filter(|_| stored.is_none());
-    let (state, waiting) = with_wait(derived, wait, &thread_contexts, &actions, now);
+    let (state, waiting) = with_wait(
+        derived,
+        wait,
+        &thread_contexts,
+        &actions,
+        latest_others,
+        now,
+    );
     let asked = if waiting.is_none() && state == ThreadState::Inbox && actions.is_empty() {
-        unanswered_question(&thread_contexts)
+        unanswered_question(&thread_contexts, latest_others)
     } else {
         None
     };
@@ -393,6 +393,36 @@ fn build_thread(
         asked,
         updated_at,
     }
+}
+
+fn collect_thread_actions(
+    contexts: &[&Context],
+    authored: &AuthoredPrSummary,
+    manual: Option<Action>,
+    share_stacks: &HashMap<(&str, u64), Action>,
+    shared_for_review: &HashSet<ThreadId>,
+    key_buf: &mut String,
+) -> Vec<Action> {
+    let mut actions = manual.into_iter().collect::<Vec<_>>();
+    if !authored.has_open_non_draft() {
+        return actions;
+    }
+    for context in contexts {
+        let Context::PullRequest(pr) = context else {
+            continue;
+        };
+        if pr.role != PrRole::Author {
+            continue;
+        }
+        if let Some(stack) = share_stacks.get(&(pr.repo.as_str(), pr.number)) {
+            if !actions.contains(stack) {
+                actions.push(stack.clone());
+            }
+        } else if let Some(action) = share_for_review(pr, shared_for_review, key_buf) {
+            actions.push(action);
+        }
+    }
+    actions
 }
 
 /// What a ticket's status needs, given its authored pull requests
@@ -531,54 +561,50 @@ fn ask_at(context: &Context, auto: Turn, placement: Option<&Placement>) -> Optio
 /// The latest message someone else wrote in `context`
 #[must_use]
 pub fn incoming_at(context: &Context) -> Option<Timestamp> {
-    let latest = |messages: &[Message]| {
-        messages
-            .iter()
-            .filter(|message| !message.from_me)
-            .map(|message| message.at)
-            .max()
-    };
-    match context {
-        Context::Ticket(ticket) => latest(&ticket.discussion.comments),
-        Context::PullRequest(pr) => latest(&pr.unanswered),
-        Context::Slack(slack) => latest(&slack.messages),
-        Context::Note(_) => None,
-    }
+    MessageActivity::of(context).incoming
 }
 
 /// The latest activity by someone else in `context` that unread state
 /// counts: a message or review from someone else, or the arrival of its ask
 #[must_use]
 pub fn latest_activity(context: &ThreadContext) -> Option<Timestamp> {
-    others_activity_at(&context.context).max(context.ask)
+    MessageActivity::of(&context.context)
+        .others
+        .max(context.ask)
 }
 
-/// The latest message or review by someone else in `context`. Unlike
-/// [`incoming_at`], it counts reviews without comments, which leave the turn
-/// as it is.
-pub(super) fn others_activity_at(context: &Context) -> Option<Timestamp> {
-    let reviewed_at = match context {
-        Context::PullRequest(pr) => pr.reviewed_at,
-        _ => None,
-    };
-    incoming_at(context).max(reviewed_at)
+#[derive(Clone, Copy, Default)]
+struct MessageActivity {
+    incoming: Option<Timestamp>,
+    outgoing: Option<Timestamp>,
+    /// Includes reviews without comments, which do not change the turn
+    others: Option<Timestamp>,
 }
 
-/// The latest message the user wrote in `context`
-fn outgoing_at(context: &Context) -> Option<Timestamp> {
-    let latest = |messages: &[Message]| {
-        messages
-            .iter()
-            .filter(|message| message.from_me)
-            .map(|message| message.at)
-            .max()
-    };
-    match context {
-        Context::Ticket(ticket) => latest(&ticket.discussion.comments),
-        Context::Slack(slack) => latest(&slack.messages),
-        // `unanswered` holds only review threads that wait on the user, and
-        // a reply takes its thread out, so it never has the user's messages
-        Context::PullRequest(_) | Context::Note(_) => None,
+impl MessageActivity {
+    fn of(context: &Context) -> Self {
+        let (messages, track_outgoing, reviewed_at) = match context {
+            Context::Ticket(ticket) => (ticket.discussion.comments.as_slice(), true, None),
+            // `unanswered` holds only review threads that wait on the user, and
+            // a reply takes its thread out, so it never has the user's messages
+            Context::PullRequest(pr) => (pr.unanswered.as_slice(), false, pr.reviewed_at),
+            Context::Slack(slack) => (slack.messages.as_slice(), true, None),
+            Context::Note(_) => return Self::default(),
+        };
+        let mut incoming: Option<Timestamp> = None;
+        let mut outgoing: Option<Timestamp> = None;
+        for message in messages {
+            if !message.from_me {
+                incoming = incoming.max(Some(message.at));
+            } else if track_outgoing {
+                outgoing = outgoing.max(Some(message.at));
+            }
+        }
+        Self {
+            incoming,
+            outgoing,
+            others: incoming.max(reviewed_at),
+        }
     }
 }
 
@@ -589,13 +615,14 @@ fn unread_since(
     ask: Option<Timestamp>,
     since: Timestamp,
     read: Option<&ReadMark>,
+    activity: MessageActivity,
 ) -> Option<Timestamp> {
     if matches!(context, Context::Note(_)) {
         return None;
     }
     let read_at = read
         .map_or(since, |read| read.read_at.max(since))
-        .max(outgoing_at(context).unwrap_or(since));
+        .max(activity.outgoing.unwrap_or(since));
     if read.is_some_and(|read| read.unread) {
         return Some(read_at);
     }
@@ -603,7 +630,8 @@ fn unread_since(
     // with every edit. It counts only until the user first reads the
     // context, so an edit does not make a read ask unread again.
     let ask = ask.filter(|_| read.is_none());
-    others_activity_at(context)
+    activity
+        .others
         .max(ask)
         .filter(|&at| at > read_at)
         .map(|_| read_at)
@@ -612,9 +640,18 @@ fn unread_since(
 /// Whether `mark` still holds over a context whose derived turn is `auto`
 #[must_use]
 pub fn mark_holds(context: &Context, auto: Turn, mark: &ContextMark) -> bool {
+    holds_at(context, auto, mark, incoming_at(context))
+}
+
+fn holds_at(
+    context: &Context,
+    auto: Turn,
+    mark: &ContextMark,
+    incoming: Option<Timestamp>,
+) -> bool {
     !matches!(context, Context::Note(_))
         && mark.auto == auto
-        && incoming_at(context).is_none_or(|incoming| incoming <= mark.at)
+        && incoming.is_none_or(|at| at <= mark.at)
 }
 
 fn with_mark(
@@ -622,9 +659,10 @@ fn with_mark(
     auto: Turn,
     mark: Option<&ContextMark>,
     placement: Option<&Placement>,
+    incoming: Option<Timestamp>,
 ) -> ThreadContext {
     let manual = mark
-        .filter(|mark| mark_holds(context, auto, mark))
+        .filter(|mark| holds_at(context, auto, mark, incoming))
         .map(|mark| mark.status);
     ThreadContext {
         context: context.clone(),
@@ -731,9 +769,17 @@ fn thread_state(
     updated_at: Timestamp,
     now: Timestamp,
 ) -> ThreadState {
-    let has_turn = |turn| contexts.iter().any(|context| context.turn == turn);
-    let is_my_move = !actions.is_empty() || has_turn(Turn::Mine);
-    let is_new = has_turn(Turn::New) || contexts.iter().any(|context| context.ask.is_some());
+    let mut is_my_move = !actions.is_empty();
+    let mut is_new = false;
+    let mut all_done = true;
+    for context in contexts {
+        is_my_move |= context.turn == Turn::Mine;
+        is_new |= context.turn == Turn::New || context.ask.is_some();
+        // Marking a ticket done here does not close it in Jira
+        let still_open = context.manual == Some(ContextStatus::Done)
+            && matches!(&context.context, Context::Ticket(ticket) if ticket.category != StatusCategory::Done);
+        all_done &= context.turn == Turn::Done && !still_open;
+    }
     match mark {
         Some(Mark::Snoozed { until }) if until > now => return ThreadState::Snoozed { until },
         Some(Mark::Settled { at }) if updated_at <= at || !(is_my_move || is_new) => {
@@ -742,17 +788,11 @@ fn thread_state(
         _ => {}
     }
 
-    // Marking a ticket done here does not close it in Jira
-    let open_ticket_marked_done = contexts.iter().any(|context| {
-        context.manual == Some(ContextStatus::Done)
-            && matches!(&context.context, Context::Ticket(ticket) if ticket.category != StatusCategory::Done)
-    });
     if is_my_move {
         ThreadState::Inbox
     } else if is_new {
         ThreadState::Todo
-    } else if !open_ticket_marked_done && contexts.iter().all(|context| context.turn == Turn::Done)
-    {
+    } else if all_done {
         ThreadState::Settled { at: updated_at }
     } else {
         ThreadState::Waiting
