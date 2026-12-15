@@ -4,6 +4,7 @@
 
 use crate::{
     domain::{PullRequest, pull_request_url},
+    mrkdwn::push_escaped,
     sources::slack::{SlackClient, SlackError, error, messages::SlackMessage},
 };
 use jiff::Timestamp;
@@ -96,24 +97,7 @@ fn review_text(title: &str, url: &str) -> String {
     out.push('<');
     out.push_str(url);
     out.push('|');
-    let mut rest = title;
-    while let Some(pos) = rest.find(['&', '<', '>']) {
-        out.push_str(rest.get(..pos).unwrap_or_default());
-        let after = rest.get(pos..).unwrap_or_default();
-        if let Some(tail) = after.strip_prefix('&') {
-            out.push_str("&amp;");
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix('<') {
-            out.push_str("&lt;");
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix('>') {
-            out.push_str("&gt;");
-            rest = tail;
-        } else {
-            break;
-        }
-    }
-    out.push_str(rest);
+    push_escaped(&mut out, title);
     out.push('>');
     out
 }
