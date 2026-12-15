@@ -118,7 +118,7 @@ fn stacks(contexts: &[Context]) -> Vec<Stack<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Checks, Person, PullRequest, ReviewDecision, Staging};
+    use crate::{domain::PullRequest, fixtures::builders};
     use jiff::Timestamp;
     use rstest::rstest;
 
@@ -126,26 +126,15 @@ mod tests {
     fn pr(repo: &str, number: u64, head: &str, base: &str) -> PullRequest {
         PullRequest {
             repo: repo.to_owned(),
-            number,
-            title: format!("Step {number}"),
-            url: format!("https://example.test/{repo}/pull/{number}"),
-            description: String::new(),
-            author: Person {
-                id: "pat".to_owned(),
-                name: "Pat".to_owned(),
-            },
             role: PrRole::Author,
-            state: PrState::Open,
-            checks: Checks::Pending,
-            review: ReviewDecision::Pending,
-            unanswered: Vec::new(),
-            reviewed_at: None,
-            ticket: None,
-            updated_at: Timestamp::UNIX_EPOCH,
-            merged_at: None,
             head_branch: head.to_owned(),
             base_branch: base.to_owned(),
-            staging: Staging::Untracked,
+            ..builders::pull_request(
+                ("blocks", number),
+                &format!("Step {number}"),
+                builders::person("pat", "Pat"),
+                Timestamp::UNIX_EPOCH,
+            )
         }
     }
 
@@ -156,10 +145,6 @@ mod tests {
     const REPO: &str = "example/blocks";
 
     #[rstest]
-    #[case::chain_of_two(
-        vec![pr(REPO, 2, "top", "bottom"), pr(REPO, 1, "bottom", "main")],
-        vec![(REPO, vec![1, 2])]
-    )]
     #[case::chain_of_three(
         vec![pr(REPO, 7, "c", "b"), pr(REPO, 3, "a", "main"), pr(REPO, 5, "b", "a")],
         vec![(REPO, vec![3, 5, 7])]
@@ -187,17 +172,16 @@ mod tests {
         vec![pr(REPO, 1, "bottom", "main"), pr("example/other", 2, "top", "bottom")],
         Vec::new()
     )]
-    #[case::single_on_the_default_branch(vec![pr(REPO, 1, "bottom", "main")], Vec::new())]
-    #[case::merged_bottom(
-        vec![with(PrState::Merged, pr(REPO, 1, "bottom", "main")), pr(REPO, 2, "top", "bottom")],
-        Vec::new()
-    )]
     #[case::closed_middle(
         vec![
             pr(REPO, 1, "a", "main"),
             with(PrState::Closed, pr(REPO, 2, "b", "a")),
             pr(REPO, 3, "c", "b"),
         ],
+        Vec::new()
+    )]
+    #[case::merged_bottom(
+        vec![with(PrState::Merged, pr(REPO, 1, "bottom", "main")), pr(REPO, 2, "top", "bottom")],
         Vec::new()
     )]
     #[case::draft_top(

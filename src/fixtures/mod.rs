@@ -6,7 +6,10 @@
 //! path has something to render, along with a wait set by hand and a question
 //! that suggests one.
 
+#[cfg(not(test))]
 mod builders;
+#[cfg(test)]
+pub(crate) mod builders;
 
 use crate::{
     domain::{

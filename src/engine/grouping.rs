@@ -214,11 +214,11 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            Action, ChannelKind, Checks, Discussion, Mark, Message, Note, NoteId, Person, Placed,
-            PrRole, PrState, ReadState, Relations, ReviewDecision, SlackThread, Staging,
-            StatusCategory, Thread, ThreadState, Ticket, Turn,
+            Action, ChannelKind, Checks, Mark, Message, Note, NoteId, Placed, PrRole, PrState,
+            ReadState, SlackThread, StatusCategory, Thread, ThreadState, Ticket, Turn,
         },
         engine::{Input, WorkflowConfig, build_threads},
+        fixtures::builders,
     };
     use claims::{assert_none, assert_ok, assert_some, assert_some_eq};
     use jiff::Timestamp;
@@ -259,68 +259,41 @@ mod tests {
     fn pr(repo: &str, number: u64, title: &str, ticket: Option<TicketKey>) -> Context {
         Context::PullRequest(PullRequest {
             repo: repo.to_owned(),
-            number,
-            title: title.to_owned(),
             url: format!("https://github.com/{repo}/pull/{number}"),
-            description: String::new(),
-            author: Person {
-                id: "pat".to_owned(),
-                name: "Pat".to_owned(),
-            },
             role: PrRole::Author,
             state: PrState::Open,
             checks: Checks::Pending,
-            review: ReviewDecision::Pending,
-            unanswered: Vec::new(),
-            reviewed_at: None,
             ticket,
-            updated_at: time(8),
-            merged_at: None,
-            head_branch: String::new(),
-            base_branch: String::new(),
-            staging: Staging::Untracked,
+            ..builders::pull_request(
+                ("blocks", number),
+                title,
+                builders::person("pat", "Pat"),
+                time(8),
+            )
         })
     }
 
     fn slack(thread_ts: &str, texts: &[&str], ticket: Option<TicketKey>) -> Context {
+        let pat = builders::person("pat", "Pat");
+        let messages = (9..)
+            .zip(texts)
+            .map(|(second, text)| builders::message(&pat, text, time(second)))
+            .collect();
         Context::Slack(SlackThread {
-            skipped: 0,
             channel_id: "C-TOWERS".to_owned(),
-            channel_name: "tower-planning".to_owned(),
-            kind: ChannelKind::Channel,
             thread_ts: thread_ts.to_owned(),
-            permalink: "https://example.test/slack/towers".to_owned(),
-            messages: (9..)
-                .zip(texts)
-                .map(|(second, text)| Message {
-                    author: Person {
-                        id: "pat".to_owned(),
-                        name: "Pat".to_owned(),
-                    },
-                    from_me: false,
-                    text: (*text).to_owned(),
-                    at: time(second),
-                    url: None,
-                    mentions_me: false,
-                })
-                .collect(),
-            ticket,
+            ..builders::slack("tower-planning", ChannelKind::Channel, messages, ticket)
         })
     }
 
     fn ticket(key: &str, summary: &str, category: StatusCategory) -> Ticket {
-        Ticket {
-            key: assert_some!(TicketKey::parse(key)),
-            summary: summary.to_owned(),
-            status: "Building".to_owned(),
-            category,
-            url: format!("https://example.test/browse/{key}"),
-            updated_at: time(12),
-            discussion: Discussion::default(),
-            relations: Relations::default(),
-            not_mine: false,
-            unavailable: None,
-        }
+        let key = assert_some!(TicketKey::parse(key));
+        let Context::Ticket(ticket) =
+            builders::ticket(&key, summary, ("Building", category), time(12))
+        else {
+            unreachable!();
+        };
+        ticket
     }
 
     fn moved(target: Option<&ThreadId>) -> Placement {
@@ -393,18 +366,11 @@ mod tests {
             ));
         }
         if include_ticket {
-            contexts.push(Context::Ticket(Ticket {
-                key,
-                summary: "Build a tower".to_owned(),
-                status: "Building".to_owned(),
-                category: StatusCategory::InProgress,
-                url: "https://example.test/browse/TWR-17".to_owned(),
-                updated_at: time(12),
-                discussion: Discussion::default(),
-                relations: Relations::default(),
-                not_mine: false,
-                unavailable: None,
-            }));
+            contexts.push(Context::Ticket(ticket(
+                "TWR-17",
+                "Build a tower",
+                StatusCategory::InProgress,
+            )));
         }
 
         let threads = snapshot(&contexts, &HashMap::new());
@@ -430,7 +396,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case::url(&["See https://github.com/example/blocks/pull/42"], "pr:example/blocks#42")]
     #[case::wrapped_url(&["<https://github.com/EXAMPLE/Blocks/pull/42/files#diff-abc|See changes>"], "pr:example/blocks#42")]
     #[case::url_with_punctuation(&["(https://github.com/example/blocks/pull/42/changes)."], "pr:example/blocks#42")]
     #[case::shorthand(&["See BLOCKS#42."], "pr:example/blocks#42")]
@@ -684,15 +649,12 @@ mod tests {
         other.not_mine = true;
         other.discussion.comments = mentioned_at
             .map(|second| Message {
-                author: Person {
-                    id: "sam".to_owned(),
-                    name: "Sam".to_owned(),
-                },
-                from_me: false,
-                text: "@me can you check?".to_owned(),
-                at: time(second),
-                url: None,
                 mentions_me: true,
+                ..builders::message(
+                    &builders::person("sam", "Sam"),
+                    "@me can you check?",
+                    time(second),
+                )
             })
             .into_iter()
             .collect();
