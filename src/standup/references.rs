@@ -44,11 +44,15 @@ pub fn ticket_projects<T: Borrow<Thread>>(threads: &[T]) -> BTreeSet<&str> {
     threads
         .iter()
         .flat_map(|thread| &thread.borrow().contexts)
-        .filter_map(|context| match &context.context {
-            Context::Ticket(ticket) => Some(&ticket.key),
-            Context::PullRequest(pr) => pr.ticket.as_ref(),
-            Context::Slack(slack) => slack.ticket.as_ref(),
-            Context::Note(_) => None,
+        .flat_map(|context| {
+            let (key, links) = match &context.context {
+                Context::Ticket(ticket) => (Some(&ticket.key), ticket.relations.links.as_slice()),
+                Context::PullRequest(pr) => (pr.ticket.as_ref(), [].as_slice()),
+                Context::Slack(slack) => (slack.ticket.as_ref(), [].as_slice()),
+                Context::Note(_) => (None, [].as_slice()),
+            };
+            key.into_iter()
+                .chain(links.iter().map(|link| &link.other.key))
         })
         .filter_map(|key| key.as_str().split_once('-').map(|(project, _)| project))
         .collect()

@@ -1301,7 +1301,10 @@
     cursor: pointer;
     transition: background-color 120ms ease-out;
   }
-  .rail-entry:hover {
+  .rail-entry-static {
+    cursor: default;
+  }
+  .rail-entry:not(.rail-entry-static):hover {
     background: rgb(255 255 255 / 4%);
   }
   .rail-entry[aria-current] {

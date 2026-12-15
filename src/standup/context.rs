@@ -1,4 +1,4 @@
-use crate::domain::{Context, PrRole, PrState, ReviewDecision, StatusCategory};
+use crate::domain::{Awaited, AwaitedKind, Context, PrRole, PrState, StatusCategory, TicketLink};
 use jiff::Timestamp;
 
 pub fn settled_detail(context: &Context, start: Timestamp, end: Timestamp) -> Option<String> {
@@ -72,18 +72,31 @@ pub fn my_work(context: &Context) -> Option<MyWork> {
     }
 }
 
-pub fn waiting_detail(context: &Context, now: Timestamp) -> String {
-    match context {
-        Context::Ticket(ticket) => format!("Waiting on my assigned ticket: {}", ticket.summary),
-        Context::PullRequest(pr)
-            if pr.role == PrRole::Author
-                && pr.state == PrState::Open
-                && pr.review == ReviewDecision::Pending =>
-        {
+pub fn awaited_detail(awaited: &Awaited<'_>, now: Timestamp) -> String {
+    let Some(context) = awaited.context else {
+        return "Waiting on someone else's next move".to_owned();
+    };
+    match (context, awaited.kind) {
+        (Context::PullRequest(pr), AwaitedKind::Review) => {
             format!("My pull request is pending review: {}", pr.title)
         }
-        Context::PullRequest(pr) => format!("Waiting on a pull request: {}", pr.title),
-        Context::Slack(slack) => slack
+        (Context::PullRequest(pr), AwaitedKind::Move)
+            if pr.role == (PrRole::Reviewer { requested: false }) =>
+        {
+            format!(
+                "Waiting on the author of a pull request I reviewed: {}",
+                pr.title
+            )
+        }
+        (Context::PullRequest(pr), _) => format!("Waiting on a pull request: {}", pr.title),
+        (Context::Ticket(ticket), AwaitedKind::Reply) => {
+            format!("Waiting for a reply on a ticket: {}", ticket.summary)
+        }
+        (Context::Ticket(ticket), _) => format!(
+            "Someone else has the next step on a ticket with status {}: {}",
+            ticket.status, ticket.summary,
+        ),
+        (Context::Slack(slack), _) => slack
             .messages
             .iter()
             .rev()
@@ -92,7 +105,21 @@ pub fn waiting_detail(context: &Context, now: Timestamp) -> String {
                 || "Waiting on a Slack conversation".to_owned(),
                 |message| format!("Waiting on Slack. Latest message: {}", message.text),
             ),
-        Context::Note(_) => "Waiting on someone else's next move".to_owned(),
+        (Context::Note(_), _) => "Waiting on someone else's next move".to_owned(),
+    }
+}
+
+/// A ticket that blocks one of the thread's tickets and is not done
+pub fn blocking_detail(link: &TicketLink) -> String {
+    let other = &link.other;
+    match (other.summary.is_empty(), other.status.is_empty()) {
+        (false, false) => format!(
+            "Blocked by another ticket with status {}: {}",
+            other.status, other.summary
+        ),
+        (false, true) => format!("Blocked by another ticket: {}", other.summary),
+        (true, false) => format!("Blocked by another ticket with status {}", other.status),
+        (true, true) => "Blocked by another ticket".to_owned(),
     }
 }
 

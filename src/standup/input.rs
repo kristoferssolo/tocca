@@ -1,14 +1,14 @@
 use crate::{
     domain::{Context, Thread, ThreadState, Turn},
     standup::{
-        context::{MyWork, my_work, settled_detail, waiting_detail},
+        context::{MyWork, awaited_detail, blocking_detail, my_work, settled_detail},
         references::{Redactor, ThreadReference, ticket_projects},
         window::MeetingWindow,
     },
 };
 use jiff::Timestamp;
 use serde::Serialize;
-use std::{borrow::Borrow, collections::BTreeSet, time::Duration};
+use std::{borrow::Borrow, collections::BTreeSet};
 
 /// Evidence for one reported thread, with source references removed
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -27,8 +27,8 @@ pub struct StandupFacts {
     pub in_progress: Vec<Fact>,
     #[serde(rename = "Up next")]
     pub up_next: Vec<Fact>,
-    #[serde(rename = "Waiting on others")]
-    pub waiting: Vec<Fact>,
+    /// Everything that waits on someone else, not only tickets Jira calls
+    /// blocked
     #[serde(rename = "Blockers")]
     pub blockers: Vec<Fact>,
 }
@@ -54,16 +54,10 @@ impl StandupInput {
 
 /// Summarize the current threads and those that settled in the reporting window.
 ///
-/// The sources supply current states. A waiting thread's age is measured from
-/// its last update because the thread does not record when it entered Waiting.
-/// A thread with some open contexts on each person's turn can appear in both
-/// the working and waiting sections.
+/// The sources supply current states. A thread the user works on while it
+/// waits on someone else appears both in a work section and in the blockers.
 #[must_use]
-pub fn build_input(
-    threads: &[impl Borrow<Thread>],
-    window: &MeetingWindow,
-    blocker_after: Duration,
-) -> StandupInput {
+pub fn build_input(threads: &[impl Borrow<Thread>], window: &MeetingWindow) -> StandupInput {
     let projects = ticket_projects(threads);
     let mut sorted = threads.iter().map(Borrow::borrow).collect::<Vec<_>>();
     sorted.sort_unstable_by_key(|thread| &thread.id);
@@ -71,7 +65,7 @@ pub fn build_input(
     let mut references = Vec::new();
     for thread in sorted {
         let mut redactor = Redactor::new(thread, &projects);
-        if add_thread(&mut facts, thread, window, blocker_after, &mut redactor) {
+        if add_thread(&mut facts, thread, window, &mut redactor) {
             references.push(redactor.finish(thread));
         }
     }
@@ -82,7 +76,6 @@ fn add_thread(
     facts: &mut StandupFacts,
     thread: &Thread,
     window: &MeetingWindow,
-    blocker_after: Duration,
     redactor: &mut Redactor<'_>,
 ) -> bool {
     match thread.state {
@@ -105,7 +98,7 @@ fn add_thread(
             true
         }
         ThreadState::Inbox | ThreadState::Todo | ThreadState::Waiting => {
-            add_open_work(facts, thread, window.now, blocker_after, redactor)
+            add_open_work(facts, thread, window.now, redactor)
         }
     }
 }
@@ -114,27 +107,31 @@ fn add_open_work(
     facts: &mut StandupFacts,
     thread: &Thread,
     now: Timestamp,
-    blocker_after: Duration,
     redactor: &mut Redactor<'_>,
 ) -> bool {
     let mut in_progress = Vec::new();
     let mut up_next = Vec::new();
-    let mut waiting = Vec::new();
+    let mut blockers = thread
+        .awaited()
+        .iter()
+        .map(|awaited| awaited_detail(awaited, now))
+        .collect::<Vec<_>>();
     for context in &thread.contexts {
-        match context.turn {
-            Turn::Mine | Turn::New => match my_work(&context.context) {
+        // Nobody reviews a pull request before the user shares it.
+        if matches!(context.turn, Turn::Mine | Turn::New) || thread.offers_share(&context.context) {
+            match my_work(&context.context) {
                 Some(MyWork::InProgress(detail)) => in_progress.push(detail),
                 Some(MyWork::UpNext(detail)) => up_next.push(detail),
                 None => {}
-            },
-            Turn::Theirs => waiting.push(waiting_detail(&context.context, now)),
-            Turn::Done => {}
+            }
+        }
+        if let Context::Ticket(ticket) = &context.context
+            && context.turn != Turn::Done
+        {
+            blockers.extend(ticket.unresolved_blockers().map(blocking_detail));
         }
     }
-    if waiting.is_empty() && thread.state == ThreadState::Waiting {
-        waiting.push("Waiting on someone else's next move".to_owned());
-    }
-    let reported = !in_progress.is_empty() || !up_next.is_empty() || !waiting.is_empty();
+    let reported = !in_progress.is_empty() || !up_next.is_empty() || !blockers.is_empty();
     if !reported {
         return false;
     }
@@ -153,18 +150,12 @@ fn add_open_work(
             notes: notes.clone(),
         });
     }
-    if !waiting.is_empty() {
-        let item = Fact {
+    if !blockers.is_empty() {
+        facts.blockers.push(Fact {
             title,
-            details: redacted_details(&waiting, redactor),
+            details: redacted_details(&blockers, redactor),
             notes,
-        };
-        let last_update = thread.updated_at;
-        if Duration::try_from(last_update.duration_until(now)).is_ok_and(|age| age > blocker_after)
-        {
-            facts.blockers.push(item.clone());
-        }
-        facts.waiting.push(item);
+        });
     }
     true
 }
@@ -207,15 +198,16 @@ fn redacted_notes(thread: &Thread, end: Timestamp, redactor: &mut Redactor<'_>) 
 mod tests {
     use super::*;
     use crate::{
-        domain::{Note, NoteId, PrState, StatusCategory, ThreadContext, ThreadId, TicketKey},
+        domain::{
+            Action, ChannelKind, LinkDirection, Note, NoteId, PrState, StatusCategory,
+            ThreadContext, ThreadId, TicketKey, Waiting,
+        },
         fixtures::builders,
         standup::{MeetingSchedule, PROMPT, SourceReference, meeting_window, render_prompt},
     };
     use claims::{assert_ok, assert_some};
     use rstest::{fixture, rstest};
     use std::slice;
-
-    const THRESHOLD: Duration = Duration::from_hours(48);
 
     fn timestamp(text: &str) -> Timestamp {
         assert_ok!(text.parse())
@@ -252,28 +244,31 @@ mod tests {
     }
 
     #[rstest]
-    #[case::own_work(StatusCategory::InProgress, Turn::Mine, ThreadState::Inbox, [0, 1, 0, 0, 0])]
-    #[case::backlog(StatusCategory::ToDo, Turn::Mine, ThreadState::Inbox, [0, 0, 1, 0, 0])]
-    #[case::waiting(StatusCategory::InProgress, Turn::Theirs, ThreadState::Waiting, [0, 0, 0, 1, 0])]
+    #[case::own_work(StatusCategory::InProgress, Turn::Mine, ThreadState::Inbox, [0, 1, 0, 0])]
+    #[case::backlog(StatusCategory::ToDo, Turn::Mine, ThreadState::Inbox, [0, 0, 1, 0])]
+    #[case::waiting(StatusCategory::InProgress, Turn::Theirs, ThreadState::Waiting, [0, 0, 0, 1])]
+    #[case::marked_done_before_jira(
+        StatusCategory::InProgress, Turn::Done, ThreadState::Waiting, [0, 0, 0, 1],
+    )]
     #[case::snoozed(
         StatusCategory::InProgress, Turn::Mine,
         ThreadState::Snoozed { until: timestamp("2026-12-11T12:00:00Z") },
-        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0],
     )]
     #[case::recently_settled(
         StatusCategory::Done, Turn::Done,
         ThreadState::Settled { at: timestamp("2026-12-10T08:00:00Z") },
-        [1, 0, 0, 0, 0],
+        [1, 0, 0, 0],
     )]
     #[case::settled_at_previous_meeting(
         StatusCategory::Done, Turn::Done,
         ThreadState::Settled { at: timestamp("2026-12-07T08:00:00Z") },
-        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0],
     )]
     #[case::settled_after_current_meeting(
         StatusCategory::Done, Turn::Done,
         ThreadState::Settled { at: timestamp("2026-12-10T08:00:01Z") },
-        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0],
     )]
     fn classifies_work(
         mut thread: Thread,
@@ -281,7 +276,7 @@ mod tests {
         #[case] category: StatusCategory,
         #[case] turn: Turn,
         #[case] state: ThreadState,
-        #[case] expected: [usize; 5],
+        #[case] expected: [usize; 4],
     ) {
         let context = assert_some!(thread.contexts.first_mut());
         let Context::Ticket(ticket) = &mut context.context else {
@@ -290,14 +285,13 @@ mod tests {
         ticket.category = category;
         context.turn = turn;
         thread.state = state;
-        let input = build_input(&[thread], &window, THRESHOLD);
+        let input = build_input(&[thread], &window);
         let facts = input.facts();
         assert_eq!(
             [
                 facts.settled.len(),
                 facts.in_progress.len(),
                 facts.up_next.len(),
-                facts.waiting.len(),
                 facts.blockers.len(),
             ],
             expected,
@@ -305,22 +299,29 @@ mod tests {
     }
 
     #[rstest]
-    #[case::just_over_threshold("2026-12-08T08:14:59Z", true)]
-    #[case::at_threshold("2026-12-08T08:15:00Z", false)]
-    #[case::future_update("2026-12-10T08:15:01Z", false)]
-    fn flags_only_old_waits(
+    fn work_blocked_by_an_open_ticket_is_a_blocker_without_its_key(
         mut thread: Thread,
         window: MeetingWindow,
-        #[case] updated_at: &str,
-        #[case] is_blocked: bool,
     ) {
-        thread.updated_at = timestamp(updated_at);
-        thread.state = ThreadState::Waiting;
-        assert_some!(thread.contexts.first_mut()).turn = Turn::Theirs;
-        let input = build_input(&[thread], &window, THRESHOLD);
+        let Context::Ticket(ticket) = &mut assert_some!(thread.contexts.first_mut()).context else {
+            panic!("expected a Jira ticket");
+        };
+        ticket.relations.links = vec![builders::blocks_link(
+            "1",
+            LinkDirection::Inward,
+            assert_some!(builders::related(
+                "OPS-3",
+                "Add the retry queue from ops-2",
+                ("In review", StatusCategory::InProgress),
+            )),
+        )];
+        let input = build_input(&[thread], &window);
         let facts = input.facts();
-        assert_eq!(facts.waiting.len(), 1);
-        assert_eq!(!facts.blockers.is_empty(), is_blocked);
+        assert_eq!(facts.in_progress.len(), 1);
+        assert_eq!(
+            assert_some!(facts.blockers.first()).details,
+            ["Blocked by another ticket with status In review: Add the retry queue from"],
+        );
     }
 
     #[rstest]
@@ -334,8 +335,8 @@ mod tests {
             title: "Check import errors".to_owned(),
             ..thread.clone()
         };
-        let ordered = build_input(&[earlier.clone(), thread.clone()], &window, THRESHOLD);
-        assert_eq!(ordered, build_input(&[thread, earlier], &window, THRESHOLD));
+        let ordered = build_input(&[earlier.clone(), thread.clone()], &window);
+        assert_eq!(ordered, build_input(&[thread, earlier], &window));
         assert_eq!(
             assert_some!(ordered.facts().in_progress.first()).title,
             "Check import errors",
@@ -367,14 +368,89 @@ mod tests {
         thread
             .contexts
             .push(pull_request(&thread, PrState::Open, Turn::Theirs));
-        let input = build_input(&[thread], &window, THRESHOLD);
+        let input = build_input(&[thread], &window);
         let facts = input.facts();
         assert_eq!(facts.in_progress.len(), 1);
         assert_eq!(
-            assert_some!(facts.waiting.first()).details,
+            assert_some!(facts.blockers.first()).details,
             ["My pull request is pending review: Avoid retrying after validation errors"],
         );
         assert_eq!(facts.settled, []);
+    }
+
+    #[rstest]
+    fn a_pull_request_not_shared_for_review_is_still_my_work(
+        mut thread: Thread,
+        window: MeetingWindow,
+    ) {
+        thread.contexts = vec![pull_request(&thread, PrState::Open, Turn::Theirs)];
+        thread.actions = vec![Action::ShareForReview {
+            repo: "studio/app".to_owned(),
+            number: 42,
+        }];
+        let input = build_input(&[thread], &window);
+        let facts = input.facts();
+        assert_eq!(
+            assert_some!(facts.in_progress.first()).details,
+            ["My open pull request: Avoid retrying after validation errors"],
+        );
+        assert_eq!(facts.blockers, []);
+    }
+
+    #[rstest]
+    fn a_fresh_review_request_is_the_only_blocker_of_its_item(
+        mut thread: Thread,
+        window: MeetingWindow,
+    ) {
+        thread.updated_at = window.now;
+        thread.state = ThreadState::Waiting;
+        assert_some!(thread.contexts.first_mut()).turn = Turn::Theirs;
+        thread
+            .contexts
+            .push(pull_request(&thread, PrState::Open, Turn::Theirs));
+        let input = build_input(&[thread], &window);
+        assert_eq!(
+            assert_some!(input.facts().blockers.first()).details,
+            ["My pull request is pending review: Avoid retrying after validation errors"],
+        );
+    }
+
+    #[rstest]
+    #[case::the_reply_already_listed(
+        Context::Slack(builders::slack(
+            "support",
+            ChannelKind::Channel,
+            vec![builders::message(&builders::me(), "Please send the logs.", Timestamp::UNIX_EPOCH)],
+            None,
+        )),
+        &["Waiting on Slack. Latest message: Please send the logs."],
+    )]
+    #[case::a_review_besides_the_reply(
+        Context::PullRequest(builders::pull_request(
+            ("app", 42),
+            "Avoid retrying",
+            builders::me(),
+            Timestamp::UNIX_EPOCH,
+        )),
+        &["My pull request is pending review: Avoid retrying", "Waiting on someone else's next move"],
+    )]
+    fn waiting_on_the_whole_item_does_not_repeat_a_reply(
+        mut thread: Thread,
+        window: MeetingWindow,
+        #[case] context: Context,
+        #[case] expected: &[&str],
+    ) {
+        thread.contexts.push(builders::theirs(context));
+        thread.state = ThreadState::Waiting;
+        thread.waiting = Some(Waiting {
+            at: window.now,
+            remind_at: None,
+        });
+        let input = build_input(&[thread], &window);
+        assert_eq!(
+            assert_some!(input.facts().blockers.first()).details,
+            expected
+        );
     }
 
     #[rstest]
@@ -388,7 +464,7 @@ mod tests {
         thread.state = ThreadState::Settled {
             at: window.recent_end,
         };
-        let input = build_input(&[thread], &window, THRESHOLD);
+        let input = build_input(&[thread], &window);
         assert_eq!(
             assert_some!(input.facts().settled.first()).details,
             ["My pull request was merged: Avoid retrying after validation errors"],
@@ -420,7 +496,7 @@ mod tests {
             placed: None,
             unread: None,
         });
-        let input = build_input(slice::from_ref(&thread), &window, THRESHOLD);
+        let input = build_input(slice::from_ref(&thread), &window);
         let data = include_str!("../../tests/fixtures/standup/prompt-data.txt");
         assert_eq!(
             assert_ok!(render_prompt(&input)),

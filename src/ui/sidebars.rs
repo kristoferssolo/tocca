@@ -9,10 +9,10 @@ use crate::{
     ui::{
         AppState, focus_after_render,
         icons::{Glyph, Icon},
-        navigator::{self, Details, Entry, Fact, RailView, Side, Tone},
+        navigator::{self, Blocker, Details, Entry, Fact, Opens, RailView, Side, Tone},
         shortcuts::keymap::Command,
         time,
-        view::{self, Section},
+        view::{self, ContextIcon, Section},
     },
 };
 use dioxus::prelude::*;
@@ -549,11 +549,11 @@ fn ItemDetails(thread: Arc<Thread>) -> Element {
             }
         }
         if !blockers.is_empty() {
-            h3 { class: "side-subtitle text-pr-closed", "Blocked by" }
+            h3 { class: "side-subtitle text-pr-closed", "Blockers" }
             ul {
-                for blocker in blockers {
-                    li { key: "{blocker.key}",
-                        BlockerLink { blocker }
+                for (index, blocker) in blockers.into_iter().enumerate() {
+                    li { key: "{index}",
+                        BlockerRow { blocker }
                     }
                 }
             }
@@ -592,50 +592,53 @@ fn ItemDetails(thread: Arc<Thread>) -> Element {
     }
 }
 
-/// A blocking ticket: opens its own item when the inbox has one, else the
-/// ticket in Jira.
+/// Something that holds the item up: opens the blocking ticket's item or
+/// Jira page, or the tab where the item waits.
 #[component]
-fn BlockerLink(blocker: navigator::Blocker) -> Element {
+fn BlockerRow(blocker: Blocker) -> Element {
     let state = use_context::<AppState>();
+    let Blocker {
+        icon,
+        title,
+        detail,
+        opens,
+    } = blocker;
     let text = rsx! {
-        BlockerText { blocker: blocker.clone() }
-    };
-    match blocker.thread {
-        Some(own) => rsx! {
-            button {
-                r#type: "button",
-                class: "rail-entry",
-                onclick: move |_| state.go_to(&own, None),
-                {text}
-            }
-        },
-        None => rsx! {
-            a {
-                class: "rail-entry",
-                href: "{blocker.url}",
-                "data-tip": "Open in Jira",
-                {text}
-            }
-        },
-    }
-}
-
-#[component]
-fn BlockerText(blocker: navigator::Blocker) -> Element {
-    let detail = match (blocker.summary.is_empty(), blocker.status.is_empty()) {
-        (false, false) => format!("{} · {}", blocker.summary, blocker.status),
-        (false, true) => blocker.summary.clone(),
-        (true, _) => blocker.status.clone(),
-    };
-    rsx! {
-        span { class: "text-jira",
-            Icon { glyph: Glyph::Ticket }
+        span { class: icon.map_or("text-muted", ContextIcon::app_class),
+            Icon { glyph: icon.map_or(Glyph::Hourglass, Glyph::from) }
         }
         span { class: "rail-entry-text",
-            b { "{blocker.key}" }
+            b { "{title}" }
             if !detail.is_empty() {
                 small { "{detail}" }
             }
+        }
+    };
+    let (thread, tab) = match opens {
+        Opens::Item(thread) => (thread, None),
+        Opens::Tab(thread, tab) => (thread, Some(tab)),
+        Opens::Page(url) => {
+            return rsx! {
+                a {
+                    class: "rail-entry",
+                    href: "{url}",
+                    "data-tip": "Open in Jira",
+                    {text}
+                }
+            };
+        }
+        Opens::Nothing => {
+            return rsx! {
+                div { class: "rail-entry rail-entry-static", {text} }
+            };
+        }
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            class: "rail-entry",
+            onclick: move |_| state.go_to(&thread, tab.clone()),
+            {text}
         }
     }
 }

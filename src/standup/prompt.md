@@ -21,10 +21,11 @@ Use the source sections as follows:
 - "Working on now" supplies the current focus for item 2. "Up next" contains
   tasks I could pick up. Distinguish them from current work, and do not present
   the whole backlog as a commitment for today or invent a priority order.
-- "Waiting on others" supplies context for work awaiting someone else's next
-  move. "Blockers" lists the waiting threads that passed the standup's waiting
-  threshold. Use it for item 3 and distinguish waiting for review from other
-  blockers. Say "None" only when the source explicitly says there are no blockers.
+- "Blockers" lists everything waiting on someone else: reviews, replies, another
+  person's next step, and tickets that block mine. Use it for item 3, and say
+  what each one waits for. Group pull requests waiting for review. The same work
+  can also appear under "Working on now". Say "None" only when the source
+  explicitly says there are no blockers.
 
 Use short, natural sentences. Group related fixes when that makes the update
 easier to follow. Aim for less than a minute of speech. Do not pad a short update.

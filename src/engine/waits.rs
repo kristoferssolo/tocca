@@ -134,18 +134,8 @@ pub(super) fn unanswered_question(
     }
     let asked = contexts
         .iter()
-        .filter_map(|entry| {
-            let messages = match &entry.context {
-                Context::Ticket(ticket) => ticket.discussion.comments.as_slice(),
-                Context::Slack(slack) => slack.messages.as_slice(),
-                Context::PullRequest(_) | Context::Note(_) => return None,
-            };
-            messages
-                .iter()
-                .rfind(|message| !message.is_informational())
-                .filter(|message| message.from_me && message.text.trim_end().ends_with('?'))
-                .map(|message| message.at)
-        })
+        .filter_map(|entry| entry.context.open_question())
+        .map(|message| message.at)
         .max()?;
     let answered = latest_others.is_some_and(|activity| activity >= asked);
     (!answered).then_some(asked)

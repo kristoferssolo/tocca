@@ -4,8 +4,8 @@
 
 use crate::{
     domain::{
-        Checks, Context, Message, PrRole, PrState, PullRequest, ReviewDecision, Thread, ThreadId,
-        ThreadState, Ticket,
+        Awaited, AwaitedKind, Checks, Context, Message, PrRole, PrState, PullRequest,
+        ReviewDecision, Thread, ThreadId, ThreadState, Ticket,
     },
     mrkdwn,
     ui::{
@@ -517,15 +517,27 @@ pub struct Fact {
     pub tone: Tone,
 }
 
-/// A ticket that blocks the item and is not done.
+/// Something that holds the item up: a ticket that blocks it and is not
+/// done, or anything it waits on someone else for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocker {
-    pub key: String,
-    pub summary: String,
-    pub status: String,
-    pub url: String,
-    /// The blocker's own item, when the inbox has one
-    pub thread: Option<ThreadId>,
+    /// `None` when the item as a whole waits
+    pub icon: Option<ContextIcon>,
+    pub title: String,
+    pub detail: String,
+    pub opens: Opens,
+}
+
+/// What a click on a [`Blocker`] opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opens {
+    /// The blocking ticket's own item
+    Item(ThreadId),
+    /// A tab of the item itself, by its [`view::Tab::key`]
+    Tab(ThreadId, String),
+    /// A page in the browser
+    Page(String),
+    Nothing,
 }
 
 /// One tab of the item, with what its source says about it.
@@ -564,7 +576,7 @@ pub fn details(
 ) -> Details {
     Details {
         facts: facts(thread, now, zone),
-        blockers: blockers(thread, has_thread),
+        blockers: blockers(thread, has_thread, now, zone),
         linked: tabs
             .iter()
             .filter_map(|tab| linked(thread, tab, current == Some(tab.key.as_str())))
@@ -601,7 +613,13 @@ fn facts(thread: &Thread, now: Timestamp, zone: &TimeZone) -> Vec<Fact> {
     facts
 }
 
-fn blockers(thread: &Thread, has_thread: impl Fn(&ThreadId) -> bool) -> Vec<Blocker> {
+/// The tickets that block `thread`, then what it waits on others for.
+fn blockers(
+    thread: &Thread,
+    has_thread: impl Fn(&ThreadId) -> bool,
+    now: Timestamp,
+    zone: &TimeZone,
+) -> Vec<Blocker> {
     let mut found: Vec<Blocker> = Vec::new();
     let tickets = thread
         .contexts
@@ -612,19 +630,64 @@ fn blockers(thread: &Thread, has_thread: impl Fn(&ThreadId) -> bool) -> Vec<Bloc
         });
     for link in tickets.flat_map(Ticket::unresolved_blockers) {
         let other = &link.other;
-        if found.iter().any(|seen| seen.key == other.key.as_str()) {
+        if found.iter().any(|seen| seen.title == other.key.as_str()) {
             continue;
         }
         let own = ThreadId::for_ticket(&other.key);
         found.push(Blocker {
-            key: other.key.to_string(),
-            summary: other.summary.clone(),
-            status: other.status.clone(),
-            url: other.url.clone(),
-            thread: (own != thread.id && has_thread(&own)).then_some(own),
+            icon: Some(ContextIcon::Ticket),
+            title: other.key.to_string(),
+            detail: match (other.summary.is_empty(), other.status.is_empty()) {
+                (false, false) => format!("{} · {}", other.summary, other.status),
+                (false, true) => other.summary.clone(),
+                (true, _) => other.status.clone(),
+            },
+            opens: if own != thread.id && has_thread(&own) {
+                Opens::Item(own)
+            } else {
+                Opens::Page(other.url.clone())
+            },
         });
     }
+    found.extend(
+        thread
+            .awaited()
+            .iter()
+            .map(|awaited| awaited_blocker(thread, awaited, now, zone)),
+    );
     found
+}
+
+fn awaited_blocker(
+    thread: &Thread,
+    awaited: &Awaited<'_>,
+    now: Timestamp,
+    zone: &TimeZone,
+) -> Blocker {
+    let Some(context) = awaited.context else {
+        return Blocker {
+            icon: None,
+            title: if awaited.kind == AwaitedKind::Reply {
+                "Waiting for a reply".to_owned()
+            } else {
+                "Waiting on someone else".to_owned()
+            },
+            detail: thread.waiting.map_or_else(String::new, |waiting| {
+                format!("Since {}", time::day(waiting.at, now, zone, false))
+            }),
+            opens: Opens::Nothing,
+        };
+    };
+    Blocker {
+        icon: Some(ContextIcon::for_context(context)),
+        title: short_place(context),
+        detail: match awaited.kind {
+            AwaitedKind::Review => "Waiting for review".to_owned(),
+            AwaitedKind::Reply => "Waiting for a reply".to_owned(),
+            AwaitedKind::Move => view::status(context),
+        },
+        opens: Opens::Tab(thread.id.clone(), context.key()),
+    }
 }
 
 fn linked(thread: &Thread, tab: &view::Tab, current: bool) -> Option<Linked> {
@@ -1088,14 +1151,17 @@ mod tests {
 
         let blocker = assert_some!(details.blockers.first());
         assert_eq!(
-            (blocker.key.as_str(), blocker.thread.as_ref()),
-            ("ORB-2111", None)
+            (blocker.title.as_str(), &blocker.opens),
+            (
+                "ORB-2111",
+                &Opens::Page("https://brightmoor.jira.example/browse/ORB-2111".to_owned())
+            )
         );
         assert_eq!(details.blockers.len(), 1, "only unresolved blockers");
         let opens_own = details_of(&thread, |id| id.as_str() == "ticket:ORB-2111");
         assert_eq!(
-            assert_some!(opens_own.blockers.first()).thread,
-            Some(id("ticket:ORB-2111"))
+            assert_some!(opens_own.blockers.first()).opens,
+            Opens::Item(id("ticket:ORB-2111"))
         );
 
         let tabs = details
@@ -1135,6 +1201,26 @@ mod tests {
             (section.label, section.value.as_str()),
             ("Section", "My work")
         );
+    }
+
+    #[rstest]
+    #[case::question_asked("Analyse refund total drift", &[("Dace", "Waiting for a reply")])]
+    #[case::waiting_by_hand("VAT rounding on credit notes", &[("#proj-invoicing", "Waiting for a reply")])]
+    #[case::conversation_set_to_waiting("Which migration goes first on Friday?", &[("Rihards, Elza", "Waiting for a reply")])]
+    #[case::reviewed_by_me("Template locale fallback", &[("notify-service#85", "Open, changes requested")])]
+    #[case::not_shared_for_review_yet("Hold expiry", &[])]
+    fn details_show_what_the_item_waits_on_others_for(
+        #[case] title: &str,
+        #[case] expected: &[(&str, &str)],
+    ) {
+        let threads = threads();
+        let thread = assert_some!(threads.iter().find(|thread| thread.title == title));
+        let blockers = details_of(thread, |_| false).blockers;
+        let shown = blockers
+            .iter()
+            .map(|blocker| (blocker.title.as_str(), blocker.detail.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(shown, expected);
     }
 
     #[test]

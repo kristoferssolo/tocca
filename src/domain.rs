@@ -661,6 +661,22 @@ impl Context {
             Self::Note(note) => key.strip_prefix("note:") == Some(note.id.0.as_str()),
         }
     }
+
+    /// The user's question nobody has answered: the last word in a Slack
+    /// thread or a ticket's comments, when the user wrote it and it ends in
+    /// a question mark.
+    #[must_use]
+    pub fn open_question(&self) -> Option<&Message> {
+        let messages = match self {
+            Self::Ticket(ticket) => ticket.discussion.comments.as_slice(),
+            Self::Slack(slack) => slack.messages.as_slice(),
+            Self::PullRequest(_) | Self::Note(_) => return None,
+        };
+        messages
+            .iter()
+            .rfind(|message| !message.is_informational())
+            .filter(|message| message.from_me && message.text.trim_end().ends_with('?'))
+    }
 }
 
 /// A context together with whose move it is in that context.
@@ -684,6 +700,48 @@ pub struct ThreadContext {
     /// wrote in it since, or the user marked it unread
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<Timestamp>,
+}
+
+impl ThreadContext {
+    /// What the user waits for here, whatever the rest of the item says. A
+    /// ticket that only follows its pull request waits for nothing itself.
+    fn awaits(&self) -> Option<AwaitedKind> {
+        if self.turn != Turn::Theirs {
+            return None;
+        }
+        match &self.context {
+            Context::PullRequest(pr)
+                if pr.role == PrRole::Author
+                    && pr.state == PrState::Open
+                    && pr.review == ReviewDecision::Pending =>
+            {
+                Some(AwaitedKind::Review)
+            }
+            Context::Slack(_) => Some(AwaitedKind::Reply),
+            _ if self.manual == Some(ContextStatus::Waiting) => Some(AwaitedKind::Reply),
+            _ => None,
+        }
+    }
+}
+
+/// What someone else owes the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AwaitedKind {
+    /// A review of the user's own pull request
+    Review,
+    /// An answer to the user, or anything else they put in Waiting by hand
+    Reply,
+    /// Another next step, such as testing a ticket or reworking a pull
+    /// request the user reviewed
+    Move,
+}
+
+/// Something a thread waits on someone else for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Awaited<'a> {
+    pub kind: AwaitedKind,
+    /// Where it is awaited; `None` when only the item as a whole waits.
+    pub context: Option<&'a Context>,
 }
 
 /// The Jira link type a ticket the user adds is linked with, when they ask
@@ -862,6 +920,84 @@ impl Thread {
                     _ => None,
                 })
             })
+    }
+
+    /// Everything the thread waits on someone else for: reviews of the user's
+    /// pull requests, conversations and items the user put in Waiting, and a
+    /// question nobody has answered. When none of those explains why the
+    /// thread is in Waiting, it is each context that is someone else's move,
+    /// or else the thread as a whole, so a thread in Waiting always waits for
+    /// something.
+    ///
+    /// A pull request the user has yet to share for review is their own move,
+    /// and a settled thread waits for nothing.
+    #[must_use]
+    pub fn awaited(&self) -> Vec<Awaited<'_>> {
+        if matches!(self.state, ThreadState::Settled { .. }) {
+            return Vec::new();
+        }
+        let mut found = self
+            .contexts
+            .iter()
+            .filter(|entry| !self.offers_share(&entry.context))
+            .filter_map(|entry| {
+                Some(Awaited {
+                    kind: entry.awaits()?,
+                    context: Some(&entry.context),
+                })
+            })
+            .collect::<Vec<_>>();
+        if self.waiting.is_some() || self.asked.is_some() {
+            let context = self
+                .contexts
+                .iter()
+                .filter_map(|entry| Some((entry.context.open_question()?.at, &entry.context)))
+                .max_by_key(|(at, _)| *at)
+                .map(|(_, context)| context);
+            let listed = found.iter().any(|awaited| match context {
+                Some(_) => awaited.context == context,
+                None => awaited.kind == AwaitedKind::Reply,
+            });
+            if !listed {
+                found.push(Awaited {
+                    kind: AwaitedKind::Reply,
+                    context,
+                });
+            }
+        }
+        if found.is_empty() && self.state == ThreadState::Waiting {
+            found.extend(
+                self.contexts
+                    .iter()
+                    .filter(|entry| entry.turn == Turn::Theirs)
+                    .map(|entry| Awaited {
+                        kind: AwaitedKind::Move,
+                        context: Some(&entry.context),
+                    }),
+            );
+            if found.is_empty() {
+                found.push(Awaited {
+                    kind: AwaitedKind::Move,
+                    context: None,
+                });
+            }
+        }
+        found
+    }
+
+    /// Whether an action offers to share `context` for review.
+    #[must_use]
+    pub fn offers_share(&self, context: &Context) -> bool {
+        let Context::PullRequest(pr) = context else {
+            return false;
+        };
+        self.actions.iter().any(|action| match action {
+            Action::ShareForReview { repo, number } => *repo == pr.repo && *number == pr.number,
+            Action::ShareStack { repo, numbers } => {
+                *repo == pr.repo && numbers.contains(&pr.number)
+            }
+            Action::TransitionTicket { .. } => false,
+        })
     }
 }
 
