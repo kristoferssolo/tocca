@@ -394,7 +394,7 @@ pub fn readable_keys(thread: &Thread, indexes: impl IntoIterator<Item = usize>) 
         .into_iter()
         .filter_map(|index| thread.contexts.get(index))
         .filter(|context| !matches!(context.context, Context::Note(_)))
-        .map(|context| context_key(&context.context))
+        .map(|context| context.context.key())
         .collect()
 }
 
@@ -421,12 +421,7 @@ pub fn unread_activity<'a>(
         .into_iter()
         .flat_map(|thread| &thread.contexts)
         .filter(|context| context.unread.is_some())
-        .map(|context| {
-            (
-                context_key(&context.context),
-                engine::latest_activity(context),
-            )
-        })
+        .map(|context| (context.context.key(), engine::latest_activity(context)))
         .filter(|(key, _)| wanted(key))
         .collect()
 }
@@ -566,6 +561,10 @@ pub struct Groups {
     /// Threads that are not settled with an open or draft pull request of
     /// the user's own, most recently updated first.
     pub my_prs: Vec<Arc<Thread>>,
+    inbox_unread: usize,
+    todo_unread: usize,
+    reviews_unread: usize,
+    my_prs_unread: usize,
 }
 
 impl Groups {
@@ -573,22 +572,29 @@ impl Groups {
     pub fn of(threads: &[Arc<Thread>]) -> Self {
         let mut groups = Self::default();
         for thread in threads {
-            let group = match thread.state {
-                ThreadState::Inbox => &mut groups.inbox,
-                ThreadState::Todo => &mut groups.todo,
-                ThreadState::Waiting => &mut groups.waiting,
-                ThreadState::Snoozed { .. } => &mut groups.snoozed,
-                ThreadState::Settled { .. } => &mut groups.settled,
+            let unread = is_unread(thread);
+            let add = |list: &mut Vec<Arc<Thread>>, count: &mut usize| {
+                list.push(Arc::clone(thread));
+                *count = count.saturating_add(usize::from(unread));
             };
-            group.push(Arc::clone(thread));
-            if is_unread(thread) {
+            match thread.state {
+                ThreadState::Inbox => add(&mut groups.inbox, &mut groups.inbox_unread),
+                ThreadState::Todo => add(&mut groups.todo, &mut groups.todo_unread),
+                ThreadState::Waiting => groups.waiting.push(Arc::clone(thread)),
+                ThreadState::Snoozed { .. } => groups.snoozed.push(Arc::clone(thread)),
+                ThreadState::Settled { .. } => groups.settled.push(Arc::clone(thread)),
+            }
+            if unread {
                 groups.unread.push(Arc::clone(thread));
             }
-            if has_open_pull_request(thread, false) {
-                groups.reviews.push(Arc::clone(thread));
-            }
-            if has_open_pull_request(thread, true) {
-                groups.my_prs.push(Arc::clone(thread));
+            if !matches!(thread.state, ThreadState::Settled { .. }) {
+                let (review, mine) = open_pull_request_roles(thread);
+                if review {
+                    add(&mut groups.reviews, &mut groups.reviews_unread);
+                }
+                if mine {
+                    add(&mut groups.my_prs, &mut groups.my_prs_unread);
+                }
             }
         }
         for list in [
@@ -624,6 +630,18 @@ impl Groups {
         }
     }
 
+    /// How many threads in `section` are unread.
+    #[must_use]
+    pub const fn section_unread(&self, section: Section) -> usize {
+        match section {
+            Section::Inbox => self.inbox_unread,
+            Section::Todo => self.todo_unread,
+            Section::Unread => self.unread.len(),
+            Section::Reviews => self.reviews_unread,
+            Section::MyPrs => self.my_prs_unread,
+        }
+    }
+
     /// The threads of shelf `which`.
     #[must_use]
     pub fn shelf(&self, which: Shelf) -> &[Arc<Thread>] {
@@ -635,20 +653,25 @@ impl Groups {
     }
 }
 
-/// Whether `thread` is not settled and has an open or draft pull request
-/// that the user wrote (`authored`) or reviews.
-fn has_open_pull_request(thread: &Thread, authored: bool) -> bool {
-    !matches!(thread.state, ThreadState::Settled { .. })
-        && thread
-            .contexts
-            .iter()
-            .any(|context| match &context.context {
-                Context::PullRequest(pr) => {
-                    matches!(pr.state, PrState::Open | PrState::Draft)
-                        && matches!(pr.role, PrRole::Author) == authored
-                }
-                _ => false,
-            })
+/// Whether `thread` has open or draft pull requests the user reviews or authored.
+fn open_pull_request_roles(thread: &Thread) -> (bool, bool) {
+    let mut review = false;
+    let mut mine = false;
+    for context in &thread.contexts {
+        if let Context::PullRequest(pr) = &context.context
+            && matches!(pr.state, PrState::Open | PrState::Draft)
+        {
+            if matches!(pr.role, PrRole::Author) {
+                mine = true;
+            } else {
+                review = true;
+            }
+            if review && mine {
+                break;
+            }
+        }
+    }
+    (review, mine)
 }
 
 const fn mark_time(state: ThreadState) -> Option<Timestamp> {
@@ -656,12 +679,6 @@ const fn mark_time(state: ThreadState) -> Option<Timestamp> {
         ThreadState::Snoozed { until: at } | ThreadState::Settled { at } => Some(at),
         ThreadState::Inbox | ThreadState::Todo | ThreadState::Waiting => None,
     }
-}
-
-/// Stable key for a context inside an expanded item.
-#[must_use]
-pub fn context_key(context: &Context) -> String {
-    context.key()
 }
 
 /// The one-click fix offered for `context`, if any.
@@ -1092,17 +1109,18 @@ pub fn move_targets(threads: &[Arc<Thread>], from: &ThreadId, query: &str) -> Ve
         .filter(|thread| thread.id != *from)
         .filter(|thread| !matches!(thread.state, ThreadState::Settled { .. }))
         .filter(|thread| {
-            if words.is_empty() {
-                return true;
-            }
-            let haystack = format!(
-                "{} {} {}",
-                thread.title,
-                thread.project.as_deref().unwrap_or_default(),
-                thread.id
-            )
-            .to_lowercase();
-            words.iter().all(|word| haystack.contains(word.as_str()))
+            words.iter().all(|word| {
+                let matches = |text: &str| {
+                    if text.is_ascii() {
+                        contains_ascii_ci(text.as_bytes(), word.as_bytes())
+                    } else {
+                        text.to_lowercase().contains(word)
+                    }
+                };
+                matches(&thread.title)
+                    || thread.project.as_deref().is_some_and(matches)
+                    || matches(thread.id.as_str())
+            })
         })
         .take(MOVE_TARGETS)
         .map(|thread| MoveTarget {
@@ -1224,9 +1242,9 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
             continue;
         }
         let (key, label) = match context {
-            Context::Ticket(_) => (context_key(context), "Jira".to_owned()),
-            Context::PullRequest(pr) => (context_key(context), format!("#{}", pr.number)),
-            Context::Slack(_) => (context_key(context), "Slack".to_owned()),
+            Context::Ticket(_) => (context.key(), "Jira".to_owned()),
+            Context::PullRequest(pr) => (context.key(), format!("#{}", pr.number)),
+            Context::Slack(_) => (context.key(), "Slack".to_owned()),
             Context::Note(_) => (NOTES_TAB.to_owned(), "Note".to_owned()),
         };
         tabs.push(Tab {
@@ -1765,10 +1783,7 @@ impl SearchQuery {
 
     fn contains(&self, text: &str) -> bool {
         if self.ascii {
-            let needle = self.needle.as_bytes();
-            text.as_bytes()
-                .windows(needle.len())
-                .any(|window| window.eq_ignore_ascii_case(needle))
+            contains_ascii_ci(text.as_bytes(), self.needle.as_bytes())
         } else {
             text.to_lowercase().contains(&self.needle)
         }
@@ -1792,24 +1807,38 @@ impl SearchQuery {
                 .any(|context| match &context.context {
                     Context::Ticket(ticket) => {
                         found(ticket.key.as_str())
-                            || found(&ticket.summary)
+                            || (ticket.summary != thread.title && found(&ticket.summary))
                             || found(&ticket.discussion.description)
                             || in_messages(&ticket.discussion.comments)
                     }
                     Context::PullRequest(pr) => {
                         (self.may_match_pr_number && found(&format!("#{}", pr.number)))
                             || found(&pr.repo)
-                            || found(&pr.title)
+                            || (pr.title != thread.title && found(&pr.title))
                             || found(&pr.description)
                             || found(&pr.author.name)
                             || in_messages(&pr.unanswered)
                     }
                     Context::Slack(slack) => {
-                        found(&slack.channel_name) || in_messages(&slack.messages)
+                        (thread.project.as_deref() != Some(slack.channel_name.as_str())
+                            && found(&slack.channel_name))
+                            || in_messages(&slack.messages)
                     }
-                    Context::Note(note) => found(&note.text),
+                    Context::Note(note) => note.text != thread.title && found(&note.text),
                 })
     }
+}
+
+fn contains_ascii_ci(text: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return true;
+    };
+    let upper = first.to_ascii_uppercase();
+    text.windows(needle.len()).any(|window| {
+        window.split_first().is_some_and(|(&byte, tail)| {
+            (byte == first || byte == upper) && tail.eq_ignore_ascii_case(rest)
+        })
+    })
 }
 
 /// Whether `thread` mentions `query`, ignoring case, in its title, project,
@@ -3008,9 +3037,11 @@ mod tests {
     }
 
     #[test]
-    fn the_todo_count_counts_unread_todo_items() {
+    fn section_unread_counts_match_unread_items_per_section() {
         let threads = fixture_threads();
-        assert_eq!(unread_count(&Groups::of(&threads).todo), 0);
+        let groups = Groups::of(&threads);
+        assert_eq!(unread_count(&groups.todo), 0);
+        assert_eq!(groups.section_unread(Section::Todo), 0);
 
         // One unread item in Todo and one elsewhere
         let in_todo = |thread: &Arc<Thread>| thread.state == ThreadState::Todo;
@@ -3021,7 +3052,21 @@ mod tests {
             let unread = with_unread((*threads[index]).clone(), 0, "2026-12-10T11:00:00Z");
             threads[index] = Arc::new(unread);
         }
-        assert_eq!(unread_count(&Groups::of(&threads).todo), 1);
+        let groups = Groups::of(&threads);
+        assert_eq!(unread_count(&groups.todo), 1);
+        for section in [
+            Section::Inbox,
+            Section::Todo,
+            Section::Unread,
+            Section::Reviews,
+            Section::MyPrs,
+        ] {
+            assert_eq!(
+                groups.section_unread(section),
+                unread_count(groups.section(section)),
+                "{section:?}"
+            );
+        }
     }
 
     #[test]

@@ -148,9 +148,15 @@ struct AppState {
     inbox: Signal<Inbox>,
     /// [`Inbox::mention_names`], apart so messages ignore other inbox changes
     mention_names: Memo<Vec<String>>,
+    /// [`Inbox::threads`], apart so sync-status-only updates reuse the same slice
+    threads: Memo<Arc<[Arc<Thread>]>>,
     /// The inbox's threads by section
     groups: Memo<Groups>,
-    /// The items the outline lists, as [`navigator::listed_ids`] gives them
+    /// The parsed search query, `None` when closed or blank
+    active_query: Memo<Option<SearchQuery>>,
+    /// The threads the outline lists, before the shelves
+    outline_threads: Memo<Vec<Arc<Thread>>>,
+    /// The ids of [`Self::outline_threads`]
     listed: Memo<HashSet<ThreadId>>,
     /// The items on screen, as [`navigator::visible_ids`] gives them
     visible: Memo<HashSet<ThreadId>>,
@@ -178,9 +184,9 @@ struct AppState {
     tab_orders: Signal<HashMap<ThreadId, Vec<String>>>,
     /// Start requests that are running or failed, by item
     starting: Signal<HashMap<ThreadId, Starting>>,
-    /// The context whose status is being saved, by [`view::context_key`]
+    /// The context whose status is being saved, by [`crate::domain::Context::key`]
     pending_status: Signal<Option<String>>,
-    /// Long descriptions the user unfolded, by [`view::context_key`]
+    /// Long descriptions the user unfolded, by [`crate::domain::Context::key`]
     unfolded: Signal<HashSet<String>>,
     section: Signal<Section>,
     /// The shelves the user opened, `None` until they load from the
@@ -223,25 +229,28 @@ struct Menu {
     /// Where it opened, in window coordinates
     x: f64,
     y: f64,
-    /// The contexts it acts on, by [`view::context_key`]
+    /// The contexts it acts on, by [`crate::domain::Context::key`]
     contexts: Vec<String>,
     /// They are unread, so the menu offers Mark read
     unread: bool,
 }
 
+/// The most recently updated inbox item, expanded on startup.
+fn initial_expanded(inbox: &Inbox) -> HashSet<ThreadId> {
+    inbox
+        .threads
+        .iter()
+        .filter(|thread| thread.state == ThreadState::Inbox)
+        .max_by_key(|thread| thread.updated_at)
+        .map(|thread| thread.id.clone())
+        .into_iter()
+        .collect()
+}
+
 /// Creates the shared state with the most recent inbox item expanded.
 fn use_app_state(inbox: Inbox) -> AppState {
     let settings = use_settings_state(inbox.needs_config);
-    let expanded = use_signal(|| {
-        inbox
-            .threads
-            .iter()
-            .filter(|thread| thread.state == ThreadState::Inbox)
-            .max_by_key(|thread| thread.updated_at)
-            .map(|thread| thread.id.clone())
-            .into_iter()
-            .collect::<HashSet<_>>()
-    });
+    let expanded = use_signal(|| initial_expanded(&inbox));
     let focus = use_signal(|| Focus::new(expanded.peek().iter().cloned()));
     let held = use_signal(HashSet::new);
     let pins = use_signal(|| None);
@@ -269,16 +278,24 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let standup = use_signal(|| Standup::Closed);
     let toast = use_signal(Toast::default);
     let unread_only = use_signal(|| false);
-    let listed = use_memo(move || {
-        let search = query.read();
-        navigator::listed_ids(Listing {
+    let active_query = use_memo(move || query.read().as_deref().and_then(SearchQuery::new));
+    let outline_threads = use_memo(move || {
+        let active_query = active_query.read();
+        navigator::outline_threads(Listing {
             threads: &threads.read(),
             groups: &groups.read(),
             section: section(),
-            query: search.as_deref().and_then(SearchQuery::new).as_ref(),
+            query: active_query.as_ref(),
             unread_only: unread_only(),
             held: &held.read(),
         })
+    });
+    let listed = use_memo(move || {
+        outline_threads
+            .read()
+            .iter()
+            .map(|thread| thread.id.clone())
+            .collect::<HashSet<_>>()
     });
     let visible = use_memo(move || {
         navigator::visible_ids(
@@ -297,7 +314,10 @@ fn use_app_state(inbox: Inbox) -> AppState {
     use_context_provider(|| AppState {
         inbox,
         mention_names,
+        threads,
         groups,
+        active_query,
+        outline_threads,
         listed,
         visible,
         expanded,
@@ -638,7 +658,7 @@ impl AppState {
             .iter()
             .filter(|thread| {
                 thread.contexts.iter().any(|context| {
-                    let key = view::context_key(&context.context);
+                    let key = context.context.key();
                     seen.iter().any(|(seen, _)| *seen == key)
                 })
             })

@@ -487,8 +487,7 @@ fn PlacementButtons(context_key: String, placed: Option<Placed>, moving: Signal<
 fn MoveForm(from: ThreadId, context_key: String, moving: Signal<bool>) -> Element {
     let state = use_context::<AppState>();
     let mut query = use_signal(String::new);
-    let threads = use_memo(move || Arc::clone(&state.inbox.read().threads));
-    let targets = view::move_targets(&threads.read(), &from, &query.read());
+    let targets = view::move_targets(&state.threads.read(), &from, &query.read());
     rsx! {
         MoveFields {
             query: query(),
@@ -818,7 +817,7 @@ pub fn QuickDoneButton(
 fn Description(
     text: String,
     fold_key: String,
-    #[props(default)] attachments: Vec<Attachment>,
+    #[props(default)] attachments: Arc<[Attachment]>,
 ) -> Element {
     let state = use_context::<AppState>();
     let unfolded_key = fold_key.clone();
@@ -837,7 +836,7 @@ fn Description(
                 MessageBlock {
                     key: "{index}",
                     block,
-                    attachments: attachments.clone(),
+                    attachments: Arc::clone(&attachments),
                 }
             }
             if folds.is_some() {
@@ -862,11 +861,12 @@ fn TicketDiscussion(
         1 => Some("1 earlier comment in Jira".to_owned()),
         count => Some(format!("{count} earlier comments in Jira")),
     };
+    let attachments: Arc<[Attachment]> = Arc::from(discussion.attachments);
     rsx! {
         Description {
             text: discussion.description,
             fold_key: fold_key.clone(),
-            attachments: discussion.attachments.clone(),
+            attachments: Arc::clone(&attachments),
         }
         if let Some(earlier) = earlier {
             a {
@@ -880,7 +880,7 @@ fn TicketDiscussion(
             ruled: described && discussion.earlier == 0,
             fold_key: Some(fold_key),
             unread_since,
-            attachments: discussion.attachments,
+            attachments,
         }
     }
 }
@@ -897,7 +897,7 @@ fn Messages(
     ruled: bool,
     fold_key: Option<String>,
     unread_since: Option<Timestamp>,
-    #[props(default)] attachments: Vec<Attachment>,
+    #[props(default)] attachments: Arc<[Attachment]>,
 ) -> Element {
     let now = Timestamp::now();
     let first_unread = view::first_unread(&messages, unread_since);
@@ -924,7 +924,7 @@ fn Messages(
                     age: header.then(|| time::age(message.at, now)),
                     message,
                     rule: header && (index > 0 || ruled) && first_unread != Some(index),
-                    attachments: attachments.clone(),
+                    attachments: Arc::clone(&attachments),
                 }
             }
         }
@@ -1034,7 +1034,7 @@ fn MessageRow(
     age: Option<String>,
     rule: bool,
     fold_key: ReadSignal<Option<String>>,
-    #[props(default)] attachments: Vec<Attachment>,
+    #[props(default)] attachments: Arc<[Attachment]>,
 ) -> Element {
     let state = use_context::<AppState>();
     let unfolded = use_memo(move || {
@@ -1078,7 +1078,7 @@ fn MessageRow(
                 MessageBlock {
                     key: "{index}",
                     block,
-                    attachments: attachments.clone(),
+                    attachments: Arc::clone(&attachments),
                 }
             }
             if let (Some(_), Some(fold_key)) = (folds, fold_key) {
@@ -1122,7 +1122,7 @@ fn FoldToggle(fold_key: String, unfolded: bool, what: &'static str) -> Element {
 /// message. List markers hang in their own column, and nested items sit
 /// under the text of the item above. Attachments come from `attachments`.
 #[component]
-fn MessageBlock(block: Block, #[props(default)] attachments: Vec<Attachment>) -> Element {
+fn MessageBlock(block: Block, #[props(default)] attachments: Arc<[Attachment]>) -> Element {
     match block {
         Block::Line(spans) => {
             let heading = spans
@@ -1159,7 +1159,7 @@ fn MessageBlock(block: Block, #[props(default)] attachments: Vec<Attachment>) ->
             }
         },
         Block::Attachment { id, label } => {
-            match attachments.into_iter().find(|file| file.id == id) {
+            match attachments.iter().find(|file| file.id == id).cloned() {
                 Some(file) if file.shows_inline() => rsx! {
                     AttachedImage { file }
                 },
@@ -1230,7 +1230,7 @@ fn FileLink(file: Attachment) -> Element {
 /// Styled text, with mentions of the user highlighted and attached files
 /// named from `attachments`.
 #[component]
-fn Spans(spans: Vec<Span>, #[props(default)] attachments: Vec<Attachment>) -> Element {
+fn Spans(spans: Vec<Span>, #[props(default)] attachments: Arc<[Attachment]>) -> Element {
     let state = use_context::<AppState>();
     let names = state.mention_names.read();
     rsx! {

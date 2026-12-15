@@ -10,11 +10,11 @@ use crate::{
         detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
         focus_after_render,
         icons::{Glyph, Icon},
-        navigator::{self, Listing, SETTLED_FIRST, SETTLED_PAGE, Side},
+        navigator::{self, SETTLED_FIRST, SETTLED_PAGE, Side},
         sidebars::ShowPanel,
         snooze::{CustomSnoozeSlot, MenuKind, SnoozeMenu},
         time, use_replay,
-        view::{self, Dwell, READ_DWELL_MS, SearchQuery, Section, Shelf, StartKind, Tab},
+        view::{self, Dwell, READ_DWELL_MS, Section, Shelf, StartKind, Tab},
     },
 };
 use dioxus::prelude::*;
@@ -29,23 +29,11 @@ use std::{
 #[component]
 pub fn Outline() -> Element {
     let state = use_context::<AppState>();
-    // A refresh that only updates sync states keeps the same threads, so
-    // search results skip the re-render too.
-    let threads = use_memo(move || Arc::clone(&state.inbox.read().threads));
-    let any_unread = use_memo(move || threads.read().iter().any(|thread| view::is_unread(thread)));
-    let active_query = use_memo(move || state.query.read().as_deref().and_then(SearchQuery::new));
     let groups = state.groups.read();
     let section = (state.section)();
-    let query = active_query.read();
+    let query = state.active_query.read();
     let unread_only = (state.unread_only)();
-    let shown = navigator::outline_threads(Listing {
-        threads: &threads.read(),
-        groups: &groups,
-        section,
-        query: query.as_ref(),
-        unread_only,
-        held: &state.held.read(),
-    });
+    let shown = state.outline_threads.read();
     let (title, list_id) = match &*query {
         Some(_) => ("Results", "results"),
         None => (section.title(), section.title()),
@@ -72,8 +60,9 @@ pub fn Outline() -> Element {
                 count,
                 pop,
                 searching: query.is_some(),
-                todo: groups.todo.clone(),
-                any_unread: any_unread(),
+                todo_count: groups.todo.len(),
+                todo_unread: groups.section_unread(Section::Todo),
+                any_unread: !groups.unread.is_empty(),
             }
             SearchBar {}
             Notices {}
@@ -87,7 +76,7 @@ pub fn Outline() -> Element {
                     key: "{id}",
                     class: "relative",
                     "data-motion-list": "{id}",
-                    for thread in &shown {
+                    for thread in shown.iter() {
                         WorkItem { key: "{thread.id}", thread: Arc::clone(thread) }
                     }
                 }
@@ -134,16 +123,15 @@ fn Header(
     count: usize,
     pop: &'static str,
     searching: bool,
-    todo: Vec<Arc<Thread>>,
+    todo_count: usize,
+    todo_unread: usize,
     any_unread: bool,
 ) -> Element {
     let state = use_context::<AppState>();
     let section = (state.section)();
     let search_open = use_memo(move || state.query.read().is_some())();
     let drafting = use_memo(move || *state.standup.read() == Standup::Drafting)();
-    let new_count = view::unread_count(&todo);
     let unread_only = (state.unread_only)();
-    let todo_count = todo.len();
     let (settings_tip, settings_keys) = SETTINGS_SHORTCUTS;
     let standup_label = if drafting {
         "Drafting standup…"
@@ -186,10 +174,10 @@ fn Header(
                     button {
                         r#type: "button",
                         class: "btn-text",
-                        class: if new_count > 0 { "new-count text-blue hover:text-blue" },
+                        class: if todo_unread > 0 { "new-count text-blue hover:text-blue" },
                         onclick: move |_| state.show(Section::Todo),
-                        if new_count > 0 {
-                            "{new_count} new"
+                        if todo_unread > 0 {
+                            "{todo_unread} new"
                         } else {
                             "Todo {todo_count}"
                         }
@@ -322,8 +310,6 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
     // re-renders only that row.
     let expanded = use_memo(move || state.expanded.read().contains(&expanded_id))();
     let unread = view::is_unread(&thread);
-    let readable = view::readable_keys(&thread, 0..thread.contexts.len());
-    let menu_keys = readable.clone();
     let now = Timestamp::now();
     let next = if is_marked(thread.state) || thread.waiting.is_some() {
         view::next_step(&thread, now, &TimeZone::system())
@@ -337,6 +323,8 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
     let detail_id = format!("work-{}", thread.id);
     let toggle_id = thread.id.clone();
     let item_id = format!("item-{}", thread.id);
+    let menu_thread = Arc::clone(&thread);
+    let key_thread = Arc::clone(&thread);
     rsx! {
         li { id: "{item_id}", class: "work-item",
             div { class: "work-line",
@@ -350,12 +338,15 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
                     oncontextmenu: move |event| {
                         event.prevent_default();
                         let at = event.client_coordinates();
-                        state.open_menu(at.x, at.y, menu_keys.clone(), unread);
+                        let keys = view::readable_keys(&menu_thread, 0..menu_thread.contexts.len());
+                        state.open_menu(at.x, at.y, keys, unread);
                     },
                     onkeydown: move |event| {
                         if is_unread_key(&event) {
                             event.prevent_default();
-                            state.mark_unread(readable.clone());
+                            let keys =
+                                view::readable_keys(&key_thread, 0..key_thread.contexts.len());
+                            state.mark_unread(keys);
                         }
                     },
                     span { class: "chevron work-chevron",
@@ -589,7 +580,7 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                 thread
                     .contexts
                     .get(index)
-                    .map(|context| (index, view::context_key(&context.context)))
+                    .map(|context| (index, context.context.key()))
             })
             .collect::<Vec<_>>()
     });

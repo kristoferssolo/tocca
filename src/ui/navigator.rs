@@ -4,8 +4,8 @@
 
 use crate::{
     domain::{
-        Checks, Context, Message, PrRole, PrState, ReviewDecision, Thread, ThreadId, ThreadState,
-        Ticket,
+        Checks, Context, Message, PrRole, PrState, PullRequest, ReviewDecision, Thread, ThreadId,
+        ThreadState, Ticket,
     },
     mrkdwn,
     ui::{
@@ -247,15 +247,6 @@ pub const fn settled_shown_for(index: usize) -> usize {
     SETTLED_FIRST.saturating_add(pages.saturating_mul(SETTLED_PAGE))
 }
 
-/// The ids of the items the outline lists, before the shelves.
-#[must_use]
-pub fn listed_ids(listing: Listing<'_>) -> HashSet<ThreadId> {
-    outline_threads(listing)
-        .iter()
-        .map(|thread| thread.id.clone())
-        .collect()
-}
-
 /// The items shelf `which` lists: its own, except those the outline above
 /// already lists, as Unread and the pull request sections may, so no item
 /// shows twice.
@@ -293,8 +284,10 @@ pub fn visible_ids(
             usize::MAX
         };
         ids.extend(
-            shelf_rows(groups, shelf, listed)
+            groups
+                .shelf(shelf)
                 .iter()
+                .filter(|thread| !listed.contains(&thread.id))
                 .take(limit)
                 .map(|thread| thread.id.clone()),
         );
@@ -339,56 +332,85 @@ pub struct Entry {
 /// Entries the activity page lists at most.
 const ACTIVITY_LIMIT: usize = 12;
 
+#[derive(Clone, Copy)]
+enum ActivityEvent<'a> {
+    Message(&'a Message),
+    Review(&'a PullRequest),
+    Merge(u64),
+}
+
+/// The sidebar shows only a few rows. Keep those in order, preserving
+/// source order for ties, and format their text after selection.
+fn keep_latest<T>(rows: &mut Vec<(Timestamp, T)>, limit: usize, at: Timestamp, value: T) {
+    if rows.len() == limit {
+        if rows.last().is_none_or(|(last, _)| at <= *last) {
+            return;
+        }
+        rows.pop();
+    }
+    let position = rows.partition_point(|(other, _)| *other >= at);
+    rows.insert(position, (at, value));
+}
+
 /// The latest activity in each context of `threads`, newest first: a
 /// message from someone else, a review of the user's pull request with or
 /// without comments, or a merge, at the time its source gives.
 #[must_use]
 pub fn recent_activity(threads: &[Arc<Thread>]) -> Vec<Entry> {
-    let mut entries = threads
-        .iter()
-        .flat_map(|thread| {
-            thread.contexts.iter().filter_map(|context| {
-                let (at, title) = latest_event(&context.context)?;
-                Some(Entry {
-                    thread: thread.id.clone(),
-                    tab: view::context_key(&context.context),
-                    icon: ContextIcon::for_context(&context.context),
-                    title,
-                    detail: format!("{} · {}", thread.title, short_place(&context.context)),
-                    at: Some(at),
-                    unread: context.unread.is_some(),
-                })
-            })
+    let mut candidates = Vec::with_capacity(ACTIVITY_LIMIT);
+    for thread in threads {
+        for context in &thread.contexts {
+            let Some((at, event)) = latest_event(&context.context) else {
+                continue;
+            };
+            keep_latest(
+                &mut candidates,
+                ACTIVITY_LIMIT,
+                at,
+                (thread, context, event),
+            );
+        }
+    }
+    candidates
+        .into_iter()
+        .map(|(at, (thread, context, event))| Entry {
+            thread: thread.id.clone(),
+            tab: context.context.key(),
+            icon: ContextIcon::for_context(&context.context),
+            title: event_title(&context.context, event),
+            detail: format!("{} · {}", thread.title, short_place(&context.context)),
+            at: Some(at),
+            unread: context.unread.is_some(),
         })
-        .collect::<Vec<_>>();
-    entries.sort_by_key(|entry| Reverse(entry.at));
-    entries.truncate(ACTIVITY_LIMIT);
-    entries
+        .collect()
 }
 
-/// The latest event in `context` and what to call it. A review names the
-/// pull request's review decision now, since the source keeps only when
-/// the last review came, not what it said.
-fn latest_event(context: &Context) -> Option<(Timestamp, String)> {
+/// The latest event in `context`, without allocating strings until the top
+/// entries are chosen.
+fn latest_event(context: &Context) -> Option<(Timestamp, ActivityEvent<'_>)> {
     let message =
-        latest_from_others(context).map(|message| (message.at, activity_title(context, message)));
+        latest_from_others(context).map(|message| (message.at, ActivityEvent::Message(message)));
     let Context::PullRequest(pr) = context else {
         return message;
     };
-    let number = pr.number;
-    let review = pr.reviewed_at.map(|at| {
-        let title = match pr.review {
-            ReviewDecision::Approved => format!("#{number} approved"),
-            ReviewDecision::ChangesRequested => format!("Changes requested on #{number}"),
-            ReviewDecision::Pending => format!("#{number} reviewed"),
-        };
-        (at, title)
-    });
-    let merge = pr.merged_at.map(|at| (at, format!("#{number} merged")));
+    let review = pr.reviewed_at.map(|at| (at, ActivityEvent::Review(pr)));
+    let merge = pr.merged_at.map(|at| (at, ActivityEvent::Merge(pr.number)));
     [message, review, merge]
         .into_iter()
         .flatten()
         .max_by_key(|(at, _)| *at)
+}
+
+fn event_title(context: &Context, event: ActivityEvent<'_>) -> String {
+    match event {
+        ActivityEvent::Message(message) => activity_title(context, message),
+        ActivityEvent::Review(pr) => match pr.review {
+            ReviewDecision::Approved => format!("#{} approved", pr.number),
+            ReviewDecision::ChangesRequested => format!("Changes requested on #{}", pr.number),
+            ReviewDecision::Pending => format!("#{} reviewed", pr.number),
+        },
+        ActivityEvent::Merge(number) => format!("#{number} merged"),
+    }
 }
 
 fn messages(context: &Context) -> &[Message] {
@@ -679,31 +701,30 @@ fn pull_request_facts(
 
 /// The latest messages from others in `thread`, newest first.
 fn replies(thread: &Thread) -> Vec<Entry> {
-    let mut found = thread
-        .contexts
-        .iter()
-        .flat_map(|context| {
-            messages(&context.context)
-                .iter()
-                .filter(|message| !message.from_me)
-                .map(move |message| Entry {
-                    thread: thread.id.clone(),
-                    tab: view::context_key(&context.context),
-                    icon: ContextIcon::for_context(&context.context),
-                    title: format!(
-                        "{} · {}",
-                        message.author.name,
-                        short_place(&context.context)
-                    ),
-                    detail: mrkdwn::plain(&message.text),
-                    at: Some(message.at),
-                    unread: context.unread.is_some_and(|since| message.at > since),
-                })
+    let mut candidates = Vec::with_capacity(REPLY_LIMIT);
+    for context in &thread.contexts {
+        for message in messages(&context.context) {
+            if !message.from_me {
+                keep_latest(&mut candidates, REPLY_LIMIT, message.at, (context, message));
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .map(|(at, (context, message))| Entry {
+            thread: thread.id.clone(),
+            tab: context.context.key(),
+            icon: ContextIcon::for_context(&context.context),
+            title: format!(
+                "{} · {}",
+                message.author.name,
+                short_place(&context.context)
+            ),
+            detail: mrkdwn::plain(&message.text),
+            at: Some(at),
+            unread: context.unread.is_some_and(|since| at > since),
         })
-        .collect::<Vec<_>>();
-    found.sort_by_key(|entry| Reverse(entry.at));
-    found.truncate(REPLY_LIMIT);
-    found
+        .collect()
 }
 
 #[cfg(test)]
@@ -1018,6 +1039,30 @@ mod tests {
             entries.iter().all(|entry| !entry.title.starts_with("Me ")),
             "the user's own messages are not activity"
         );
+    }
+
+    #[test]
+    fn replies_keep_source_order_when_a_late_arrival_pushes_out_a_tie() {
+        let mut thread = pr_thread(&threads());
+        with_pr(&mut thread, |pr| {
+            let comment = assert_some!(pr.unanswered.first()).clone();
+            pr.unanswered = ["first", "second", "third", "newest"]
+                .map(|text| Message {
+                    text: text.to_owned(),
+                    at: if text == "newest" {
+                        ts(NOW)
+                    } else {
+                        ts("2026-12-10T11:59:00Z")
+                    },
+                    ..comment.clone()
+                })
+                .into();
+        });
+        let shown = replies(&thread)
+            .into_iter()
+            .map(|entry| entry.detail)
+            .collect::<Vec<_>>();
+        assert_eq!(shown, ["newest", "first", "second"]);
     }
 
     #[test]
