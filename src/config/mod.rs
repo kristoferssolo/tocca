@@ -14,7 +14,7 @@ pub use crate::config::{
     form::{ConfigFile, SaveError, field_error},
     secrets::{SecretError, SecretStore, SecretToken, TokenKind, open_store},
 };
-use crate::{config::file::FileConfig, engine::WorkflowConfig};
+use crate::{config::file::FileConfig, engine::WorkflowConfig, settings::Provider};
 use jiff::{
     civil::{Time, Weekday},
     tz::TimeZone,
@@ -93,8 +93,11 @@ pub struct StandupConfig {
     pub weekdays: Vec<Weekday>,
     pub local_time: Time,
     pub time_zone: TimeZone,
-    pub claude_path: PathBuf,
-    pub model: String,
+    pub provider: Provider,
+    /// The selected provider's CLI
+    pub cli_path: PathBuf,
+    /// `None` leaves the choice to the CLI
+    pub model: Option<String>,
 }
 
 /// Why a configuration file could not be loaded
@@ -206,7 +209,7 @@ fn database_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claims::{assert_err, assert_ok, assert_some};
+    use claims::{assert_err, assert_none, assert_ok, assert_some, assert_some_eq};
     use rstest::{fixture, rstest};
     use std::assert_matches;
 
@@ -264,10 +267,10 @@ mod tests {
         assert_eq!(config.standup.local_time, Time::constant(10, 15, 0, 0));
         assert_eq!(config.standup.time_zone.iana_name(), Some("Europe/Riga"));
         assert_eq!(
-            config.standup.claude_path,
+            config.standup.cli_path,
             assert_some!(env::home_dir()).join(".local/bin/claude")
         );
-        assert_eq!(config.standup.model, "haiku");
+        assert_some_eq!(config.standup.model.as_deref(), "haiku");
         assert_eq!(config.mention_names, ["Example Reader", "EXAMPLE_READER"]);
     }
 
@@ -289,9 +292,19 @@ mod tests {
         );
         assert_eq!(config.standup.local_time, Time::constant(10, 0, 0, 0));
         assert_eq!(config.standup.time_zone.iana_name(), Some("Europe/Riga"));
-        assert_eq!(config.standup.claude_path, Path::new("claude"));
-        assert_eq!(config.standup.model, "sonnet");
+        assert_eq!(config.standup.provider, Provider::Claude);
+        assert_eq!(config.standup.cli_path, Path::new("claude"));
+        assert_some_eq!(config.standup.model.as_deref(), "sonnet");
         assert_eq!(config.mention_names, ["example-reader"]);
+    }
+
+    #[rstest]
+    fn each_provider_keeps_its_own_cli_and_model(fixture_dir: PathBuf) {
+        let path = fixture_dir.join("codex.toml");
+        let standup = assert_ok!(Config::load(Some(&path))).standup;
+        assert_eq!(standup.provider, Provider::Codex);
+        assert_eq!(standup.cli_path, Path::new("codex"));
+        assert_none!(standup.model);
     }
 
     #[rstest]
@@ -320,6 +333,7 @@ mod tests {
     #[case::empty_weekdays("empty-weekdays.toml", "standup.weekdays")]
     #[case::blank_cli("blank-cli.toml", "standup.claude_path")]
     #[case::blank_model("blank-model.toml", "standup.model")]
+    #[case::unknown_provider("bad-provider.toml", "standup.provider")]
     #[case::blank_mention_name("blank-mention-name.toml", "mention_names")]
     fn field_errors_name_the_setting_and_file(
         fixture_dir: PathBuf,

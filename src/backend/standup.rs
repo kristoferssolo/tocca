@@ -3,7 +3,7 @@ use crate::{
     config::StandupConfig,
     domain::Thread,
     standup::{
-        Claude, MeetingSchedule, RunError, ScheduleError, build_input, meeting_window, parse_reply,
+        Cli, MeetingSchedule, RunError, ScheduleError, build_input, meeting_window, parse_reply,
         render_prompt,
     },
 };
@@ -14,8 +14,8 @@ use thiserror::Error;
 /// Open work without an update for this long is reported as a blocker
 const BLOCKER_AFTER: Duration = Duration::from_hours(48);
 
-/// How long the Claude CLI may take to answer
-const CLAUDE_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long the CLI may take to answer
+const CLI_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Why a standup could not be drafted
 #[derive(Debug, Error)]
@@ -28,11 +28,12 @@ pub enum StandupError {
     Run(#[from] RunError),
 }
 
-pub fn claude(config: &StandupConfig) -> Claude {
-    Claude {
-        executable: config.claude_path.clone(),
+pub fn cli(config: &StandupConfig) -> Cli {
+    Cli {
+        provider: config.provider,
+        executable: config.cli_path.clone(),
         model: config.model.clone(),
-        timeout: CLAUDE_TIMEOUT,
+        timeout: CLI_TIMEOUT,
     }
 }
 
@@ -75,7 +76,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures;
+    use crate::{fixtures, settings::Provider};
     use claims::{assert_err, assert_ok, assert_some};
     use jiff::{
         civil::{Time, Weekday},
@@ -90,8 +91,9 @@ mod tests {
             weekdays: vec![Weekday::Monday, Weekday::Thursday],
             local_time: Time::constant(10, 0, 0, 0),
             time_zone: TimeZone::UTC,
-            claude_path: PathBuf::from("claude-must-not-run"),
-            model: "sonnet".to_owned(),
+            provider: Provider::Claude,
+            cli_path: PathBuf::from("claude-must-not-run"),
+            model: None,
         }
     }
 

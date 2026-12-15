@@ -412,7 +412,7 @@ pub async fn mark_unread(contexts: Vec<String>) -> Result<Inbox, ServerFnError> 
         .map_err(backend::failed("mark_unread"))
 }
 
-/// Drafts a standup update from the inbox with the Claude CLI
+/// Drafts a standup update from the inbox with the configured CLI
 ///
 /// # Errors
 ///

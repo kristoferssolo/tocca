@@ -7,8 +7,8 @@
 
 use crate::{
     settings::{
-        self as api, Field, FieldError, Kind, Saved, Section, Service, SettingsForm, SettingsView,
-        TokenState,
+        self as api, Field, FieldError, Kind, Provider, Saved, Section, Service, SettingsForm,
+        SettingsView, TokenState,
     },
     ui::{
         AppState, TOAST_TIMER_SCRIPT, error_message,
@@ -516,13 +516,20 @@ fn SettingsScreen() -> Element {
 
 #[component]
 fn SettingsSection(section: Section, database_path: String, token: Option<TokenState>) -> Element {
+    let settings = use_context::<AppState>().settings;
+    let provider = use_memo(move || {
+        Provider::from_key(settings.draft.read().get(Field::StandupProvider)).unwrap_or_default()
+    })();
+    let fields = section
+        .fields()
+        .filter(move |field| field.provider().is_none_or(|only| only == provider));
     rsx! {
         section { aria_labelledby: "settings-{section.title()}",
             h2 { id: "settings-{section.title()}", class: "settings-heading", "{section.title()}" }
             if let (Some(service), Some(state)) = (section.service(), token) {
                 TokenRow { service, state }
             }
-            for field in section.fields() {
+            for field in fields {
                 FieldRow {
                     key: "{field.key()}",
                     field,
@@ -632,6 +639,36 @@ fn FieldRow(field: Field, read_only: Option<String>) -> Element {
                                 }
                             },
                             "{short}"
+                        }
+                    }
+                }
+            }
+        }
+        (Kind::Provider, _) => {
+            let shown = if value.is_empty() {
+                field.placeholder().to_owned()
+            } else {
+                value
+            };
+            rsx! {
+                select {
+                    id: "{id}",
+                    class: "settings-input",
+                    aria_invalid: invalid,
+                    onchange: move |event| {
+                        settings.edit(field, event.value());
+                        settings.commit(field);
+                    },
+                    // A name typed into the file that tocca does not know
+                    if Provider::from_key(&shown).is_none() {
+                        option { value: "{shown}", selected: true, "{shown}" }
+                    }
+                    for provider in Provider::ALL {
+                        option {
+                            key: "{provider.key()}",
+                            value: provider.key(),
+                            selected: provider.key() == shown,
+                            {provider.name()}
                         }
                     }
                 }
@@ -957,6 +994,8 @@ mod tests {
             if field.kind() != Kind::ReadOnly
                 && field.kind() != Kind::Toggle
                 && field.kind() != Kind::Weekdays
+                && field.kind() != Kind::Provider
+                && field.provider().is_none_or(|only| only == Provider::Claude)
             {
                 assert!(
                     html.contains(&format!(r#"placeholder="{}""#, field.placeholder())),
@@ -970,6 +1009,27 @@ mod tests {
         assert_eq!(html.matches("aria-pressed=true").count(), 2, "{html}");
         assert!(!html.contains("role=\"alert\""), "{html}");
         assert!(!html.contains(">Save<"), "nothing to save yet: {html}");
+    }
+
+    #[test]
+    fn choosing_a_provider_shows_its_own_settings() {
+        let mut screen = Screen::new();
+        let mut form = SettingsForm::default();
+        form.set(Field::StandupModel, "haiku".to_owned());
+        let html = screen.after(|settings| {
+            settings.loaded(view(Some(1), form, Vec::new()), None);
+        });
+        assert!(html.contains("Claude CLI"), "{html}");
+        assert!(html.contains(r#"value="haiku""#), "{html}");
+        assert!(!html.contains("Codex CLI"), "{html}");
+
+        let html = screen.after(|settings| {
+            settings.edit(Field::StandupProvider, "codex".to_owned());
+        });
+        assert!(html.contains("Codex CLI"), "{html}");
+        assert!(html.contains(r#"placeholder="Codex default""#), "{html}");
+        assert!(!html.contains("Claude CLI"), "{html}");
+        assert!(!html.contains("haiku"), "{html}");
     }
 
     #[test]
