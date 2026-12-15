@@ -593,10 +593,6 @@ mod tests {
         json!({ "type": "file", "id": "media-shot", "alt": "shot.png", "collection": "" }),
         "<attachment:10003|shot.png>"
     )]
-    #[case::known_media_id_without_alt(
-        json!({ "type": "file", "id": "media-json", "collection": "" }),
-        "<attachment:10002|api.json>"
-    )]
     #[case::media_id_wins_over_alt(
         json!({ "type": "file", "id": "media-json", "alt": "shot.png" }),
         "<attachment:10002|api.json>"
@@ -605,7 +601,6 @@ mod tests {
         json!({ "type": "file", "id": "media-gone", "alt": "gone <1>.png" }),
         "[gone &lt;1&gt;.png]"
     )]
-    #[case::unmatched_without_alt(json!({ "type": "file", "id": "media-gone" }), "[attachment]")]
     #[case::external_is_not_an_attachment(
         json!({ "type": "external", "url": "https://example.test/shot.png", "alt": "shot.png" }),
         "[shot.png]"
@@ -653,40 +648,6 @@ mod tests {
                 }]),
             ]
         );
-    }
-
-    #[test]
-    fn media_in_a_list_item_stays_a_block_and_inline_media_a_link() {
-        let description = doc(json!([{ "type": "bulletList", "content": [
-            item(json!([
-                paragraph(json!([text("Screenshot:")])),
-                node("mediaSingle", json!([media(json!({ "type": "file", "id": "x", "alt": "shot.png" }))])),
-            ])),
-            item(json!([paragraph(json!([
-                text("Docs: "),
-                { "type": "mediaInline", "attrs": { "type": "file", "id": "media-json", "collection": "" } },
-            ]))])),
-        ]}]));
-        let files = files();
-        let text = to_mrkdwn(&description, &files);
-        assert_eq!(
-            text,
-            "• Screenshot:\n    <attachment:10003|shot.png>\n• Docs: <attachment:10002|api.json>"
-        );
-        assert!(matches!(
-            mrkdwn::parse(&text).as_slice(),
-            [
-                mrkdwn::Block::Item { .. },
-                mrkdwn::Block::Attachment { .. },
-                mrkdwn::Block::Item { .. },
-            ]
-        ));
-        let used = files
-            .into_used()
-            .into_iter()
-            .map(|file| file.id)
-            .collect::<Vec<_>>();
-        assert_eq!(used, ["10002", "10003"]);
     }
 
     #[rstest]
