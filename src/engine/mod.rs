@@ -535,6 +535,13 @@ fn unanswered_mention(messages: &[Message]) -> Option<Timestamp> {
         .max()
 }
 
+/// Whether `context`, whose derived turn is `auto`, asks the user while no
+/// status is set on it
+#[must_use]
+pub fn asks(context: &Context, auto: Turn) -> bool {
+    ask_at(context, auto, None).is_some()
+}
+
 /// When `context`, whose derived turn is `auto`, started asking the user.
 /// `placement` is where the user put it by hand, if they did.
 fn ask_at(context: &Context, auto: Turn, placement: Option<&Placement>) -> Option<Timestamp> {
