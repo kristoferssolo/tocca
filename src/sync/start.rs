@@ -501,8 +501,8 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            Action, ChannelKind, Message, Placement, SlackThread, StatusCategory, ThreadContext,
-            ThreadState,
+            Action, ChannelKind, JiraNotice, Message, Placement, SlackThread, StatusCategory,
+            ThreadContext, ThreadState,
         },
         fixtures::builders,
         store::Store,
@@ -1161,7 +1161,18 @@ mod tests {
         };
         assert_ok!(store.set_context_mark(&merged.key(), old_status).await);
 
-        let ready = dm("1.0", &[READY], Some(KEY));
+        let mut ready = dm("1.0", &[READY], Some(KEY));
+        if let Context::Slack(slack) = &mut ready {
+            // A Jira update after the old answer is not news
+            slack.messages.push(Message {
+                notice: Some(JiraNotice::Update),
+                ..builders::message(
+                    &builders::person("jira", "Jira"),
+                    "Ann transitioned OPS-7 from Review ⟶ Done",
+                    ts("2026-12-14T09:25:00Z"),
+                )
+            });
+        }
         let lunch = dm("2.0", &[LUNCH, SURE], None);
         let broke = dm("3.0", &[BROKE], None);
         let split = vec![ready.clone(), lunch.clone(), broke.clone()];

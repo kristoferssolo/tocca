@@ -722,7 +722,7 @@ fn replies(thread: &Thread) -> Vec<Entry> {
             ),
             detail: mrkdwn::plain(&message.text),
             at: Some(at),
-            unread: context.unread.is_some_and(|since| at > since),
+            unread: !message.is_informational() && context.unread.is_some_and(|since| at > since),
         })
         .collect()
 }
@@ -1139,6 +1139,7 @@ mod tests {
                 at: ts("2026-12-10T11:00:00Z"),
                 url: None,
                 mentions_me: false,
+                notice: None,
             });
         }
         let details = details_of(&thread, |_| false);

@@ -71,6 +71,11 @@ impl SlackMessage {
         )
     }
 
+    /// Whether an app posted this rather than a person.
+    pub const fn is_from_bot(&self) -> bool {
+        self.bot_id.is_some()
+    }
+
     /// Whether `user_id` wrote this or is mentioned in it. Mentions of a
     /// user group, `@here`, or `@channel` do not count.
     pub fn involves(&self, user_id: &str) -> bool {
@@ -248,6 +253,7 @@ pub fn message(
         at,
         url: None,
         mentions_me,
+        notice: None,
     })
 }
 
