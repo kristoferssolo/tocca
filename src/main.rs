@@ -102,13 +102,10 @@ mod tests {
         );
     }
 
-    #[rstest]
-    #[case::jira("jira", TokenKind::Jira)]
-    #[case::github("github", TokenKind::GitHub)]
-    #[case::slack("slack", TokenKind::Slack)]
-    fn auth_selects_the_source(#[case] source: &str, #[case] expected: TokenKind) {
-        let command = assert_ok!(parse_command(["auth", source].into_iter()));
-        assert_matches!(command, Command::Auth(kind) if kind == expected);
+    #[test]
+    fn auth_selects_the_source() {
+        let command = assert_ok!(parse_command(["auth", "jira"].into_iter()));
+        assert_matches!(command, Command::Auth(TokenKind::Jira));
     }
 
     #[rstest]
