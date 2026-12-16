@@ -12,6 +12,7 @@ mod reads;
 mod shared_prs;
 mod snapshot;
 mod source;
+mod standup;
 mod sync_state;
 mod time;
 mod waits;
@@ -273,6 +274,7 @@ mod tests {
                 Some("placements".to_owned()),
                 Some("read_baseline".to_owned()),
                 Some("shared_prs".to_owned()),
+                Some("standup_draft".to_owned()),
                 Some("sync_state".to_owned()),
                 Some("thread_marks".to_owned()),
                 Some("thread_waits".to_owned()),

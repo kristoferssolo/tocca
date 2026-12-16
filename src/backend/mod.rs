@@ -21,7 +21,7 @@ pub use crate::backend::{
     standup::StandupError,
 };
 use crate::{
-    api::{Inbox, NoteAdded, SourceStatus, StandupDraft},
+    api::{Inbox, NoteAdded, SavedStandup, SourceStatus, StandupDraft},
     config::{SecretError, SecretStore, StandupConfig, open_store},
     domain::{Action, Context, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
     failure::FailureKind,
@@ -111,6 +111,8 @@ pub enum ApiError {
     Fixtures,
     #[error("a note needs some text")]
     BlankNote,
+    #[error("a standup needs some text")]
+    BlankStandup,
     #[error("the note no longer exists")]
     NoteNotFound,
     #[error("{0:?} is not a ticket key")]
@@ -135,6 +137,7 @@ impl ApiError {
             Self::Unavailable(_) => FailureKind::Config,
             Self::Fixtures
             | Self::BlankNote
+            | Self::BlankStandup
             | Self::NoteNotFound
             | Self::InvalidTicketKey(_)
             | Self::UnknownAttachment(_) => FailureKind::InvalidRequest,
@@ -740,6 +743,39 @@ impl Backend {
         .await?;
         Ok(draft)
     }
+
+    /// The standup the user last saved, if any
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend or when the standup cannot be read.
+    pub async fn saved_standup(&self) -> Result<Option<SavedStandup>, ApiError> {
+        let saved = self.live()?.store.load_standup().await;
+        Ok(saved.map_err(SyncError::from)?)
+    }
+
+    /// Saves `text` as the standup, replacing the one saved before
+    ///
+    /// # Errors
+    ///
+    /// Fails for blank text, without a live backend, or when the standup
+    /// cannot be saved.
+    pub async fn save_standup(&self, text: &str) -> Result<SavedStandup, ApiError> {
+        let live = self.live()?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(ApiError::BlankStandup);
+        }
+        let standup = SavedStandup {
+            text: text.to_owned(),
+            saved_at: Timestamp::now(),
+        };
+        live.store
+            .save_standup(&standup)
+            .await
+            .map_err(SyncError::from)?;
+        Ok(standup)
+    }
 }
 
 fn note_text(text: &str) -> Result<&str, ApiError> {
@@ -889,6 +925,22 @@ mod tests {
             assert_err!(backend.add_note(None, " \n\t").await),
             ApiError::BlankNote
         );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_blank_standup_keeps_the_saved_one(#[future(awt)] live: Fixture) {
+        let backend = &live.backend;
+        let saved = assert_ok!(backend.save_standup("  1. Shipped the export\n").await);
+        assert_eq!(saved.text, "1. Shipped the export");
+
+        assert_matches!(
+            assert_err!(backend.save_standup(" \n").await),
+            ApiError::BlankStandup
+        );
+
+        let kept = assert_some!(assert_ok!(backend.saved_standup().await));
+        assert_eq!(kept.text, saved.text);
     }
 
     #[rstest]

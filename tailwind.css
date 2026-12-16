@@ -943,6 +943,15 @@
     line-height: 1.5;
     resize: vertical;
   }
+  /* Grows with the standup draft; `rows` sizes it where that is missing */
+  .standup-text {
+    height: auto;
+    min-height: 80px;
+    padding: 6px 8px;
+    line-height: 1.5;
+    resize: vertical;
+    field-sizing: content;
+  }
   .settings-input::placeholder {
     color: var(--color-muted);
     opacity: 0.75;

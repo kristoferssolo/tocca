@@ -13,6 +13,7 @@ mod settings;
 mod shortcuts;
 mod sidebars;
 mod snooze;
+mod standup;
 mod time;
 mod title_bar;
 mod view;
@@ -20,7 +21,7 @@ mod view;
 #[cfg(feature = "server")]
 use crate::backend;
 use crate::{
-    api::{self, Inbox, StandupDraft},
+    api::{self, Inbox, SavedStandup},
     domain::{Action, ContextStatus, NoteId, Thread, ThreadId, ThreadState},
     ui::{
         attention::selection::{AttentionState, use_attention_state},
@@ -30,6 +31,7 @@ use crate::{
         shortcuts::{ShortcutsState, keymap::Keymap, use_shortcuts, use_shortcuts_state},
         sidebars::{DrawerBackdrop, Navigator, Rail},
         snooze::presets::{self, SnoozePreset},
+        standup::Standup,
         title_bar::TitleBar,
         view::{Groups, HandUnread, Phase, Replay, SearchQuery, Section, Shelf, Toast},
     },
@@ -121,14 +123,6 @@ enum Starting {
     Failed(String),
 }
 
-/// The standup draft above the outline
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Standup {
-    Closed,
-    Drafting,
-    Ready(StandupDraft),
-}
-
 /// State shared by the outline's parts. The server owns the threads; every
 /// change goes through a server function and comes back as a newer [`Inbox`].
 ///
@@ -197,6 +191,10 @@ struct AppState {
     /// The action whose request is running
     pending_action: Signal<Option<Action>>,
     standup: Signal<Standup>,
+    /// The standup last saved, once it is known
+    standup_saved: Signal<Option<SavedStandup>>,
+    /// A save of the standup is running
+    standup_saving: Signal<bool>,
     toast: Signal<Toast>,
     /// Show only unread work
     unread_only: Signal<bool>,
@@ -289,6 +287,8 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let syncing = use_signal(|| false);
     let pending_action = use_signal(|| None);
     let standup = use_signal(|| Standup::Closed);
+    let standup_saved = use_signal(|| None);
+    let standup_saving = use_signal(|| false);
     let toast = use_signal(Toast::default);
     let unread_only = use_signal(|| false);
     let attention = use_attention_state(threads, unread_only);
@@ -347,6 +347,8 @@ fn use_app_state(inbox: Inbox) -> AppState {
         syncing,
         pending_action,
         standup,
+        standup_saved,
+        standup_saving,
         toast,
         unread_only,
         menu,
@@ -919,30 +921,6 @@ impl AppState {
                 Err(error) => {
                     self.fail(&error);
                     restore(text);
-                }
-            }
-        });
-    }
-
-    fn draft_standup(mut self) {
-        if *self.standup.peek() == Standup::Drafting {
-            return;
-        }
-        self.standup.set(Standup::Drafting);
-        spawn_forever(async move {
-            let result = api::draft_standup().await;
-            // A draft closed while drafting stays closed.
-            if *self.standup.peek() != Standup::Drafting {
-                return;
-            }
-            match result {
-                Ok(draft) => {
-                    self.notice.set(None);
-                    self.standup.set(Standup::Ready(draft));
-                }
-                Err(error) => {
-                    self.fail(&error);
-                    self.standup.set(Standup::Closed);
                 }
             }
         });
