@@ -1333,6 +1333,7 @@
   }
   .side-right {
     width: clamp(240px, calc((100vw - 1100px) / 2), 304px);
+    padding-top: 4px;
     border-left: 1px solid var(--color-border-strong);
   }
   .btn-icon.panel-wide {
@@ -1397,7 +1398,7 @@
     font-weight: 540;
   }
 
-  /* A section, pin, or search in the navigator */
+  /* A section, pin, search, or Settings in the navigator */
   .nav-item,
   .nav-pin {
     display: flex;

@@ -67,7 +67,7 @@ impl Side {
 }
 
 /// Whether sidebar `side` shows beside the outline, as the user left it
-fn use_panel_shown(side: Side) -> bool {
+pub fn use_panel_shown(side: Side) -> bool {
     let state = use_context::<AppState>();
     use_memo(move || {
         let panels = state.panels.read().unwrap_or_default();
@@ -196,8 +196,8 @@ pub fn DrawerBackdrop() -> Element {
     }
 }
 
-/// The left sidebar: the outline's sections with their counts, the pinned
-/// items, the user's pull requests, and search.
+/// The left sidebar: search, the outline's sections with their counts, the
+/// pinned items, the user's pull requests, and Settings.
 #[component]
 pub fn Navigator() -> Element {
     let state = use_context::<AppState>();
@@ -234,6 +234,17 @@ pub fn Navigator() -> Element {
                 h2 { class: "side-title", "Workspace" }
             },
             nav { class: "flex min-h-0 flex-1 flex-col", aria_label: "Work",
+                button {
+                    r#type: "button",
+                    class: "nav-item",
+                    aria_pressed: searching,
+                    onclick: move |_| {
+                        state.toggle_search();
+                        state.close_drawer();
+                    },
+                    Icon { glyph: Glyph::Search }
+                    "Search work"
+                }
                 NavItem {
                     section: Section::Attention,
                     glyph: Glyph::Bell,
@@ -260,13 +271,13 @@ pub fn Navigator() -> Element {
                     button {
                         r#type: "button",
                         class: "nav-item",
-                        aria_pressed: searching,
+                        aria_keyshortcuts: state.shortcuts.aria(Command::Settings),
                         onclick: move |_| {
-                            state.toggle_search();
                             state.close_drawer();
+                            state.settings.show(None);
                         },
-                        Icon { glyph: Glyph::Search }
-                        "Search work"
+                        Icon { glyph: Glyph::Settings }
+                        "Settings"
                     }
                 }
             }

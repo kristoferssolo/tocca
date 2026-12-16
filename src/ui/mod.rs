@@ -1635,6 +1635,10 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(r#"aria-label="Show navigation""#));
+        assert!(
+            !html.contains(r#"class="btn-icon panel-narrow" data-tip="Settings"#),
+            "the header keeps Settings in wide windows too: {html}"
+        );
 
         let other = screen.id("Hold expiry");
         let html = screen.after(|state| state.toggle(&other));

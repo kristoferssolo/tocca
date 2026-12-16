@@ -7,13 +7,13 @@ thread; the sidebar shows only the threads where it is your move.
 ## Usage
 
 Run `tocca` without arguments to open the desktop app on macOS or Linux.
-Settings (the gear in the header, or Cmd+, on macOS and Ctrl+, on Linux) edits
-`~/.config/tocca/config.toml` and opens by itself when that file is missing or
-invalid. On Linux, an absolute `XDG_CONFIG_HOME` moves that default to
-`$XDG_CONFIG_HOME/tocca/config.toml`. `TOCCA_CONFIG` overrides the path on both
-platforms. Saving restarts the sources with the new settings. The file stays
-the source of truth, so hand edits keep working and a save rewrites only the
-settings that changed, keeping comments.
+Settings (the gear at the bottom of the left sidebar, or Cmd+, on macOS and
+Ctrl+, on Linux) edits `~/.config/tocca/config.toml` and opens by itself when
+that file is missing or invalid. On Linux, an absolute `XDG_CONFIG_HOME` moves
+that default to `$XDG_CONFIG_HOME/tocca/config.toml`. `TOCCA_CONFIG` overrides
+the path on both platforms. Saving restarts the sources with the new settings.
+The file stays the source of truth, so hand edits keep working and a save
+rewrites only the settings that changed, keeping comments.
 
 By default, the SQLite database lives at
 `~/Library/Application Support/tocca/tocca.sqlite3` on macOS, and at
