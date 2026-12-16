@@ -193,6 +193,8 @@ struct AppState {
     standup: Signal<Standup>,
     /// The standup last saved, once it is known
     standup_saved: Signal<Option<SavedStandup>>,
+    /// Counts requests for a draft, so an older one never settles a newer one
+    standup_request: Signal<u64>,
     /// A save of the standup is running
     standup_saving: Signal<bool>,
     toast: Signal<Toast>,
@@ -288,6 +290,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let pending_action = use_signal(|| None);
     let standup = use_signal(|| Standup::Closed);
     let standup_saved = use_signal(|| None);
+    let standup_request = use_signal(|| 0);
     let standup_saving = use_signal(|| false);
     let toast = use_signal(Toast::default);
     let unread_only = use_signal(|| false);
@@ -348,6 +351,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
         pending_action,
         standup,
         standup_saved,
+        standup_request,
         standup_saving,
         toast,
         unread_only,

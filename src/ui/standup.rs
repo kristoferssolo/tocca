@@ -82,28 +82,47 @@ impl AppState {
 
     /// Drafts a new standup in place of the one shown, which comes back if
     /// drafting fails. The saved one stays until the next save.
-    fn redraft_standup(mut self) {
+    fn redraft_standup(self) {
         if *self.standup.peek() == Standup::Drafting {
             return;
         }
-        let previous = self.standup.replace(Standup::Drafting);
+        let (request, previous) = self.start_drafting();
         spawn_forever(async move {
             let result = api::draft_standup().await;
-            // A draft closed while drafting stays closed.
-            if *self.standup.peek() != Standup::Drafting {
-                return;
-            }
-            match result {
-                Ok(draft) => {
-                    self.notice.set(None);
-                    self.standup.set(Standup::Ready(draft.into()));
-                }
-                Err(error) => {
-                    self.fail(&error);
-                    self.standup.set(previous);
-                }
-            }
+            self.finish_drafting(request, previous, result);
         });
+    }
+
+    /// Shows that a draft is being written; returns the number of its
+    /// request and what was shown before
+    fn start_drafting(mut self) -> (u64, Standup) {
+        let request = self.standup_request.peek().wrapping_add(1);
+        self.standup_request.set(request);
+        (request, self.standup.replace(Standup::Drafting))
+    }
+
+    /// Shows the draft `request` was for, or `previous` again if it failed.
+    /// A draft closed while drafting stays closed, and an older request
+    /// never settles a newer one.
+    fn finish_drafting(
+        mut self,
+        request: u64,
+        previous: Standup,
+        result: Result<StandupDraft, ServerFnError>,
+    ) {
+        if *self.standup.peek() != Standup::Drafting || *self.standup_request.peek() != request {
+            return;
+        }
+        match result {
+            Ok(draft) => {
+                self.notice.set(None);
+                self.standup.set(Standup::Ready(draft.into()));
+            }
+            Err(error) => {
+                self.fail(&error);
+                self.standup.set(previous);
+            }
+        }
     }
 
     /// Saves the standup as edited, replacing the one saved before
@@ -352,5 +371,28 @@ mod tests {
 
         let html = screen.after(|state| type_text(state, " \n"));
         assert!(!can_save(&html), "a blank draft cannot be saved: {html}");
+    }
+    #[test]
+    fn a_failed_draft_restores_only_the_edits_it_replaced() {
+        let ready = |text: &str| {
+            Standup::Ready(StandupEdit {
+                text: text.to_owned(),
+                problem: None,
+            })
+        };
+        let mut screen = Screen::new();
+        screen.after(|mut state| {
+            state.standup.set(ready("Older edits"));
+            let (stale, older) = state.start_drafting();
+            // Closed, opened again, edited, and drafted again
+            state.standup.set(ready("Newer edits"));
+            let (current, newer) = state.start_drafting();
+
+            state.finish_drafting(stale, older, Err(ServerFnError::new("timed out")));
+            assert_eq!(*state.standup.peek(), Standup::Drafting);
+
+            state.finish_drafting(current, newer, Err(ServerFnError::new("timed out")));
+            assert_eq!(*state.standup.peek(), ready("Newer edits"));
+        });
     }
 }
