@@ -1126,7 +1126,11 @@ fn Desk(covered: bool) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{api::SourceStatus, bench};
+    use crate::{
+        api::SourceStatus,
+        bench,
+        ui::shortcuts::{keymap::Command, run::Focused},
+    };
     use claims::assert_ok;
     use dioxus::core::{Mutation, Mutations};
     use rstest::rstest;
@@ -1599,6 +1603,27 @@ mod tests {
             rail.contains("Pin</button>") && !rail.contains("Unpin"),
             "the details show the new item's pin: {rail}"
         );
+    }
+
+    #[rstest]
+    #[case::in_the_sidebar(true, true, false)]
+    #[case::above_the_outline_without_the_sidebar(true, false, true)]
+    #[case::above_the_outline_in_a_narrow_window(false, true, true)]
+    fn the_search_key_opens_the_search_in_view(
+        #[case] wide: bool,
+        #[case] sidebar: bool,
+        #[case] opens_bar: bool,
+    ) {
+        let mut screen = Screen::new(fixture_threads());
+        if !sidebar {
+            screen.after(|state| state.toggle_panel(Side::Left));
+        }
+        let on = Focused {
+            wide,
+            ..Focused::default()
+        };
+        let html = screen.after(|state| state.run(Command::Search, &on));
+        assert_eq!(html.contains(r#"aria-label="Find work""#), opens_bar);
     }
 
     #[test]

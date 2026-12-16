@@ -14,7 +14,7 @@ use crate::{
         icons::{Glyph, Icon},
         navigator::{self, SETTLED_PAGE, Side},
         shortcuts::keymap::Command,
-        sidebars::{SettingsButton, ShowPanel, StandupButton},
+        sidebars::{SettingsButton, ShowPanel, StandupButton, use_panel_shown},
         snooze::{CustomSnoozeSlot, MenuKind, SnoozeMenu},
         standup::StandupPanel,
         time, use_replay,
@@ -161,6 +161,7 @@ fn Header(
     let section = (state.section)();
     let search_open = use_memo(move || state.query.read().is_some())();
     let unread_only = (state.unread_only)();
+    let navigator_shown = use_panel_shown(Side::Left);
     let shortcuts = state.shortcuts;
     let in_work = !searching && section == Section::Inbox;
     let searching_attention = searching && section == Section::Attention;
@@ -230,6 +231,7 @@ fn Header(
                 button {
                     r#type: "button",
                     class: "btn-icon",
+                    class: if navigator_shown { "panel-narrow" },
                     "data-tip": shortcuts.tip("Search", Command::Search),
                     "data-tip-side": "bottom",
                     aria_label: "Search work",
@@ -245,15 +247,19 @@ fn Header(
     }
 }
 
-/// Filters every section by title, key, person, or text. Escape closes it.
+/// Filters every section by title, key, person, or text while the navigator
+/// and its search field are out of view. Escape closes it.
 #[component]
 fn SearchBar() -> Element {
     let state = use_context::<AppState>();
+    let navigator_shown = use_panel_shown(Side::Left);
     let Some(query) = state.query.read().clone() else {
         return rsx! {};
     };
     rsx! {
-        div { class: "mb-2 flex items-center gap-2 px-1 text-muted",
+        div {
+            class: "outline-search",
+            class: if navigator_shown { "panel-narrow" },
             Icon { glyph: Glyph::Search }
             input {
                 id: SEARCH_ID,

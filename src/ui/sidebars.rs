@@ -12,6 +12,7 @@ use crate::{
         focus_after_render,
         icons::{Glyph, Icon},
         navigator::{self, Blocker, Details, Entry, Fact, Opens, RailView, Side, Tone},
+        send_eval,
         shortcuts::keymap::Command,
         time,
         view::{self, ContextIcon, Section},
@@ -20,6 +21,13 @@ use crate::{
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
 use std::sync::Arc;
+
+/// The navigator's search field
+pub const SEARCH_FIELD_ID: &str = "navigator-search";
+
+/// Takes the keyboard focus off the field with the id it receives
+const BLUR_SCRIPT: &str =
+    "const id = await dioxus.recv(); document.getElementById(id)?.blur(); return true;";
 
 impl Side {
     const fn panel_id(self) -> &'static str {
@@ -67,7 +75,7 @@ impl Side {
 }
 
 /// Whether sidebar `side` shows beside the outline, as the user left it
-fn use_panel_shown(side: Side) -> bool {
+pub fn use_panel_shown(side: Side) -> bool {
     let state = use_context::<AppState>();
     use_memo(move || {
         let panels = state.panels.read().unwrap_or_default();
@@ -202,7 +210,7 @@ pub fn DrawerBackdrop() -> Element {
 pub fn Navigator() -> Element {
     let state = use_context::<AppState>();
     let groups = state.groups.read();
-    let searching = use_memo(move || state.query.read().is_some())();
+    let searching = use_memo(move || state.active_query.read().is_some())();
     let section = (state.section)();
     let pinned = use_memo(move || {
         let pins = state.pins.read();
@@ -231,20 +239,9 @@ pub fn Navigator() -> Element {
             side: Side::Left,
             label: "Workspace",
             heading: rsx! {
-                h2 { class: "side-title", "Workspace" }
+                SearchField {}
             },
             nav { class: "flex min-h-0 flex-1 flex-col", aria_label: "Work",
-                button {
-                    r#type: "button",
-                    class: "nav-item",
-                    aria_pressed: searching,
-                    onclick: move |_| {
-                        state.toggle_search();
-                        state.close_drawer();
-                    },
-                    Icon { glyph: Glyph::Search }
-                    "Search work"
-                }
                 NavItem {
                     section: Section::Attention,
                     glyph: Glyph::Bell,
@@ -271,6 +268,49 @@ pub fn Navigator() -> Element {
                     SettingsButton { in_header: false }
                     StandupButton { in_header: false }
                 }
+            }
+        }
+    }
+}
+
+/// Filters every section as the user types. Escape clears it and leaves it.
+/// Over the outline in a narrow window, Enter closes the sidebar to show the
+/// results.
+#[component]
+fn SearchField() -> Element {
+    let state = use_context::<AppState>();
+    let query = state.query.read().clone().unwrap_or_default();
+    rsx! {
+        label { class: "side-search",
+            Icon { glyph: Glyph::Search }
+            input {
+                id: SEARCH_FIELD_ID,
+                r#type: "text",
+                aria_label: "Search work",
+                aria_keyshortcuts: state.shortcuts.aria(Command::Search),
+                placeholder: "Search",
+                spellcheck: "false",
+                autocomplete: "off",
+                value: "{query}",
+                oninput: move |event| {
+                    let text = event.value();
+                    state.set_query((!text.is_empty()).then_some(text));
+                },
+                onkeydown: move |event| match event.key() {
+                    Key::Enter if !event.is_composing() => state.close_drawer(),
+                    Key::Escape => {
+                        let in_drawer = state.drawer.peek().is_some();
+                        if state.query.peek().is_some() {
+                            // The drawer stays open until a second Escape
+                            event.stop_propagation();
+                            state.set_query(None);
+                        }
+                        if !in_drawer {
+                            send_eval(BLUR_SCRIPT, SEARCH_FIELD_ID);
+                        }
+                    }
+                    _ => {}
+                },
             }
         }
     }

@@ -12,6 +12,7 @@ use crate::{
         outline::{SEARCH_ID, is_marked, row_id, tab_id},
         reveal, send_eval,
         shortcuts::editor::SECTION_ID,
+        sidebars::SEARCH_FIELD_ID,
         view::{self, Section, Shelf, Tab},
     },
 };
@@ -77,6 +78,10 @@ impl AppState {
             Command::Snoozed => self.press_shelf(Shelf::Snoozed),
             Command::Settled => self.press_shelf(Shelf::Settled),
             Command::Search => {
+                let panels = self.panels.peek().unwrap_or_default();
+                if on.wide && panels.left {
+                    return focus(SEARCH_FIELD_ID.to_owned());
+                }
                 if self.query.peek().is_none() {
                     self.set_query(Some(String::new()));
                 }
