@@ -12,7 +12,7 @@ use crate::{
         AppState, FOCUS_AFTER_RENDER_SCRIPT, PRESETS_KEY,
         icons::{Glyph, Icon},
         save_storage, send_eval,
-        settings::SNOOZE_ID,
+        settings::Page,
         shortcuts::{self, keymap::Command},
     },
 };
@@ -491,7 +491,7 @@ fn CustomSnoozeDialog(thread: ThreadId, kind: MenuKind) -> Element {
                         class: "btn-text mr-auto",
                         onclick: move |_| {
                             close();
-                            app.settings.show(Some(SNOOZE_ID));
+                            app.settings.show(Some(Page::Snooze));
                         },
                         "Edit snooze options"
                     }
@@ -575,24 +575,6 @@ pub fn SnoozeOptions() -> Element {
     let changed = !presets::same_presets(&list, &DEFAULT_PRESETS);
     rsx! {
         section { class: "pb-4", aria_label: "Snooze options",
-            div { class: "flex items-center gap-2.5",
-                h2 { class: "settings-heading", "Snooze" }
-                if changed {
-                    button {
-                        r#type: "button",
-                        class: "btn btn-small ml-auto mt-3",
-                        onclick: move |_| {
-                            let mut defaults = DEFAULT_PRESETS
-                                .into_iter()
-                                .map(|preset| (fresh_key(), preset))
-                                .collect::<Vec<_>>();
-                            presets::sort_rows(&mut defaults, &local_now());
-                            save(defaults);
-                        },
-                        "Reset"
-                    }
-                }
-            }
             ul { class: "snooze-rows px-1",
                 for (index, (key, preset)) in shown.iter().copied().enumerate() {
                     PresetRow {
@@ -637,6 +619,21 @@ pub fn SnoozeOptions() -> Element {
                 }
                 if full {
                     span { "Up to {MAX_PRESETS} options" }
+                }
+                if changed {
+                    button {
+                        r#type: "button",
+                        class: "btn btn-small ml-auto",
+                        onclick: move |_| {
+                            let mut defaults = DEFAULT_PRESETS
+                                .into_iter()
+                                .map(|preset| (fresh_key(), preset))
+                                .collect::<Vec<_>>();
+                            presets::sort_rows(&mut defaults, &local_now());
+                            save(defaults);
+                        },
+                        "Reset"
+                    }
                 }
             }
         }

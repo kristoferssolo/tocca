@@ -893,8 +893,69 @@
     }
   }
 
-  /* The Settings screen: rows with the label on the left and the control on
+  /* The Settings screen: a dialog under the title bar with the list of pages
+     on the left. A page's rows have the label on the left and the control on
      the right, as in t3code's settings, separated by space instead of lines */
+  .settings-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    background: rgb(0 0 0 / 55%);
+  }
+  .settings {
+    position: absolute;
+    inset: 24px max(24px, calc(50% - 520px)) 48px;
+    z-index: 21;
+    display: flex;
+    overflow: hidden;
+    border: 1px solid rgb(255 255 255 / 8%);
+    border-radius: 10px;
+    background: var(--color-canvas);
+    outline: none;
+  }
+  .settings-nav {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 1px;
+    width: 212px;
+    padding: 10px;
+    overflow-y: auto;
+    background: #111;
+  }
+  .settings-main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .settings-page {
+    flex: 1;
+    min-height: 0;
+    padding: 4px 20px 20px;
+    overflow-y: auto;
+    container-type: inline-size;
+  }
+  /* The pages wrap above the open one, so a count never scrolls away */
+  @media (max-width: 700px) {
+    .settings {
+      inset: 0;
+      flex-direction: column;
+      border-width: 1px 0 0;
+      border-radius: 0;
+    }
+    .settings-nav {
+      flex-flow: row wrap;
+      width: auto;
+    }
+    .settings-nav > .side-subtitle {
+      display: none;
+    }
+    .settings-nav > .nav-item {
+      width: auto;
+    }
+  }
   .settings-heading {
     padding: 20px 4px 4px;
     color: var(--color-text);
@@ -977,11 +1038,9 @@
     font-size: 12px;
   }
   .settings-bar {
-    position: sticky;
-    bottom: 0;
+    flex: none;
     padding: 8px 0;
     border-top: 1px solid var(--color-border-strong);
-    background: var(--color-canvas);
   }
   .weekdays {
     display: grid;
@@ -1033,7 +1092,7 @@
     translate: 12px 0;
     background: #fff;
   }
-  @media (max-width: 560px) {
+  @container (max-width: 480px) {
     .settings-row {
       grid-template-columns: minmax(0, 1fr);
     }
