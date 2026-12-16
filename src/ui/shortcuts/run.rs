@@ -35,6 +35,8 @@ pub enum Place {
     Row,
     /// One of an item's side tabs
     Tab,
+    /// The request beside the list in Needs attention
+    Reading,
     #[default]
     Elsewhere,
 }
@@ -44,13 +46,15 @@ pub enum Place {
 pub struct Focused {
     /// The item with the keyboard focus, on its row or inside it
     pub item: Option<ThreadId>,
+    /// The request with the keyboard focus, by its id
+    pub request: Option<String>,
     pub place: Place,
     /// The window shows the sidebars beside the outline
     pub wide: bool,
 }
 
 impl AppState {
-    pub(super) fn run(self, command: Command, on: &Focused) {
+    pub fn run(self, command: Command, on: &Focused) {
         match command {
             _ if self.has_popup() => return,
             Command::Settings => return self.settings.show(None),
@@ -61,8 +65,9 @@ impl AppState {
             _ => self.close_drawer(),
         }
         match command {
-            Command::NextItem => self.step_item(on.item.as_ref(), true),
-            Command::PreviousItem => self.step_item(on.item.as_ref(), false),
+            Command::NextItem => self.step_item(on, true),
+            Command::PreviousItem => self.step_item(on, false),
+            Command::Attention => self.show(Section::Attention),
             Command::MyWork => self.show(Section::Inbox),
             Command::Todo => self.show(Section::Todo),
             Command::Unread => self.show(Section::Unread),
@@ -98,32 +103,45 @@ impl AppState {
             || self.custom_snooze.peek().is_some()
     }
 
-    /// The items on screen in the order they show
-    fn rows(self) -> Vec<ThreadId> {
-        let shelved = navigator::shelved_ids(
+    /// The items on open shelves in the order they show
+    fn shelved_rows(self) -> Vec<ThreadId> {
+        navigator::shelved_ids(
             &self.groups.peek(),
             &self.listed.peek(),
             self.shelves.peek().as_ref(),
             self.query.peek().is_some(),
             *self.settled_shown.peek(),
-        );
+        )
+    }
+
+    /// The items on screen in the order they show
+    fn rows(self) -> Vec<ThreadId> {
         self.outline_threads
             .peek()
             .iter()
             .map(|thread| thread.id.clone())
-            .chain(shelved)
+            .chain(self.shelved_rows())
             .collect()
     }
 
-    fn step_item(self, focused: Option<&ThreadId>, forward: bool) {
+    fn step_item(self, on: &Focused, forward: bool) {
+        if self.attends() {
+            self.step_request(on, self.shelved_rows(), forward);
+            return;
+        }
         let active = self.active();
         let rows = self.rows();
-        if let Some(next) = step_row(&rows, focused.or(active.as_ref()), forward) {
+        if let Some(next) = step_row(&rows, on.item.as_ref().or(active.as_ref()), forward) {
             focus(row_id(next));
         }
     }
 
     fn run_on_item(mut self, command: Command, on: &Focused) {
+        if let Some(request) = self.focused_request(on)
+            && self.run_on_request(command, &request, on)
+        {
+            return;
+        }
         let Some(id) = on.item.clone().or_else(|| self.active()) else {
             return;
         };
@@ -181,7 +199,7 @@ impl AppState {
                         .map(ToOwned::to_owned)
                 });
                 if let Some(url) = url {
-                    send_eval(OPEN_SCRIPT, url);
+                    open_in_browser(url);
                 }
             }
             Command::AddNote => {
@@ -246,6 +264,12 @@ impl AppState {
         } else {
             view::readable_keys(thread, 0..thread.contexts.len())
         };
+        self.toggle_read_of(thread, keys);
+    }
+
+    /// Marks the contexts `keys` of `thread` read when one is unread, and
+    /// unread otherwise.
+    pub fn toggle_read_of(self, thread: &Thread, keys: Vec<String>) {
         let seen = view::unread_activity([thread], |key| keys.iter().any(|wanted| wanted == key));
         if seen.is_empty() {
             self.mark_unread(keys);
@@ -274,13 +298,13 @@ impl AppState {
     }
 }
 
+pub fn open_in_browser(url: String) {
+    send_eval(OPEN_SCRIPT, url);
+}
+
 /// The row after or before `from`, staying at the ends, or the first or last
 /// one when no row is current
-fn step_row<'a>(
-    rows: &'a [ThreadId],
-    from: Option<&ThreadId>,
-    forward: bool,
-) -> Option<&'a ThreadId> {
+pub fn step_row<'a, T: PartialEq>(rows: &'a [T], from: Option<&T>, forward: bool) -> Option<&'a T> {
     let at = from.and_then(|from| rows.iter().position(|row| row == from));
     match (at, forward) {
         (Some(at), true) => rows.get(at.saturating_add(1)).or_else(|| rows.last()),

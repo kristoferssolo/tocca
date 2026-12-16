@@ -57,6 +57,7 @@ pub enum Command {
     TabDone,
     OpenInBrowser,
     AddNote,
+    Attention,
     MyWork,
     Todo,
     Unread,
@@ -80,7 +81,7 @@ pub enum Command {
 
 impl Command {
     /// In the order the keybindings section lists them
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::NextItem,
         Self::PreviousItem,
         Self::ToggleItem,
@@ -96,6 +97,7 @@ impl Command {
         Self::TabDone,
         Self::OpenInBrowser,
         Self::AddNote,
+        Self::Attention,
         Self::MyWork,
         Self::Todo,
         Self::Unread,
@@ -135,6 +137,7 @@ impl Command {
             Self::TabDone => "Mark tab done",
             Self::OpenInBrowser => "Open in browser",
             Self::AddNote => "Add a note",
+            Self::Attention => "Needs attention",
             Self::MyWork => "My work",
             Self::Todo => "Todo",
             Self::Unread => "Unread",
@@ -174,7 +177,8 @@ impl Command {
             | Self::TabDone
             | Self::OpenInBrowser
             | Self::AddNote => Group::Item,
-            Self::MyWork
+            Self::Attention
+            | Self::MyWork
             | Self::Todo
             | Self::Unread
             | Self::Reviews
@@ -215,6 +219,7 @@ impl Command {
             Self::TabDone => "d",
             Self::OpenInBrowser => "g",
             Self::AddNote => "c",
+            Self::Attention => "0",
             Self::MyWork => "1",
             Self::Todo => "2",
             Self::Unread => "3",

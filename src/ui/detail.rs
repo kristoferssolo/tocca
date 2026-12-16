@@ -20,13 +20,17 @@ use jiff::{Timestamp, tz::TimeZone};
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 /// One context of an expanded item: where it lives and its status, then its
-/// conversation. `show_icon` marks the source when no tab names it.
+/// conversation. `show_icon` marks the source when no tab names it. The quick
+/// Done button and the one-click fix show in its header, unless `show_done`
+/// or `show_fix` leaves them to the caller.
 #[component]
 pub fn ContextPanel(
     thread: Arc<Thread>,
     index: usize,
     context_key: String,
     show_icon: bool,
+    #[props(default = true)] show_done: bool,
+    #[props(default = true)] show_fix: bool,
 ) -> Element {
     let linking = use_signal(|| false);
     let moving = use_signal(|| false);
@@ -65,6 +69,9 @@ pub fn ContextPanel(
             {move_form}
         };
     }
+    let action = view::context_action(context, &thread.actions)
+        .filter(|_| show_fix)
+        .cloned();
     let header = rsx! {
         ContextHeader {
             icon,
@@ -74,8 +81,9 @@ pub fn ContextPanel(
             status: view::status(context),
             manual: thread_context.manual,
             done: thread_context.turn == Turn::Done,
-            action: view::context_action(context, &thread.actions).cloned(),
+            action,
             show_icon,
+            show_done,
             linking: matches!(context, Context::Ticket(ticket) if ticket.unavailable.is_none())
                 .then_some(linking),
             placed,
@@ -389,6 +397,7 @@ fn ContextHeader(
     done: bool,
     action: Option<Action>,
     show_icon: bool,
+    show_done: bool,
     /// Opens the add-link form, for a ticket
     linking: Option<Signal<bool>>,
     /// How the user placed the context by hand, if they did
@@ -396,8 +405,6 @@ fn ContextHeader(
     /// Opens the move form
     moving: Signal<bool>,
 ) -> Element {
-    let state = use_context::<AppState>();
-    let pending = action.is_some() && *state.pending_action.read() == action;
     let placement_key = context_key.clone();
     rsx! {
         div { class: "flex min-h-[28px] flex-wrap items-center gap-x-2 gap-y-1 pt-3 text-xs text-muted",
@@ -408,7 +415,7 @@ fn ContextHeader(
             }
             if let Some(url) = url {
                 a {
-                    class: "min-w-0 truncate hover:text-text hover:underline",
+                    class: "min-w-0 max-w-[calc(100%-22px)] truncate hover:text-text hover:underline",
                     href: "{url}",
                     "{place}"
                 }
@@ -421,19 +428,14 @@ fn ContextHeader(
                 manual,
                 done,
             }
-            QuickDoneButton { context_key, quick: view::QuickDone::new(manual, done) }
-            if let Some(action) = action {
-                button {
-                    r#type: "button",
-                    class: "btn btn-primary btn-small",
-                    disabled: pending,
-                    onclick: move |_| state.perform(action.clone()),
-                    if pending {
-                        "{view::action_label(&action)}…"
-                    } else {
-                        "{view::action_label(&action)}"
-                    }
+            if show_done {
+                QuickDoneButton {
+                    context_key,
+                    quick: view::QuickDone::new(manual, done),
                 }
+            }
+            if let Some(action) = action {
+                ActionButton { action }
             }
             if let Some(mut linking) = linking {
                 button {
@@ -445,6 +447,27 @@ fn ContextHeader(
                 }
             }
             PlacementButtons { context_key: placement_key, placed, moving }
+        }
+    }
+}
+
+/// Applies a one-click fix.
+#[component]
+pub fn ActionButton(action: Action) -> Element {
+    let state = use_context::<AppState>();
+    let pending = state.pending_action.read().as_ref() == Some(&action);
+    let label = view::action_label(&action);
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn btn-primary btn-small",
+            disabled: pending,
+            onclick: move |_| state.perform(action.clone()),
+            if pending {
+                "{label}…"
+            } else {
+                "{label}"
+            }
         }
     }
 }

@@ -1,5 +1,5 @@
 //! The sidebars beside the outline. The left one, the navigator, switches
-//! between My work, Todo, Unread, the user's pins, and their pull requests.
+//! between Needs attention, My work, Todo, Unread, the user's pins, and their pull requests.
 //! The right one shows recent activity, or the details of the item the user
 //! works in. Wide windows show them in the margins around the outline, each
 //! hidden on demand; narrow windows open them over the outline instead.
@@ -7,7 +7,9 @@
 use crate::{
     domain::Thread,
     ui::{
-        AppState, focus_after_render,
+        AppState,
+        attention::requests,
+        focus_after_render,
         icons::{Glyph, Icon},
         navigator::{self, Blocker, Details, Entry, Fact, Opens, RailView, Side, Tone},
         shortcuts::keymap::Command,
@@ -219,6 +221,11 @@ pub fn Navigator() -> Element {
             }
         }
     };
+    let requests = state.attention.requests.read();
+    let unread = requests
+        .iter()
+        .filter(|request| request.unread && request.kind.group().is_immediate())
+        .count();
     rsx! {
         Panel {
             side: Side::Left,
@@ -227,6 +234,13 @@ pub fn Navigator() -> Element {
                 h2 { class: "side-title", "Workspace" }
             },
             nav { class: "flex min-h-0 flex-1 flex-col", aria_label: "Work",
+                NavItem {
+                    section: Section::Attention,
+                    glyph: Glyph::Bell,
+                    count: requests::immediate(&requests),
+                    new_count: unread,
+                    current: section == Section::Attention && !searching,
+                }
                 {item(Section::Inbox, Glyph::Inbox, false)}
                 {item(Section::Todo, Glyph::List, false)}
                 {item(Section::Unread, Glyph::Mail, true)}

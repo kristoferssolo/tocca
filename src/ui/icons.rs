@@ -27,9 +27,12 @@ pub enum Glyph {
     PanelLeft,
     PanelRight,
     Pin,
+    Bell,
     Inbox,
     List,
     Mail,
+    CircleX,
+    ArrowUpRight,
 }
 
 impl From<ContextIcon> for Glyph {
@@ -166,7 +169,7 @@ fn shape(glyph: Glyph) -> Element {
     }
 }
 
-/// The sidebar toggles' and the navigator's glyphs
+/// The sidebar toggles', the navigator's, and Needs attention's glyphs
 fn navigator_shape(glyph: Glyph) -> Element {
     match glyph {
         Glyph::PanelLeft => rsx! {
@@ -192,6 +195,19 @@ fn navigator_shape(glyph: Glyph) -> Element {
         Glyph::Pin => rsx! {
             path { d: "M12 17v5" }
             path { d: "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" }
+        },
+        Glyph::Bell => rsx! {
+            path { d: "M10.268 21a2 2 0 0 0 3.464 0" }
+            path { d: "M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" }
+        },
+        Glyph::CircleX => rsx! {
+            circle { cx: "12", cy: "12", r: "9" }
+            path { d: "m15 9-6 6" }
+            path { d: "m9 9 6 6" }
+        },
+        Glyph::ArrowUpRight => rsx! {
+            path { d: "M7 7h10v10" }
+            path { d: "M7 17 17 7" }
         },
         Glyph::Inbox => rsx! {
             path { d: "M22 12h-6l-2 3h-4l-2-3H2" }
