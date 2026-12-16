@@ -599,6 +599,9 @@ pub struct SlackThread {
     /// Messages dropped between the first message and the kept ones.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skipped: usize,
+    /// Latest direct mention from someone else among the skipped replies
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_mention_at: Option<Timestamp>,
 }
 
 /// Something the user wrote down, such as an office conversation.
@@ -697,7 +700,8 @@ pub struct ThreadContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed: Option<Placed>,
     /// When the user last read the context, while it is unread: someone else
-    /// wrote in it since, or the user marked it unread
+    /// wrote in it since (apart from quieted channel replies), or the user
+    /// marked it unread
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<Timestamp>,
 }
@@ -775,9 +779,11 @@ impl ContextStatus {
     }
 }
 
-/// A [`ContextStatus`] the user set, with what it was set over. It holds
-/// until someone else writes in the context after `at`, or the derived turn
-/// moves away from `auto`.
+/// A manual status and the derived turn it replaced
+///
+/// The status lapses when someone else writes or the derived turn changes.
+/// In Slack channels, [`ContextStatus::Done`] lasts until someone directly
+/// mentions the user after `at`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ContextMark {
     pub status: ContextStatus,
@@ -830,6 +836,9 @@ pub enum Action {
 
 /// A state the user set by hand. It outranks the derived state until it
 /// expires or the thread changes.
+///
+/// [`Mark::Settled`] keeps existing Slack channel conversations quiet
+/// until someone directly mentions the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Mark {
     Snoozed { until: Timestamp },

@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Context, Message, Ticket},
+    domain::{Context, Ticket},
     mrkdwn,
 };
 use jiff::Timestamp;
@@ -83,20 +83,21 @@ pub(super) fn updated_at(contexts: &[&Context]) -> Timestamp {
         .unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
-/// [`updated_at`] without informational messages, which must not reopen a
-/// settled item. `None` when `contexts` hold nothing else.
-pub(super) fn active_at(contexts: &[&Context]) -> Option<Timestamp> {
-    contexts
-        .iter()
-        .filter_map(|context| match context {
-            Context::Slack(slack) if slack.messages.iter().any(Message::is_informational) => slack
-                .messages
-                .iter()
-                .rfind(|message| !message.is_informational())
-                .map(|message| message.at),
-            _ => context_updated_at(context),
-        })
-        .max()
+/// The latest update that can reopen a settled item
+pub(super) fn context_active_at(
+    context: &Context,
+    quiet_since: Option<Timestamp>,
+) -> Option<Timestamp> {
+    match context {
+        Context::Slack(slack) if !slack.messages.is_empty() => slack
+            .messages
+            .iter()
+            .rfind(|message| {
+                !message.is_informational() && quiet_since.is_none_or(|at| message.at <= at)
+            })
+            .map(|message| message.at),
+        _ => context_updated_at(context),
+    }
 }
 
 fn context_updated_at(context: &Context) -> Option<Timestamp> {
@@ -133,7 +134,7 @@ fn slack_timestamp(thread_ts: &str) -> Option<Timestamp> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{ChannelKind, ReadState, SlackThread, Thread, ThreadState, Turn},
+        domain::{ChannelKind, Message, ReadState, SlackThread, Thread, ThreadState, Turn},
         engine::{Input, WorkflowConfig, build_threads},
         fixtures::builders,
     };

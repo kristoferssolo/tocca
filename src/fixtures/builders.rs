@@ -268,6 +268,7 @@ pub fn slack(
         .to_string();
     SlackThread {
         skipped: 0,
+        skipped_mention_at: None,
         permalink: format!("https://brightmoor.slack.example/archives/{channel_id}/p{thread_ts}"),
         channel_id,
         channel_name: channel.to_owned(),

@@ -67,11 +67,14 @@
 //! mark.
 //!
 //! An active snooze takes precedence. A settled mark survives until newer
-//! activity makes the thread the user's move or a new ask. Otherwise,
-//! actionable threads are in the inbox, threads whose only open asks are new
-//! are to do, all-done threads are settled, and the rest are waiting. A ticket
-//! the user marked done that Jira has not closed keeps its thread waiting
-//! instead of settled.
+//! activity makes the thread the user's move or a new ask. After the user
+//! settles an item or marks a Slack channel conversation done, replies in
+//! the dismissed conversations stay quiet until someone directly mentions
+//! the user. DMs and automatic settlement still follow ordinary replies.
+//! Otherwise, actionable threads are in the inbox, threads whose only open
+//! asks are new are to do, all-done threads are settled, and the rest are
+//! waiting. A ticket the user marked done that Jira has not closed keeps
+//! its thread waiting instead of settled.
 //!
 //! The user can put a work item in Waiting by hand, with an optional
 //! reminder. It holds over whatever the contexts say, Finish draft or
@@ -105,8 +108,10 @@
 //! comment counts as reading everything before it in that context. A pull
 //! request review thread the user replied to no longer waits on them, so it
 //! stops counting, and notes are never unread. Activity before
-//! [`ReadState::since`] counts as read. Unread state never changes a turn, an
-//! ask, or a thread's state.
+//! [`ReadState::since`] counts as read, and quieted Slack channel
+//! conversations do not become unread automatically (an explicit unread mark
+//! still holds). Unread state never changes a turn, an ask, or a thread's
+//! state.
 //!
 //! Titles prefer the ticket, PR, first Slack message, and note in that order.
 //! A message title takes up to 80 Unicode characters, including an ellipsis
@@ -130,7 +135,7 @@ use crate::{
     },
     engine::{
         grouping::group_contexts,
-        presentation::{active_at, project, title, updated_at},
+        presentation::{context_active_at, project, title, updated_at},
         stacks::share_stack_actions,
         waits::{unanswered_question, with_wait},
     },
@@ -325,31 +330,29 @@ fn build_thread(
         .map_or(TicketStep::None, |ticket| {
             ticket_step(ticket, &authored, input)
         });
+    let stored = input.marks.get(&id).copied();
     let mut thread_contexts = Vec::with_capacity(contexts.len());
     let mut latest_others: Option<Timestamp> = None;
+    let mut latest_active: Option<Timestamp> = None;
     for &context in contexts {
         let own_step = match context {
             Context::Ticket(this) if ticket.is_some_and(|ticket| ticket.key == this.key) => &step,
             _ => &TicketStep::None,
         };
         let auto = context_turn(context, &id, authored.has_open_pr(), own_step, done_tickets);
-        let (mark, placement, read) = if input.context_marks.is_empty()
-            && input.placements.is_empty()
-            && input.reads.contexts.is_empty()
-        {
-            (None, None, None)
-        } else {
-            context.write_key(key_buf);
-            let key = key_buf.as_str();
-            (
-                input.context_marks.get(key),
-                input.placements.get(key),
-                input.reads.contexts.get(key),
-            )
-        };
-        let activity = MessageActivity::of(context);
+        let (mark, placement, read) = lookup_context_state(context, input, key_buf);
+        let mut activity = MessageActivity::of(context);
         latest_others = latest_others.max(activity.others);
-        let mut thread_context = with_mark(context, auto, mark, placement, activity.incoming);
+        let mark = mark.filter(|mark| holds_at(context, auto, mark, activity.incoming));
+        let quiet_since = quiet_channel_since(context, stored, mark);
+        latest_active = latest_active.max(context_active_at(context, quiet_since));
+        let turn = if quiet_since.is_some() {
+            activity.others = None;
+            Turn::Done
+        } else {
+            auto
+        };
+        let mut thread_context = with_mark(context, turn, mark, placement);
         thread_context.unread = unread_since(
             context,
             thread_context.ask,
@@ -377,9 +380,8 @@ fn build_thread(
     let settled_on_merge = authored
         .merged_at
         .filter(|_| input.auto_settle_on_merge && authored.all_finished() && actions.is_empty());
-    let stored = input.marks.get(&id).copied();
     let mark = with_merge_settle(stored, settled_on_merge, now);
-    let active_at = active_at(contexts).unwrap_or(updated_at);
+    let active_at = latest_active.unwrap_or(updated_at);
     let derived = thread_state(&thread_contexts, &actions, mark, active_at, now);
     let wait = input.waits.get(&id).filter(|_| stored.is_none());
     let (state, waiting) = with_wait(
@@ -408,6 +410,30 @@ fn build_thread(
         asked,
         updated_at,
     }
+}
+
+fn lookup_context_state<'a>(
+    context: &Context,
+    input: &Input<'a>,
+    key_buf: &mut String,
+) -> (
+    Option<&'a ContextMark>,
+    Option<&'a Placement>,
+    Option<&'a ReadMark>,
+) {
+    if input.context_marks.is_empty()
+        && input.placements.is_empty()
+        && input.reads.contexts.is_empty()
+    {
+        return (None, None, None);
+    }
+    context.write_key(key_buf);
+    let key = key_buf.as_str();
+    (
+        input.context_marks.get(key),
+        input.placements.get(key),
+        input.reads.contexts.get(key),
+    )
 }
 
 fn collect_thread_actions(
@@ -721,7 +747,45 @@ fn unread_since(
         .map(|_| read_at)
 }
 
-/// Whether `mark` still holds over a context whose derived turn is `auto`
+/// Whether `slack` has a direct mention from someone else after `at`
+fn has_mention_after(slack: &SlackThread, at: Timestamp) -> bool {
+    slack.skipped_mention_at.is_some_and(|mention| mention > at)
+        || slack.messages.iter().any(|message| {
+            message.mentions_me
+                && !message.from_me
+                && !message.is_informational()
+                && message.at > at
+        })
+}
+
+/// Only explicit dismissals silence a channel. Slack retains the root even
+/// when it trims replies, so a new conversation on the same ticket stays active.
+fn quiet_channel_since(
+    context: &Context,
+    stored: Option<Mark>,
+    mark: Option<&ContextMark>,
+) -> Option<Timestamp> {
+    let Context::Slack(slack) = context else {
+        return None;
+    };
+    if slack.kind != ChannelKind::Channel {
+        return None;
+    }
+    if let Some(Mark::Settled { at }) = stored
+        && slack.messages.first().is_some_and(|root| root.at <= at)
+        && !has_mention_after(slack, at)
+    {
+        return Some(at);
+    }
+    mark.filter(|mark| mark.status == ContextStatus::Done)
+        .map(|mark| mark.at)
+}
+
+/// Whether `mark` still holds over a context whose derived turn is `auto`.
+///
+/// [`ContextStatus::Done`] on a [`ChannelKind::Channel`] Slack conversation
+/// holds until someone else mentions the user directly after `mark.at`, even
+/// when `auto` changes.
 #[must_use]
 pub fn mark_holds(context: &Context, auto: Turn, mark: &ContextMark) -> bool {
     holds_at(context, auto, mark, incoming_at(context))
@@ -733,9 +797,15 @@ fn holds_at(
     mark: &ContextMark,
     incoming: Option<Timestamp>,
 ) -> bool {
-    !matches!(context, Context::Note(_))
-        && mark.auto == auto
-        && incoming.is_none_or(|at| at <= mark.at)
+    match context {
+        Context::Note(_) => false,
+        Context::Slack(slack)
+            if mark.status == ContextStatus::Done && slack.kind == ChannelKind::Channel =>
+        {
+            !has_mention_after(slack, mark.at)
+        }
+        _ => mark.auto == auto && incoming.is_none_or(|at| at <= mark.at),
+    }
 }
 
 fn with_mark(
@@ -743,11 +813,8 @@ fn with_mark(
     auto: Turn,
     mark: Option<&ContextMark>,
     placement: Option<&Placement>,
-    incoming: Option<Timestamp>,
 ) -> ThreadContext {
-    let manual = mark
-        .filter(|mark| holds_at(context, auto, mark, incoming))
-        .map(|mark| mark.status);
+    let manual = mark.map(|mark| mark.status);
     ThreadContext {
         context: context.clone(),
         turn: manual.map_or(auto, ContextStatus::turn),
@@ -1371,6 +1438,7 @@ mod tests {
     fn slack_reply(from_me: bool, second: i64) -> Context {
         Context::Slack(SlackThread {
             skipped: 0,
+            skipped_mention_at: None,
             channel_id: "C-TOWERS".to_owned(),
             channel_name: "tower-planning".to_owned(),
             kind: ChannelKind::Channel,
@@ -1518,6 +1586,7 @@ mod tests {
     fn slack(kind: ChannelKind, thread_ts: &str, messages: Vec<Message>) -> Context {
         Context::Slack(SlackThread {
             skipped: 0,
+            skipped_mention_at: None,
             channel_id: "C-TOWERS".to_owned(),
             channel_name: "tower-planning".to_owned(),
             kind,
@@ -1558,6 +1627,7 @@ mod tests {
     fn dm(thread_ts: &str, second: i64, ticket: Option<&str>) -> Context {
         Context::Slack(SlackThread {
             skipped: 0,
+            skipped_mention_at: None,
             channel_id: "D-ADA".to_owned(),
             channel_name: "ada".to_owned(),
             kind: ChannelKind::DirectMessage,
@@ -1703,9 +1773,9 @@ mod tests {
     #[case::waiting_survives_own_follow_up(&[(true, 10), (true, 12)], ContextStatus::Waiting, Turn::Done, 11, Turn::Theirs, true)]
     #[case::answer_ends_waiting(&[(true, 10), (false, 12)], ContextStatus::Waiting, Turn::Done, 11, Turn::Mine, false)]
     #[case::done_over_unanswered(&[(true, 9), (false, 10)], ContextStatus::Done, Turn::Mine, 11, Turn::Done, true)]
-    #[case::new_message_ends_done(&[(true, 9), (false, 10), (false, 12)], ContextStatus::Done, Turn::Mine, 11, Turn::Mine, false)]
+    #[case::channel_chatter_keeps_done(&[(true, 9), (false, 10), (false, 12)], ContextStatus::Done, Turn::Mine, 11, Turn::Done, true)]
     #[case::own_reply_ends_needs_reply(&[(false, 9), (true, 12)], ContextStatus::NeedsReply, Turn::New, 10, Turn::Done, false)]
-    fn hand_set_statuses_hold_until_someone_else_writes_or_the_turn_moves(
+    fn hand_set_statuses_follow_channel_replies(
         #[case] messages: &[(bool, i64)],
         #[case] status: ContextStatus,
         #[case] auto: Turn,
@@ -1724,6 +1794,79 @@ mod tests {
         );
         assert_eq!(thread.contexts[0].turn, expected);
         assert_eq!(thread.contexts[0].manual, holds.then_some(status));
+    }
+
+    #[rstest]
+    #[case::channel(ChannelKind::Channel, false, Turn::Done)]
+    #[case::mention(ChannelKind::Channel, true, Turn::New)]
+    #[case::dm(ChannelKind::DirectMessage, false, Turn::New)]
+    #[case::group_dm(ChannelKind::Group, false, Turn::Mine)]
+    fn a_reply_after_done_on_my_own_message(
+        #[case] kind: ChannelKind,
+        #[case] mention: bool,
+        #[case] expected: Turn,
+    ) {
+        let context = slack(
+            kind,
+            "1.0",
+            vec![message(true, 9), said(false, 12, mention)],
+        );
+        let done = mark(ContextStatus::Done, Turn::Done, 10);
+        let thread = marked_thread(slice::from_ref(&context), &[(&context, done)]);
+        let entry = &thread.contexts[0];
+        assert_eq!(entry.turn, expected);
+        assert_eq!(entry.manual.is_some(), expected == Turn::Done);
+        assert_eq!(entry.unread.is_some(), expected != Turn::Done);
+    }
+
+    #[rstest]
+    #[case::ping("2.0", vec![message(true, 8), said(false, 13, true)])]
+    #[case::new_conversation("13.0", vec![message(false, 13)])]
+    fn settling_a_ticket_keeps_other_channel_conversations_independent(
+        #[case] thread_ts: &str,
+        #[case] messages: Vec<Message>,
+    ) {
+        let quiet = channel(&[(true, 9), (false, 12)]);
+        let other = slack(ChannelKind::Channel, thread_ts, messages);
+        let settled = Mark::Settled { at: time(10) };
+        let thread = ticket_thread(&[quiet, other], Some(settled), None, true);
+        assert_eq!(thread.state, ThreadState::Todo);
+        assert_eq!(thread.contexts[0].turn, Turn::Done);
+        assert_eq!(thread.contexts[1].ask, Some(time(13)));
+    }
+
+    #[test]
+    fn a_settled_conversation_stays_open_when_its_mention_scrolls_out() {
+        let mut conversation = channel(&[(true, 9), (false, 13)]);
+        let Context::Slack(slack) = &mut conversation else {
+            panic!("expected a channel");
+        };
+        slack.skipped = 1;
+        slack.skipped_mention_at = Some(time(12));
+        let settled = Mark::Settled { at: time(10) };
+        let thread = ticket_thread(&[conversation], Some(settled), None, false);
+        assert_eq!(thread.state, ThreadState::Inbox);
+        assert_some!(thread.contexts[0].unread);
+    }
+
+    #[rstest]
+    #[case::still_done(StatusCategory::Done, ThreadState::Settled { at: time(10) })]
+    #[case::reopened(StatusCategory::ToDo, ThreadState::Todo)]
+    fn a_ticket_update_does_not_revive_a_settled_channel_ask(
+        #[case] category: StatusCategory,
+        #[case] expected: ThreadState,
+    ) {
+        let asked = slack(ChannelKind::Channel, "1.0", vec![said(false, 9, true)]);
+        let updated = builders::ticket(
+            &tower_key(),
+            "Build a tower",
+            ("Updated", category),
+            time(12),
+        );
+        let settled = Mark::Settled { at: time(10) };
+        let thread = ticket_thread(&[asked, updated], Some(settled), None, false);
+        assert_eq!(thread.state, expected);
+        assert_eq!(thread.contexts[0].ask, None);
     }
 
     #[test]

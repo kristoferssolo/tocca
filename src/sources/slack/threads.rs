@@ -20,6 +20,7 @@ use crate::{
     sources::slack::{
         PAGE_SIZE, SlackClient, SlackError,
         conversations::{self, Conversation, ConversationPage},
+        error,
         messages::{self, MessagePage, SlackMessage},
         notices,
         review::SharedPullRequests,
@@ -294,6 +295,21 @@ impl SlackClient {
         }
         let kind = conversation.kind();
         let ticket = messages::ticket(&messages, projects);
+        // A mention must still release Settle or Done after it leaves the visible replies.
+        let skipped_mention_at = if kind == ChannelKind::Channel {
+            messages
+                .iter()
+                .skip(1)
+                .take(messages.len().saturating_sub(MAX_MESSAGES))
+                .rfind(|message| {
+                    message.user.as_deref() != Some(&self.user_id)
+                        && message.involves(&self.user_id)
+                })
+                .map(|message| error::timestamp(&message.ts))
+                .transpose()?
+        } else {
+            None
+        };
         let (messages, skipped) = messages::most_recent(messages, MAX_MESSAGES, true);
         let user_ids = messages
             .iter()
@@ -329,6 +345,7 @@ impl SlackClient {
             messages,
             ticket,
             skipped,
+            skipped_mention_at,
         }))
     }
 }
@@ -685,6 +702,41 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
+    async fn a_direct_mention_survives_trimming_a_busy_channel(#[future(awt)] server: MockServer) {
+        let root = "1796983200.000100";
+        let conversation =
+            serde_json::from_value(json!({"id": "C0BILLING", "name": "billing"})).unwrap();
+        mount_permalink(&server, "C0BILLING", root).await;
+        Mock::given(path("/api/users.info"))
+            .respond_with(ok_json(&user("U0ADA", "ada")))
+            .mount(&server)
+            .await;
+        let mut messages = vec![
+            message(json!({"ts": root, "user": "U0ADA", "text": "Invoices"})),
+            message(
+                json!({"ts": "1796983201.000100", "user": "U0ADA", "text": format!("<@{ME}> check?")}),
+            ),
+            message(json!({"ts": "1796983202.000100", "user": ME, "text": "On it"})),
+        ];
+        messages.extend((1..MAX_MESSAGES).map(|i| {
+            message(
+                json!({"ts": format!("17969833{i:02}.000100"), "user": "U0ADA", "text": "Update"}),
+            )
+        }));
+        let thread = client(&server)
+            .thread(&conversation, "billing", root.to_owned(), messages, &[])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(thread.skipped, 2);
+        assert_eq!(
+            thread.skipped_mention_at,
+            Some("2026-12-11T10:00:01.000100Z".parse().unwrap())
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
     async fn threads_that_involve_the_user_are_read_with_names_and_links(
         #[future(awt)] server: MockServer,
     ) {
@@ -722,6 +774,7 @@ mod tests {
             [
                 SlackThread {
                     skipped: 0,
+                    skipped_mention_at: None,
                     channel_id: "C0BILLING".to_owned(),
                     channel_name: "proj-billing".to_owned(),
                     kind: ChannelKind::Channel,
@@ -739,6 +792,7 @@ mod tests {
                 },
                 SlackThread {
                     skipped: 0,
+                    skipped_mention_at: None,
                     channel_id: "C0BILLING".to_owned(),
                     channel_name: "proj-billing".to_owned(),
                     kind: ChannelKind::Channel,
@@ -757,6 +811,7 @@ mod tests {
                 },
                 SlackThread {
                     skipped: 0,
+                    skipped_mention_at: None,
                     channel_id: "D0ADA".to_owned(),
                     channel_name: "ada".to_owned(),
                     kind: ChannelKind::DirectMessage,
@@ -767,6 +822,7 @@ mod tests {
                 },
                 SlackThread {
                     skipped: 0,
+                    skipped_mention_at: None,
                     channel_id: "D0ADA".to_owned(),
                     channel_name: "ada".to_owned(),
                     kind: ChannelKind::DirectMessage,
