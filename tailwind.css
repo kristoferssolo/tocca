@@ -907,6 +907,9 @@
     gap: 4px 24px;
     padding: 5px 4px;
   }
+  .settings-row-wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .settings-label {
     display: block;
     padding-top: 4px;
@@ -932,6 +935,13 @@
     background: var(--color-control);
     color: var(--color-text);
     font: inherit;
+  }
+  .settings-prompt {
+    height: 260px;
+    min-height: 80px;
+    padding: 6px 8px;
+    line-height: 1.5;
+    resize: vertical;
   }
   .settings-input::placeholder {
     color: var(--color-muted);

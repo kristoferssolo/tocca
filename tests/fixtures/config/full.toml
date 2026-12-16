@@ -34,3 +34,7 @@ local_time = "10:15"
 time_zone = "Europe/Riga"
 claude_path = "~/.local/bin/claude"
 model = "haiku"
+prompt = """
+Keep it short.
+Skip reviews.
+"""

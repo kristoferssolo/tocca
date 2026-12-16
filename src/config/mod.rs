@@ -98,6 +98,8 @@ pub struct StandupConfig {
     pub cli_path: PathBuf,
     /// `None` leaves the choice to the CLI
     pub model: Option<String>,
+    /// What the draft should say and how, without the reply format
+    pub prompt: String,
 }
 
 /// Why a configuration file could not be loaded
@@ -209,6 +211,7 @@ fn database_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::DEFAULT_STANDUP_PROMPT;
     use claims::{assert_err, assert_none, assert_ok, assert_some, assert_some_eq};
     use rstest::{fixture, rstest};
     use std::assert_matches;
@@ -271,6 +274,7 @@ mod tests {
             assert_some!(env::home_dir()).join(".local/bin/claude")
         );
         assert_some_eq!(config.standup.model.as_deref(), "haiku");
+        assert_eq!(config.standup.prompt, "Keep it short.\nSkip reviews.\n");
         assert_eq!(config.mention_names, ["Example Reader", "EXAMPLE_READER"]);
     }
 
@@ -295,6 +299,7 @@ mod tests {
         assert_eq!(config.standup.provider, Provider::Claude);
         assert_eq!(config.standup.cli_path, Path::new("claude"));
         assert_some_eq!(config.standup.model.as_deref(), "sonnet");
+        assert_eq!(config.standup.prompt, DEFAULT_STANDUP_PROMPT);
         assert_eq!(config.mention_names, ["example-reader"]);
     }
 
@@ -325,6 +330,7 @@ mod tests {
     #[case::blank_cli("blank-cli.toml", "standup.claude_path")]
     #[case::blank_model("blank-model.toml", "standup.model")]
     #[case::unknown_provider("bad-provider.toml", "standup.provider")]
+    #[case::blank_prompt("blank-prompt.toml", "standup.prompt")]
     fn field_errors_name_the_setting_and_file(
         fixture_dir: PathBuf,
         #[case] name: &str,
