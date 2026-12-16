@@ -618,10 +618,11 @@ impl Groups {
 }
 
 impl Groups {
-    /// The threads of `section`.
+    /// The threads of `section`. Needs attention lists requests instead.
     #[must_use]
     pub fn section(&self, section: Section) -> &[Arc<Thread>] {
         match section {
+            Section::Attention => &[],
             Section::Inbox => &self.inbox,
             Section::Todo => &self.todo,
             Section::Unread => &self.unread,
@@ -634,6 +635,7 @@ impl Groups {
     #[must_use]
     pub const fn section_unread(&self, section: Section) -> usize {
         match section {
+            Section::Attention => 0,
             Section::Inbox => self.inbox_unread,
             Section::Todo => self.todo_unread,
             Section::Unread => self.unread.len(),
@@ -729,11 +731,13 @@ pub fn key(thread: &Thread) -> Option<String> {
 }
 
 /// The part of the outline on show. Search results replace it while a query
-/// is typed. The navigator lists them all; the header switches between My
-/// work and Todo.
+/// is typed. The navigator lists them all; the header switches between Needs
+/// attention, My work, and Todo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
+    /// What needs the user, by request instead of by thread
     #[default]
+    Attention,
     Inbox,
     Todo,
     Unread,
@@ -745,6 +749,7 @@ impl Section {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
+            Self::Attention => "Needs attention",
             Self::Inbox => "My work",
             Self::Todo => "Todo",
             Self::Unread => "Unread",

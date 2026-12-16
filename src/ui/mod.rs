@@ -4,6 +4,7 @@
 // component and trips this lint.
 #![allow(clippy::empty_enums)]
 
+mod attention;
 mod detail;
 mod icons;
 mod navigator;
@@ -22,6 +23,7 @@ use crate::{
     api::{self, Inbox, StandupDraft},
     domain::{Action, ContextStatus, NoteId, Thread, ThreadId, ThreadState},
     ui::{
+        attention::selection::{AttentionState, use_attention_state},
         navigator::{Focus, Listing, Panels, RailView, Side},
         outline::{Outline, Shelves},
         settings::{SettingsSlot, SettingsState, use_settings_state},
@@ -46,6 +48,7 @@ const FAVICON: Asset = asset!("/assets/favicon.ico");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const SIDEBAR_MOTION_JS: Asset = asset!("/assets/sidebar-motion.js");
 const TOOLTIP_JS: Asset = asset!("/assets/tooltip.js");
+const SPLIT_JS: Asset = asset!("/assets/split.js");
 
 /// Webview `localStorage` keys for UI preferences that last across restarts.
 const TAB_ORDER_KEY: &str = "tocca.tab-order";
@@ -97,6 +100,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: TAILWIND_CSS }
         document::Script { src: SIDEBAR_MOTION_JS }
         document::Script { src: TOOLTIP_JS }
+        document::Script { src: SPLIT_JS }
         match inbox() {
             None => rsx! {},
             Some(Ok(inbox)) => rsx! {
@@ -176,6 +180,7 @@ struct AppState {
     /// Long descriptions the user unfolded, by [`crate::domain::Context::key`]
     unfolded: Signal<HashSet<String>>,
     section: Signal<Section>,
+    attention: AttentionState,
     /// The shelves the user opened, `None` until they load from the
     /// webview's storage. They last across restarts.
     shelves: Signal<Option<HashSet<Shelf>>>,
@@ -235,6 +240,25 @@ fn initial_expanded(inbox: &Inbox) -> HashSet<ThreadId> {
         .collect()
 }
 
+/// The items on screen, as [`navigator::visible_ids`] gives them
+fn use_visible(
+    groups: Memo<Groups>,
+    listed: Memo<HashSet<ThreadId>>,
+    shelves: Signal<Option<HashSet<Shelf>>>,
+    query: Signal<Option<String>>,
+    settled_shown: Signal<usize>,
+) -> Memo<HashSet<ThreadId>> {
+    use_memo(move || {
+        navigator::visible_ids(
+            &groups.read(),
+            &listed.read(),
+            shelves.read().as_ref(),
+            query.read().is_some(),
+            settled_shown(),
+        )
+    })
+}
+
 /// Creates the shared state with the most recent inbox item expanded.
 fn use_app_state(inbox: Inbox) -> AppState {
     let settings = use_settings_state(inbox.needs_config);
@@ -267,6 +291,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let standup = use_signal(|| Standup::Closed);
     let toast = use_signal(Toast::default);
     let unread_only = use_signal(|| false);
+    let attention = use_attention_state(threads, unread_only);
     let active_query = use_memo(move || query.read().as_deref().and_then(SearchQuery::new));
     let outline_threads = use_memo(move || {
         let active_query = active_query.read();
@@ -286,15 +311,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
             .map(|thread| thread.id.clone())
             .collect::<HashSet<_>>()
     });
-    let visible = use_memo(move || {
-        navigator::visible_ids(
-            &groups.read(),
-            &listed.read(),
-            shelves.read().as_ref(),
-            query.read().is_some(),
-            settled_shown(),
-        )
-    });
+    let visible = use_visible(groups, listed, shelves, query, settled_shown);
     let menu = use_signal(|| None);
     let hand_unread = use_signal(HandUnread::default);
     let snooze_presets = use_signal(|| presets::DEFAULT_PRESETS.to_vec());
@@ -321,6 +338,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
         pending_status,
         unfolded,
         section,
+        attention,
         shelves,
         settled_shown,
         query,
@@ -373,6 +391,9 @@ impl AppState {
         if !self.expanded.peek().contains(&id) {
             return;
         }
+        if self.attends() {
+            self.turn_to_shelf(&id);
+        }
         let visible = self.visible.peek();
         let shown = |open: &ThreadId| visible.contains(open);
         if self.focus.peek().activates(&id, shown) {
@@ -380,11 +401,16 @@ impl AppState {
         }
     }
 
-    /// The item the user works in: the most recent expanded one on screen.
-    /// Reading it subscribes to what the screen shows.
+    /// The item the user works in: the most recent expanded one on screen, or
+    /// the selected request's. Reading it subscribes to what the screen shows.
     fn active(self) -> Option<ThreadId> {
         let visible = self.visible.read();
-        self.focus.read().active(|id| visible.contains(id)).cloned()
+        let expanded = self.focus.read().active(|id| visible.contains(id)).cloned();
+        if self.attends() {
+            self.attended(expanded)
+        } else {
+            expanded
+        }
     }
 
     fn show_rail(mut self, view: RailView) {
@@ -406,6 +432,7 @@ impl AppState {
 
     fn toggle_unread_only(mut self) {
         self.release_held();
+        self.refilter_requests();
         self.unread_only.toggle();
     }
 
@@ -742,6 +769,7 @@ impl AppState {
             (inbox.generation, inbox.revision) > (current.generation, current.revision)
         };
         if newer {
+            self.keep_request(&inbox.threads);
             self.inbox.set(inbox);
         }
     }
@@ -1175,7 +1203,8 @@ mod tests {
     #[allow(non_snake_case)]
     fn TestHarness(props: HarnessProps) -> Element {
         let HarnessProps { initial, handle } = props;
-        let state = use_app_state(initial);
+        let mut state = use_app_state(initial);
+        use_hook(|| state.section.set(Section::Inbox));
         *handle.borrow_mut() = Some(state);
         rsx! {
             Outline {}
@@ -1271,15 +1300,23 @@ mod tests {
 
     /// The whole screen on fixture threads, with the webview's storage
     /// loaded empty
-    struct Screen {
+    pub(super) struct Screen {
         vdom: VirtualDom,
-        state: AppState,
+        pub(super) state: AppState,
         threads: Arc<[Arc<Thread>]>,
         revision: u64,
     }
 
     impl Screen {
+        /// On My work
         fn new(threads: Vec<Thread>) -> Self {
+            let mut screen = Self::start(threads);
+            screen.after(|state| state.show(Section::Inbox));
+            screen
+        }
+
+        /// As the app starts
+        pub(super) fn start(threads: Vec<Thread>) -> Self {
             let threads = threads.into_iter().map(Arc::new).collect::<Arc<[_]>>();
             let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
             let mut vdom = VirtualDom::new_with_props(
@@ -1305,22 +1342,27 @@ mod tests {
             screen
         }
 
-        fn after(&mut self, change: impl FnOnce(AppState)) -> String {
+        pub(super) fn after(&mut self, change: impl FnOnce(AppState)) -> String {
             let state = self.state;
             self.vdom.in_runtime(|| change(state));
             self.vdom.render_immediate(&mut Mutations::default());
             dioxus::ssr::render(&self.vdom)
         }
 
+        /// Runs `change` without rendering what it did
+        pub(super) fn in_runtime(&self, change: impl FnOnce()) {
+            self.vdom.in_runtime(change);
+        }
+
         /// Delivers `threads` as a newer inbox, as a sync does
-        fn sync(&mut self, threads: Vec<Thread>) -> String {
+        pub(super) fn sync(&mut self, threads: Vec<Thread>) -> String {
             self.threads = threads.into_iter().map(Arc::new).collect();
             self.revision = self.revision.saturating_add(1);
             let inbox = bench_inbox(self.revision, Arc::clone(&self.threads));
             self.after(|state| state.receive(inbox))
         }
 
-        fn id(&self, title: &str) -> ThreadId {
+        pub(super) fn id(&self, title: &str) -> ThreadId {
             self.threads
                 .iter()
                 .find(|thread| thread.title == title)
@@ -1340,18 +1382,18 @@ mod tests {
                 .expect("the open item")
         }
 
-        fn active(&self) -> Option<ThreadId> {
+        pub(super) fn active(&self) -> Option<ThreadId> {
             let state = self.state;
             self.vdom.in_runtime(|| state.active())
         }
     }
 
-    fn fixture_threads() -> Vec<Thread> {
+    pub(super) fn fixture_threads() -> Vec<Thread> {
         let now: Timestamp = assert_ok!("2026-12-10T12:00:00Z".parse());
         crate::fixtures::threads(now).expect("fixture threads")
     }
 
-    fn details_of(title: &str) -> String {
+    pub(super) fn details_of(title: &str) -> String {
         format!(r#"aria-label="Details of {title}""#)
     }
 

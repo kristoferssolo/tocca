@@ -6,7 +6,7 @@
 
 pub mod editor;
 pub mod keymap;
-mod run;
+pub mod run;
 
 use crate::{
     domain::ThreadId,
@@ -51,6 +51,7 @@ enum KeyEvent {
     Run {
         command: Command,
         item: Option<ThreadId>,
+        request: Option<String>,
         place: Place,
         wide: bool,
     },
@@ -242,9 +243,18 @@ pub fn use_shortcuts() {
                 KeyEvent::Run {
                     command,
                     item,
+                    request,
                     place,
                     wide,
-                } => app.run(command, &Focused { item, place, wide }),
+                } => {
+                    let on = Focused {
+                        item,
+                        request,
+                        place,
+                        wide,
+                    };
+                    app.run(command, &on);
+                }
                 KeyEvent::Recorded { chord } => shortcuts.recorded(&chord),
             }
         }
@@ -332,6 +342,7 @@ mod tests {
                 state.shelves.set(Some(HashSet::new()));
                 state.pins.set(Some(Vec::new()));
                 state.panels.set(Some(Panels::default()));
+                state.section.set(Section::Inbox);
             });
             screen
         }

@@ -31,15 +31,24 @@ Linux requires `secret-tool` (`libsecret-tools` on Debian/Ubuntu) and an
 unlocked Secret Service such as GNOME Keyring. There is no plaintext fallback,
 and tokens never go into the config file or the database.
 
+### Needs attention
+
+The app opens on every reply, review, and fix that waits on you, one line each
+even when several belong to the same ticket. Respond holds questions, Act holds
+other steps such as reviews and failing checks, and Continue holds your own
+work, which the count leaves out. The selected line shows its source beside the
+list. Done there clears that source only; Snooze, Waiting, and Settle apply to
+the whole work item. My work lists the same items by ticket.
+
 ### Keybindings
 
-`J` and `K` move between work items, and item keys such as `E` (settle), `S`
-(snooze), and `W` (waiting) act on the focused item, or on the one in the right
-sidebar when none has focus. `?` lists every key under Settings, Keybindings,
-where a click on a key records a new one. Changes save at once in the webview's
-storage, not in `config.toml`. Keys without Cmd (Ctrl on Linux) do nothing while you
-type in a field, and keys the system or focus needs, such as Cmd+Q, Tab, and
-Enter, cannot be assigned.
+`0` opens Needs attention and `1` My work. `J` and `K` move between requests or
+work items, and item keys such as `E` (settle), `S` (snooze), and `W` (waiting)
+act on the focused item, or on the one in the right sidebar when none has focus.
+`?` lists every key under Settings, Keybindings, where a click on a key records
+a new one. Changes save at once in the webview's storage, not in `config.toml`.
+Keys without Cmd (Ctrl on Linux) do nothing while you type in a field, and keys
+the system or focus needs, such as Cmd+Q, Tab, and Enter, cannot be assigned.
 
 ### Logs
 

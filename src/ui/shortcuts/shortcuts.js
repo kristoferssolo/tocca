@@ -83,7 +83,8 @@ const listen = async (channel) => {
       type: "run",
       command: binding.command,
       item: focused?.closest("[data-item]")?.dataset.item ?? null,
-      place: on(".work-toggle") ? "row" : on("[role=tab]") ? "tab" : "elsewhere",
+      request: focused?.closest("[data-request]")?.dataset.request ?? null,
+      place: on(".work-toggle") ? "row" : on("[role=tab]") ? "tab" : on(".attention-reading") ? "reading" : "elsewhere",
       wide: window.matchMedia("(width >= 1180px)").matches,
     });
   };

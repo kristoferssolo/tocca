@@ -1,12 +1,14 @@
-//! The user's work as one outline. Items expand in place, several at a time,
-//! with a side tab per context that the user can reorder. Todo sits behind a
-//! switch in the header; Waiting, Snoozed, and Settled open in place from a
+//! The user's work as one outline, or as what needs them while Needs
+//! attention is on show. Items expand in place, several at a time, with a side
+//! tab per context that the user can reorder. Todo sits behind a switch in My
+//! work's header; Waiting, Snoozed, and Settled open in place from a
 //! bar pinned to the bottom of the window.
 
 use crate::{
     domain::{Thread, ThreadId, ThreadState, Waiting},
     ui::{
         AppState, Standup, Starting,
+        attention::{requests, split::AttentionSplit},
         detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, StandupPanel},
         focus_after_render,
         icons::{Glyph, Icon},
@@ -48,13 +50,16 @@ pub fn Outline() -> Element {
     let query = state.active_query.read();
     let unread_only = (state.unread_only)();
     let shown = state.outline_threads.read();
+    let attends = state.attends();
     let (title, list_id) = match &*query {
         Some(_) => ("Results", "results"),
         None => (section.title(), section.title()),
     };
     // An unread list keeps items read while open; its count is what is
     // still unread.
-    let count = if unread_only || (query.is_none() && section == Section::Unread) {
+    let count = if attends {
+        requests::immediate(&state.attention.shown.read())
+    } else if unread_only || (query.is_none() && section == Section::Unread) {
         view::unread_count(&shown)
     } else {
         shown.len()
@@ -68,7 +73,9 @@ pub fn Outline() -> Element {
         (None, _) => "Nothing here.",
     };
     rsx! {
-        div { class: "work-outline mx-auto w-full max-w-[1100px] px-5 pt-3",
+        div {
+            class: "work-outline mx-auto w-full max-w-[1100px] px-5 pt-3",
+            class: if attends { "attention-view" },
             Header {
                 title,
                 count,
@@ -82,21 +89,28 @@ pub fn Outline() -> Element {
             Notices {}
             StandupSlot {}
             ComposerSlot {}
-            // A one-item keyed list, so switching sections mounts a new list
-            // that the row motion treats as fresh instead of animating every
-            // row out and in.
-            for id in iter::once(list_id) {
-                ul {
-                    key: "{id}",
-                    class: "relative",
-                    "data-motion-list": "{id}",
-                    for thread in shown.iter() {
-                        WorkItem { key: "{thread.id}", thread: Arc::clone(thread) }
+            if attends {
+                AttentionSplit {}
+            } else {
+                // A one-item keyed list, so switching sections mounts a new list
+                // that the row motion treats as fresh instead of animating every
+                // row out and in.
+                for id in iter::once(list_id) {
+                    ul {
+                        key: "{id}",
+                        class: "relative",
+                        "data-motion-list": "{id}",
+                        for thread in shown.iter() {
+                            WorkItem {
+                                key: "{thread.id}",
+                                thread: Arc::clone(thread),
+                            }
+                        }
                     }
                 }
-            }
-            if shown.is_empty() {
-                p { class: "px-1 py-6 text-muted", "{empty}" }
+                if shown.is_empty() {
+                    p { class: "px-1 py-6 text-muted", "{empty}" }
+                }
             }
             UndoToast {}
             ReadMenu {}
@@ -130,7 +144,8 @@ fn ComposerSlot() -> Element {
     }
 }
 
-/// The section's title and count, the switch to Todo or back, and the tools.
+/// The section's title and count, the switches to Needs attention, My work,
+/// and Todo, and the tools.
 #[component]
 fn Header(
     title: &'static str,
@@ -152,7 +167,13 @@ fn Header(
     } else {
         "Draft standup"
     };
-    let away = searching || section != Section::Inbox;
+    let in_work = !searching && section == Section::Inbox;
+    let searching_attention = searching && section == Section::Attention;
+    let other = if in_work || searching_attention {
+        Section::Attention
+    } else {
+        Section::Inbox
+    };
     rsx! {
         header { class: "flex flex-wrap items-center gap-x-2.5 gap-y-1 px-1 pb-3",
             ShowPanel { side: Side::Left }
@@ -177,14 +198,13 @@ fn Header(
                     onclick: move |_| state.toggle_unread_only(),
                     "Unread"
                 }
-                if away {
-                    button {
-                        r#type: "button",
-                        class: "btn-text",
-                        onclick: move |_| state.show(Section::Inbox),
-                        "My work"
-                    }
-                } else if todo_count > 0 {
+                button {
+                    r#type: "button",
+                    class: "btn-text",
+                    onclick: move |_| state.show(other),
+                    "{other.title()}"
+                }
+                if in_work && todo_count > 0 {
                     button {
                         r#type: "button",
                         class: "btn-text",
@@ -734,7 +754,7 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
 /// Jira first. `kind` names what that does; the label also says while it
 /// runs and after it failed.
 #[component]
-fn StartButton(id: ThreadId, kind: StartKind) -> Element {
+pub fn StartButton(id: ThreadId, kind: StartKind, #[props(default)] primary: bool) -> Element {
     let state = use_context::<AppState>();
     let status_for = id.clone();
     let status = use_memo(move || state.starting.read().get(&status_for).cloned())();
@@ -746,7 +766,7 @@ fn StartButton(id: ThreadId, kind: StartKind) -> Element {
     rsx! {
         button {
             r#type: "button",
-            class: "btn-icon btn-label",
+            class: if primary { "btn btn-primary btn-small" } else { "btn-icon btn-label" },
             "data-tip": kind.tip(),
             disabled: pending,
             onclick: move |_| state.start(id.clone()),
@@ -758,7 +778,7 @@ fn StartButton(id: ThreadId, kind: StartKind) -> Element {
 
 /// Why the last Start of an item failed, until it is tried again.
 #[component]
-fn StartFailure(id: ThreadId, kind: StartKind) -> Element {
+pub fn StartFailure(id: ThreadId, kind: StartKind) -> Element {
     let state = use_context::<AppState>();
     let failure = use_memo(move || match state.starting.read().get(&id) {
         Some(Starting::Failed(message)) => Some(message.clone()),
@@ -993,7 +1013,7 @@ return await new Promise((done) => {
 /// through tabs, or an item left open while scrolled away or in a hidden
 /// window, does not read them. New activity from others starts the wait
 /// again, and a tab marked unread by hand during the wait stays unread.
-fn use_read_after_dwell(
+pub fn use_read_after_dwell(
     id: ThreadId,
     panel: String,
     keys: Vec<String>,
@@ -1100,7 +1120,7 @@ fn ReadMenu() -> Element {
 
 /// Pins the item to the navigator, or unpins it.
 #[component]
-fn PinButton(id: ThreadId) -> Element {
+pub fn PinButton(id: ThreadId) -> Element {
     let state = use_context::<AppState>();
     let pinned_id = id.clone();
     let pinned = use_memo(move || {
@@ -1127,7 +1147,12 @@ fn PinButton(id: ThreadId) -> Element {
 /// a wait set by hand or Snooze, and Settle for a waiting one; Reopen for a
 /// snoozed or settled one.
 #[component]
-fn MarkButtons(id: ThreadId, state: ThreadState, waiting: Option<Waiting>, asked: bool) -> Element {
+pub fn MarkButtons(
+    id: ThreadId,
+    state: ThreadState,
+    waiting: Option<Waiting>,
+    asked: bool,
+) -> Element {
     let app = use_context::<AppState>();
     if state == ThreadState::Waiting {
         let reminder = waiting.and_then(|waiting| waiting.remind_at);
