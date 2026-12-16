@@ -970,13 +970,14 @@ fn Description(
     if blocks.is_empty() {
         return rsx! {};
     }
-    let folds = if review {
+    let folded = if review {
         view::review_preview(&blocks)
     } else {
-        view::folded_len(&blocks)
+        view::folded_len(&blocks).map(|len| blocks.iter().take(len).cloned().collect())
     };
-    if let (Some(len), false) = (folds, unfolded) {
-        blocks.truncate(len);
+    let folds = folded.is_some();
+    if let (Some(folded), false) = (folded, unfolded) {
+        blocks = folded;
     }
     rsx! {
         div { class: "flex max-w-[75ch] flex-col gap-1.5 pt-3 text-[14px] leading-[1.6] [overflow-wrap:anywhere]",
@@ -987,7 +988,7 @@ fn Description(
                     attachments: Arc::clone(&attachments),
                 }
             }
-            if folds.is_some() {
+            if folds {
                 FoldToggle { fold_key, unfolded, what: "description" }
             }
         }

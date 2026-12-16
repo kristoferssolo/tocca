@@ -1564,29 +1564,54 @@ pub fn review_title(pr: &PullRequest) -> &str {
         .unwrap_or(&pr.title)
 }
 
-/// Show the opening paragraph of a review, up to three lines of source text.
-pub fn review_preview(blocks: &[Block]) -> Option<usize> {
-    // GitHub headings are bold lines followed by a gap. Inline code and
-    // links lose the surrounding bold style when parsed as mrkdwn.
+/// Lines of a review's opening paragraph its preview shows.
+const REVIEW_PREVIEW_LINES: usize = 3;
+
+/// The opening paragraph of a review under its headings, up to
+/// [`REVIEW_PREVIEW_LINES`] lines of source text, or `None` when that is the
+/// whole description. A code block that does not fit is left out, unless the
+/// body opens with it; then its first lines show.
+pub fn review_preview(blocks: &[Block]) -> Option<Vec<Block>> {
+    // GitHub headings are bold lines followed by a gap, which the parser drops
+    // before a code block. Inline code and links lose the surrounding bold
+    // style when parsed as mrkdwn.
     let mut body = blocks;
-    while let [Block::Line(spans), Block::Gap, rest @ ..] = body
+    while let [Block::Line(spans), rest @ ..] = body
+        && let [Block::Gap | Block::Code(_), ..] = rest
         && spans.iter().all(|span| match span {
             Span::Text { style, .. } => style.bold,
             _ => true,
         })
     {
-        body = rest;
+        body = rest.strip_prefix(&[Block::Gap]).unwrap_or(rest);
     }
-    let lines = body
-        .iter()
-        .take(3)
-        .take_while(|block| !matches!(block, Block::Gap))
-        .count();
-    let end = blocks
-        .len()
-        .saturating_sub(body.len())
-        .saturating_add(lines);
-    (end > 0 && end < blocks.len()).then_some(end)
+    let headings = blocks.len().saturating_sub(body.len());
+    let mut preview = blocks.iter().take(headings).cloned().collect::<Vec<_>>();
+    if let [Block::Code(code), ..] = body
+        && code.lines().count() > REVIEW_PREVIEW_LINES
+    {
+        let opening = code.lines().take(REVIEW_PREVIEW_LINES).collect::<Vec<_>>();
+        preview.push(Block::Code(opening.join("\n")));
+        return Some(preview);
+    }
+    let mut shown = 0_usize;
+    for block in body {
+        shown = shown.saturating_add(block_lines(block));
+        if matches!(block, Block::Gap) || shown > REVIEW_PREVIEW_LINES {
+            break;
+        }
+        preview.push(block.clone());
+    }
+    (!preview.is_empty() && preview.len() < blocks.len()).then_some(preview)
+}
+
+/// Lines of source text in `block`: each line of a code block, none for a gap.
+fn block_lines(block: &Block) -> usize {
+    match block {
+        Block::Code(code) => code.lines().count().max(1),
+        Block::Gap => 0,
+        Block::Line(_) | Block::Quote(_) | Block::Item { .. } | Block::Attachment { .. } => 1,
+    }
 }
 
 /// Lines a description may run to before it folds.
@@ -1599,18 +1624,13 @@ const FOLDED_LINES: usize = 6;
 /// lines; at least one block shows.
 #[must_use]
 pub fn folded_len(blocks: &[Block]) -> Option<usize> {
-    let lines = |block: &Block| match block {
-        Block::Code(code) => code.lines().count().max(1),
-        Block::Gap => 0,
-        Block::Line(_) | Block::Quote(_) | Block::Item { .. } | Block::Attachment { .. } => 1,
-    };
-    if blocks.iter().map(lines).sum::<usize>() <= FOLD_AFTER_LINES {
+    if blocks.iter().map(block_lines).sum::<usize>() <= FOLD_AFTER_LINES {
         return None;
     }
     let mut shown = 0_usize;
     let mut count = 0_usize;
     for block in blocks {
-        shown = shown.saturating_add(lines(block));
+        shown = shown.saturating_add(block_lines(block));
         if shown > FOLDED_LINES && count > 0 {
             break;
         }
@@ -2722,7 +2742,25 @@ mod tests {
     fn review_preview_includes_the_paragraph_after_headings(#[case] heading: &str) {
         let opening = format!("{heading}\n\nKeeps contacts on edits.");
         let blocks = mrkdwn::parse(&format!("{opening}\n\nMore details."));
-        assert_eq!(review_preview(&blocks), Some(mrkdwn::parse(&opening).len()));
+        assert_eq!(review_preview(&blocks), Some(mrkdwn::parse(&opening)));
+    }
+
+    #[rstest]
+    #[case::long_code_after_prose("Intro\n```\n1\n2\n3\n```\nClosing", Some("Intro"))]
+    #[case::short_code_fits("Intro\n```\n1\n2\n```\nClosing", Some("Intro\n```\n1\n2\n```"))]
+    #[case::whole_description_fits("Intro\n```\n1\n```\nClosing", None)]
+    #[case::opens_with_long_code("```\n1\n2\n3\n4\n```\nClosing", Some("```\n1\n2\n3\n```"))]
+    #[case::only_long_code("```\n1\n2\n3\n4\n```", Some("```\n1\n2\n3\n```"))]
+    #[case::heading_over_code(
+        "*Usage*\n\n```\n1\n2\n3\n```\nClosing",
+        Some("*Usage*\n```\n1\n2\n3\n```")
+    )]
+    #[case::long_paragraph("1\n2\n3\n4", Some("1\n2\n3"))]
+    fn review_preview_counts_lines_of_code(#[case] text: &str, #[case] expected: Option<&str>) {
+        assert_eq!(
+            review_preview(&mrkdwn::parse(text)),
+            expected.map(mrkdwn::parse)
+        );
     }
 
     #[rstest]

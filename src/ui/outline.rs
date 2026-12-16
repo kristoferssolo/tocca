@@ -1606,4 +1606,36 @@ mod tests {
         assert!(outline(&html).contains("Checks failing"));
         assert!(outline(&html).contains("Review requested"));
     }
+
+    #[test]
+    fn review_folds_a_long_code_example_away_from_the_comments() {
+        let mut thread = review();
+        let Context::PullRequest(pr) = &mut thread.contexts[0].context else {
+            panic!("expected a review");
+        };
+        pr.description = format!(
+            "Retries the save.\n\n```\n{}```\n\nExisting approvals stay valid.",
+            "example_call();\n".repeat(100)
+        );
+        let id = thread.id.clone();
+        let key = thread.contexts[0].context.key();
+        let mut screen = Screen::start(vec![thread]);
+        let html = screen.after(|state| {
+            state.show(Section::Reviews);
+            state.open(id);
+        });
+        let main = outline(&html);
+        assert!(main.contains("Retries the save."));
+        assert!(!main.contains("example_call"));
+        assert!(main.contains("Show full description"));
+        assert!(main.contains("Can you check the validation?"));
+
+        let html = screen.after(|mut state| {
+            state.unfolded.write().insert(key);
+        });
+        let main = outline(&html);
+        assert_eq!(main.matches("example_call").count(), 100);
+        assert!(main.contains("Existing approvals stay valid."));
+        assert!(main.contains("Show less"));
+    }
 }
