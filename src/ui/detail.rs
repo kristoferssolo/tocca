@@ -1,15 +1,14 @@
-//! An expanded work item: its contexts' conversations, a note composer,
-//! and the standup draft.
+//! An expanded work item: its contexts' conversations and a note composer.
 
 use crate::{
-    api::{self, StandupDraft},
+    api,
     domain::{
         Action, Attachment, Context, ContextStatus, Discussion, Message, Note, Placed, SlackThread,
         StatusCategory, Thread, ThreadId, TicketKey, Turn,
     },
     mrkdwn::{self, Block, Span},
     ui::{
-        AppState, Standup, error_message,
+        AppState, error_message,
         icons::{Glyph, Icon},
         time,
         view::{self, ContextIcon, LinkForm, MoveTarget, RelationChoice, RelationRow, TicketForm},
@@ -1368,86 +1367,3 @@ pub fn Composer(target: Option<ThreadId>) -> Element {
         }
     }
 }
-
-/// The standup draft, ready to copy. It is never posted anywhere.
-#[component]
-pub fn StandupPanel(standup: Standup) -> Element {
-    let state = use_context::<AppState>();
-    let mut copied = use_signal(|| false);
-    let draft = match standup {
-        Standup::Ready(draft) => Some(draft),
-        Standup::Drafting | Standup::Closed => None,
-    };
-    let text = draft.as_ref().map(StandupDraft::text);
-    rsx! {
-        section {
-            class: "fade-in work-detail mb-4 ml-1.5",
-            aria_label: "Standup draft",
-            div { class: "flex items-center gap-2.5 pb-1",
-                h2 { class: "font-semibold text-text", "Standup draft" }
-                span { class: "ml-auto flex items-center gap-1.5",
-                    if let Some(text) = text {
-                        button {
-                            r#type: "button",
-                            class: "btn",
-                            onclick: move |_| {
-                                let text = text.clone();
-                                async move {
-                                    let eval = document::eval(COPY_SCRIPT);
-                                    let done = eval.send(text).is_ok()
-                                        && eval.join::<bool>().await.unwrap_or(false);
-                                    copied.set(done);
-                                }
-                            },
-                            if copied() {
-                                "Copied"
-                            } else {
-                                "Copy"
-                            }
-                        }
-                    }
-                    button {
-                        r#type: "button",
-                        class: "btn",
-                        onclick: move |_| {
-                            let mut standup = state.standup;
-                            standup.set(Standup::Closed);
-                        },
-                        "Close"
-                    }
-                }
-            }
-            div { class: "max-w-[75ch] space-y-3 pt-2",
-                match draft {
-                    None => rsx! {
-                        p { class: "text-muted", "Drafting…" }
-                    },
-                    Some(StandupDraft::Items { since_last_meeting, next_work, blockers }) => {
-                        rsx! {
-                            DraftItem { number: 1, text: since_last_meeting }
-                            DraftItem { number: 2, text: next_work }
-                            DraftItem { number: 3, text: blockers }
-                        }
-                    }
-                    Some(StandupDraft::Unparsed { raw, problem }) => rsx! {
-                        p { class: "text-muted", "The reply was not in the expected format: {problem}" }
-                        p { white_space: "pre-wrap", "{raw}" }
-                    },
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn DraftItem(number: u8, text: String) -> Element {
-    rsx! {
-        div { class: "flex items-baseline gap-2.5",
-            span { class: "text-muted", "{number}." }
-            p { class: "min-w-0 flex-1 text-text", "{text}" }
-        }
-    }
-}
-
-/// Copies the text it receives to the clipboard and answers `true`.
-const COPY_SCRIPT: &str = "await navigator.clipboard.writeText(await dioxus.recv()); return true;";

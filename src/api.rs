@@ -59,7 +59,7 @@ pub struct NoteAdded {
     pub inbox: Inbox,
 }
 
-/// A standup draft for the user to copy; it is never posted anywhere
+/// A standup draft for the user to edit and copy; it is never posted anywhere
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StandupDraft {
     Items {
@@ -84,6 +84,13 @@ impl StandupDraft {
             Self::Unparsed { raw, .. } => raw.trim().to_owned(),
         }
     }
+}
+
+/// A standup the user edited and saved for later
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedStandup {
+    pub text: String,
+    pub saved_at: Timestamp,
 }
 
 /// The current inbox, with sync status and setup problems
@@ -424,4 +431,32 @@ pub async fn draft_standup() -> Result<StandupDraft, ServerFnError> {
         .draft_standup()
         .await
         .map_err(backend::failed("draft_standup"))
+}
+
+/// The standup the user last saved, if any
+///
+/// # Errors
+///
+/// Fails when the app is not set up or the standup cannot be read.
+#[get("/api/standup/saved")]
+pub async fn saved_standup() -> Result<Option<SavedStandup>, ServerFnError> {
+    backend::shared()
+        .await
+        .saved_standup()
+        .await
+        .map_err(backend::failed("saved_standup"))
+}
+
+/// Saves `text` as the standup, replacing the one saved before
+///
+/// # Errors
+///
+/// Fails when the text is blank or the standup cannot be saved.
+#[post("/api/standup/save")]
+pub async fn save_standup(text: String) -> Result<SavedStandup, ServerFnError> {
+    backend::shared()
+        .await
+        .save_standup(&text)
+        .await
+        .map_err(backend::failed("save_standup"))
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO\n                standup_draft (id, text, saved_at)\n            VALUES\n                (1, ?1, ?2) ON CONFLICT (id) DO\n            UPDATE\n            SET\n                text = excluded.text,\n                saved_at = excluded.saved_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "86cbafbd033abe851188643cd55b3712327eb6be655485aabb0573f535ea6d29"
+}
