@@ -5,7 +5,7 @@ use crate::{
     },
     domain::TicketKey,
     engine::WorkflowConfig,
-    settings::Provider,
+    settings::{DEFAULT_STANDUP_PROMPT, Provider},
 };
 use jiff::{
     civil::{Time, Weekday},
@@ -434,6 +434,7 @@ struct Standup {
     model: Option<String>,
     codex_path: Option<String>,
     codex_model: Option<String>,
+    prompt: Option<String>,
 }
 
 impl Standup {
@@ -497,6 +498,13 @@ impl Standup {
                     .map_or(Ok(()), |model| nonblank(path, model_field, model)),
             )
             .map(|()| model);
+        let prompt = self
+            .prompt
+            .unwrap_or_else(|| DEFAULT_STANDUP_PROMPT.to_owned());
+        let prompt_ok = !prompt.trim().is_empty();
+        if !prompt_ok {
+            checks.invalid("standup.prompt", "expected nonblank text");
+        }
         Some(StandupConfig {
             weekdays: weekdays_ok.then_some(weekdays)?,
             local_time: local_time?,
@@ -504,6 +512,7 @@ impl Standup {
             provider: self.provider,
             cli_path: cli_path?,
             model: model?,
+            prompt: prompt_ok.then_some(prompt)?,
         })
     }
 }

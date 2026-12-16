@@ -86,6 +86,9 @@ pub struct SettingsState {
     /// Counts reads of config.toml, apart from checks, so a check never
     /// drops a read; a save drops an older read
     reads: Signal<u64>,
+    /// Counts reads and reverts that replaced the standup prompt, whose field
+    /// the webview owns while the user types
+    prompts: Signal<u64>,
     tokens: Signal<HashMap<Service, TokenNote>>,
     /// The new token being typed for each source whose Replace is open. It
     /// lives here, not in the row, so a store that finishes after the
@@ -105,6 +108,7 @@ pub fn use_settings_state(open: bool) -> SettingsState {
         save: use_signal(|| SaveState::Idle),
         serial: use_signal(|| 0),
         reads: use_signal(|| 0),
+        prompts: use_signal(|| 0),
         tokens: use_signal(HashMap::new),
         token_drafts: use_signal(HashMap::new),
     }
@@ -187,6 +191,10 @@ impl SettingsState {
             {
                 self.forget_test(service);
             }
+        }
+        if previous.get(Field::StandupPrompt) != draft.get(Field::StandupPrompt) {
+            let replaced = self.prompts.peek().wrapping_add(1);
+            self.prompts.set(replaced);
         }
         self.draft.set(draft);
         self.errors.set(view.problems.clone());
@@ -549,10 +557,13 @@ fn Row(
     label: String,
     hint: Option<String>,
     control_id: Option<String>,
+    /// Puts the control below the label at full width
+    #[props(default)]
+    wide: bool,
     children: Element,
 ) -> Element {
     rsx! {
-        div { class: "settings-row",
+        div { class: "settings-row", class: if wide { "settings-row-wide" },
             div { class: "min-w-0",
                 if let Some(id) = control_id {
                     label { class: "settings-label", r#for: "{id}", "{label}" }
@@ -676,6 +687,9 @@ fn FieldRow(field: Field, read_only: Option<String>) -> Element {
                 }
             }
         }
+        (Kind::Prompt, _) => rsx! {
+            PromptInput { id: "{id}", field, invalid }
+        },
         _ => rsx! {
             input {
                 id: "{id}",
@@ -698,11 +712,51 @@ fn FieldRow(field: Field, read_only: Option<String>) -> Element {
             label,
             hint: field.hint().map(str::to_owned),
             control_id: (field.kind() != Kind::ReadOnly).then(|| id.clone()),
+            wide: field.kind() == Kind::Prompt,
             {control}
             if let Some(error) = error {
                 p { class: "settings-error", role: "alert", "{error}" }
             }
         }
+    }
+}
+
+/// A long text that starts from its default, so the user edits the default
+/// rather than writing one from nothing. The default itself stays unset.
+#[component]
+fn PromptInput(id: String, field: Field, invalid: bool) -> Element {
+    let settings = use_context::<AppState>().settings;
+    let version = *settings.prompts.read();
+    let shown = match settings.draft.peek().get(field) {
+        "" => field.placeholder().to_owned(),
+        text => text.to_owned(),
+    };
+    rsx! {
+        // Writing each keystroke back can move the caret, so the text is set
+        // only when the field mounts. The list makes a new key remount it.
+        for version in [version] {
+            textarea {
+                key: "{version}",
+                id: "{id}",
+                class: "settings-input settings-prompt",
+                spellcheck: "false",
+                autocomplete: "off",
+                placeholder: field.placeholder(),
+                aria_invalid: invalid,
+                initial_value: "{shown}",
+                oninput: move |event| settings.edit(field, customized(field, event.value())),
+                onchange: move |_| settings.commit(field),
+            }
+        }
+    }
+}
+
+/// The form text for `text`, empty when it is only the default of `field`
+fn customized(field: Field, text: String) -> String {
+    if text.trim() == field.placeholder() {
+        String::new()
+    } else {
+        text
     }
 }
 
@@ -997,6 +1051,7 @@ mod tests {
                 && field.kind() != Kind::Toggle
                 && field.kind() != Kind::Weekdays
                 && field.kind() != Kind::Provider
+                && field.kind() != Kind::Prompt
                 && field.provider().is_none_or(|only| only == Provider::Claude)
             {
                 assert!(
@@ -1032,6 +1087,49 @@ mod tests {
         assert!(html.contains(r#"placeholder="Codex default""#), "{html}");
         assert!(!html.contains("Claude CLI"), "{html}");
         assert!(!html.contains("haiku"), "{html}");
+    }
+
+    #[test]
+    fn the_prompt_starts_from_its_default_and_follows_a_revert() {
+        let field = Field::StandupPrompt;
+        let default_start = "Write what I";
+        let mut screen = Screen::new();
+        let html = screen.after(|settings| {
+            settings.loaded(view(Some(1), SettingsForm::default(), Vec::new()), None);
+        });
+        assert!(
+            html.contains(&format!(r#"initial_value="{default_start}"#)),
+            "{html}"
+        );
+
+        // Typing must not write the text back into the field.
+        let typed = screen.after(|settings| {
+            settings.edit(field, customized(field, "Keep it short.".to_owned()));
+        });
+        assert!(typed.contains("Unsaved changes"), "{typed}");
+        assert!(!typed.contains("Keep it short."), "{typed}");
+
+        let restored = screen.after(|settings| {
+            let text = format!("{}\n", field.placeholder());
+            settings.edit(field, customized(field, text));
+        });
+        assert!(!restored.contains(">Save<"), "{restored}");
+
+        let mut form = SettingsForm::default();
+        form.set(field, "Keep it short.".to_owned());
+        let read = screen.after(|settings| {
+            settings.loaded(view(Some(2), form, Vec::new()), None);
+        });
+        assert!(read.contains(r#"initial_value="Keep it short.""#), "{read}");
+
+        let before = *screen.state.settings.prompts.peek();
+        screen.after(|settings| settings.edit(field, "Shorter.".to_owned()));
+        let reverted = screen.after(SettingsState::revert);
+        assert!(
+            reverted.contains(r#"initial_value="Keep it short.""#),
+            "{reverted}"
+        );
+        assert_ne!(*screen.state.settings.prompts.peek(), before);
     }
 
     #[test]

@@ -203,7 +203,7 @@ mod tests {
             ThreadContext, ThreadId, TicketKey, Waiting,
         },
         fixtures::builders,
-        standup::{MeetingSchedule, PROMPT, SourceReference, meeting_window, render_prompt},
+        standup::{MeetingSchedule, RULES, SourceReference, meeting_window, render_prompt},
     };
     use claims::{assert_ok, assert_some};
     use rstest::{fixture, rstest};
@@ -499,8 +499,8 @@ mod tests {
         let input = build_input(slice::from_ref(&thread), &window);
         let data = include_str!("../../tests/fixtures/standup/prompt-data.txt");
         assert_eq!(
-            assert_ok!(render_prompt(&input)),
-            format!("{PROMPT}\n{data}"),
+            assert_ok!(render_prompt("Keep it short.\n", &input)),
+            format!("Keep it short.\n\n{RULES}\n{data}"),
         );
         let references = assert_some!(input.references().first());
         assert_eq!(references.thread_id, thread.id);

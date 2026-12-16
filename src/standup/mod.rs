@@ -15,18 +15,22 @@ pub use crate::standup::{
     window::{MeetingSchedule, MeetingWindow, ScheduleError, meeting_window},
 };
 
-const PROMPT: &str = include_str!("prompt.md");
+/// The reply format [`parse_reply`] reads and what the facts mean, kept apart
+/// from the instructions the user can edit
+const RULES: &str = include_str!("rules.md");
 
-/// Render the drafting instructions and a JSON payload containing only the facts
+/// Render the drafting `instructions`, the fixed rules, and a JSON payload
+/// containing only the facts
 ///
 /// # Errors
 ///
 /// Returns an error if the facts cannot be serialized.
-pub fn render_prompt(input: &StandupInput) -> Result<String, serde_json::Error> {
+pub fn render_prompt(
+    instructions: &str,
+    input: &StandupInput,
+) -> Result<String, serde_json::Error> {
     let data = serde_json::to_string_pretty(input.facts())?;
-    let mut out = String::with_capacity(PROMPT.len().saturating_add(data.len()).saturating_add(34));
-    out.push_str(PROMPT);
-    out.push_str("\n<standup-data>\n");
+    let mut out = format!("{}\n\n{RULES}\n<standup-data>\n", instructions.trim());
     let mut rest = data.as_str();
     while let Some(pos) = rest.find(['<', '>']) {
         out.push_str(rest.get(..pos).unwrap_or_default());

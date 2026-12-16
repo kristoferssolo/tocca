@@ -13,6 +13,9 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// How a standup draft reads unless the user writes their own instructions
+pub const DEFAULT_STANDUP_PROMPT: &str = include_str!("standup/prompt.md").trim_ascii();
+
 /// A group of settings, in the order the screen lists them
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
@@ -69,6 +72,8 @@ impl Section {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Text,
+    /// Text over several lines
+    Prompt,
     /// A positive whole number
     Number,
     /// Comma-separated text, stored as a TOML array of strings
@@ -118,10 +123,11 @@ pub enum Field {
     StandupModel,
     StandupCodexPath,
     StandupCodexModel,
+    StandupPrompt,
 }
 
 impl Field {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::PollInterval,
         Self::MentionNames,
         Self::DatabasePath,
@@ -150,6 +156,7 @@ impl Field {
         Self::StandupModel,
         Self::StandupCodexPath,
         Self::StandupCodexModel,
+        Self::StandupPrompt,
     ];
 
     /// The setting's dotted name in config.toml, as errors name it
@@ -184,6 +191,7 @@ impl Field {
             Self::StandupModel => "standup.model",
             Self::StandupCodexPath => "standup.codex_path",
             Self::StandupCodexModel => "standup.codex_model",
+            Self::StandupPrompt => "standup.prompt",
         }
     }
 
@@ -222,7 +230,8 @@ impl Field {
             | Self::StandupClaudePath
             | Self::StandupModel
             | Self::StandupCodexPath
-            | Self::StandupCodexModel => Section::Standup,
+            | Self::StandupCodexModel
+            | Self::StandupPrompt => Section::Standup,
         }
     }
 
@@ -266,6 +275,7 @@ impl Field {
             Self::StandupClaudePath => "Claude CLI",
             Self::StandupCodexPath => "Codex CLI",
             Self::StandupModel | Self::StandupCodexModel => "Model",
+            Self::StandupPrompt => "Prompt",
         }
     }
 
@@ -283,6 +293,7 @@ impl Field {
             Self::StandupLocalTime => Kind::Time,
             Self::StandupTimeZone => Kind::TimeZone,
             Self::StandupProvider => Kind::Provider,
+            Self::StandupPrompt => Kind::Prompt,
             _ => Kind::Text,
         }
     }
@@ -318,6 +329,7 @@ impl Field {
             Self::StandupModel => "sonnet",
             Self::StandupCodexPath => "codex",
             Self::StandupCodexModel => "Codex default",
+            Self::StandupPrompt => DEFAULT_STANDUP_PROMPT,
         }
     }
 
@@ -352,6 +364,7 @@ impl Field {
             }
             Self::AutoSettleOnMerge => Some("When a work item's pull request merges"),
             Self::StandupProvider => Some("Receives text from your inbox to write the draft"),
+            Self::StandupPrompt => Some("Clear it to use the default"),
             Self::StandupClaudePath | Self::StandupCodexPath => {
                 Some("A bare name uses PATH, ~/.local/bin, then Homebrew")
             }

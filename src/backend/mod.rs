@@ -92,7 +92,7 @@ pub struct Live {
     store: Store,
     database_path: PathBuf,
     setup: Vec<String>,
-    standup: StandupConfig,
+    standup: Box<StandupConfig>,
     mention_names: Vec<String>,
     /// Jira attachment images, when Jira is set up
     attachments: Option<Box<AttachmentImages>>,

@@ -56,7 +56,7 @@ where
     )?;
     let window = meeting_window(now, &schedule)?;
     let input = build_input(threads, &window);
-    let reply = run(render_prompt(&input)?).await?;
+    let reply = run(render_prompt(&config.prompt, &input)?).await?;
     Ok(match parse_reply(reply) {
         Ok(draft) => StandupDraft::Items {
             since_last_meeting: draft.since_last_meeting,
@@ -91,6 +91,7 @@ mod tests {
             provider: Provider::Claude,
             cli_path: PathBuf::from("claude-must-not-run"),
             model: None,
+            prompt: "Keep it short.".to_owned(),
         }
     }
 
@@ -129,6 +130,7 @@ mod tests {
         .await;
 
         assert_eq!(assert_ok!(draft), expected);
+        assert!(prompt.starts_with("Keep it short.\n"), "{prompt}");
         assert!(prompt.contains("<standup-data>"), "{prompt}");
     }
 

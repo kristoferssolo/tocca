@@ -310,7 +310,7 @@ async fn connect_with(
                 store,
                 database_path: config.database_path,
                 setup: problems,
-                standup: config.standup,
+                standup: Box::new(config.standup),
                 mention_names: config.mention_names,
                 attachments,
                 polling: Mutex::default(),

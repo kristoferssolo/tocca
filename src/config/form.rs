@@ -285,7 +285,7 @@ fn fits(kind: Kind, value: &Value) -> bool {
         Kind::List | Kind::Weekdays => value
             .as_array()
             .is_some_and(|items| items.iter().all(Value::is_str)),
-        Kind::Text | Kind::Time | Kind::TimeZone | Kind::Provider => value.is_str(),
+        Kind::Text | Kind::Prompt | Kind::Time | Kind::TimeZone | Kind::Provider => value.is_str(),
         Kind::ReadOnly => true,
     }
 }
@@ -315,7 +315,9 @@ fn apply_field(document: &mut DocumentMut, field: Field, raw: &str) -> Result<()
         Kind::List => Some(list(raw, false)),
         Kind::Weekdays => Some(list(raw, true)),
         Kind::Toggle => Some(toggle(field, raw)?),
-        Kind::Text | Kind::Time | Kind::TimeZone | Kind::Provider => Some(Value::from(raw)),
+        Kind::Text | Kind::Prompt | Kind::Time | Kind::TimeZone | Kind::Provider => {
+            Some(Value::from(raw))
+        }
     };
     let (table, key) = location(field);
     let table: &mut dyn TableLike = match table {
@@ -759,6 +761,23 @@ review_channel_id = \"C0123456789\"
         );
         assert!(text.starts_with("poll_interval_seconds = 300\n"), "{text}");
         assert_eq!(config.poll_interval, Duration::from_secs(300));
+    }
+
+    #[rstest]
+    fn a_prompt_keeps_its_lines_through_a_save(dir: TempDir) {
+        let prompt = "Keep it \"short\".\n\n1. Skip reviews\\drafts.\n# No heading";
+        let path = write(&dir, MINIMAL);
+        let file = read(&path);
+        let mut form = assert_ok!(file.form());
+        form.set(Field::StandupPrompt, format!("{prompt}\n"));
+
+        let config = assert_ok!(ConfigFile::save(&path, file.revision(), &form));
+
+        assert_eq!(config.standup.prompt, prompt);
+        assert_eq!(form_of(&path).get(Field::StandupPrompt), prompt);
+        // One line of the file per line of the prompt, so it stays editable.
+        let saved = assert_ok!(fs::read_to_string(&path));
+        assert!(saved.contains("\n# No heading"), "{saved}");
     }
 
     #[rstest]

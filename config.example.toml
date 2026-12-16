@@ -65,3 +65,8 @@ model = "sonnet" # Default
 # Used instead of claude_path and model when provider is "codex".
 codex_path = "codex" # Default
 # codex_model = "gpt-6.1-sol" # Unset by default, which leaves the choice to Codex
+# What the draft says and how long it is. Settings shows the default to edit.
+# tocca adds the three-item reply format and your work after it.
+# prompt = """
+# Write what I'll say at my standup, in at most 40 words.
+# """
