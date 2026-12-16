@@ -3,8 +3,9 @@
 use crate::{
     api,
     domain::{
-        Action, Attachment, Context, ContextStatus, Discussion, Message, Note, Placed, SlackThread,
-        StatusCategory, Thread, ThreadId, TicketKey, Turn,
+        Action, Attachment, Checks, Context, ContextStatus, Discussion, Message, Note, Placed,
+        PrRole, PrState, PullRequest, ReviewDecision, SlackThread, StatusCategory, Thread,
+        ThreadId, TicketKey, Turn,
     },
     mrkdwn::{self, Block, Span},
     ui::{
@@ -30,8 +31,11 @@ pub fn ContextPanel(
     show_icon: bool,
     #[props(default = true)] show_done: bool,
     #[props(default = true)] show_fix: bool,
+    review_actions: Option<Element>,
+    #[props(default)] source_in_header: bool,
 ) -> Element {
     let linking = use_signal(|| false);
+    let managing = use_signal(|| false);
     let moving = use_signal(|| false);
     // Where the "New" divider goes stays put while the panel shows, after
     // the context is marked read
@@ -71,22 +75,37 @@ pub fn ContextPanel(
     let action = view::context_action(context, &thread.actions)
         .filter(|_| show_fix)
         .cloned();
+    let review = review_actions.is_some();
     let header = rsx! {
-        ContextHeader {
-            icon,
-            place: view::place(context),
-            url: view::context_url(context).map(ToOwned::to_owned),
-            context_key: context_key.clone(),
-            status: view::status(context),
-            manual: thread_context.manual,
-            done: thread_context.turn == Turn::Done,
-            action,
-            show_icon,
-            show_done,
-            linking: matches!(context, Context::Ticket(ticket) if ticket.unavailable.is_none())
-                .then_some(linking),
-            placed,
-            moving,
+        if review && let Context::PullRequest(pr) = context {
+            {
+                review_summary(
+                    pr,
+                    source_in_header,
+                    !show_icon && pr.title != thread.title,
+                    thread_context.manual,
+                    managing,
+                )
+            }
+        }
+        if !review || managing() {
+            ContextHeader {
+                review_actions,
+                icon,
+                place: view::place(context),
+                url: view::context_url(context).map(ToOwned::to_owned),
+                context_key: context_key.clone(),
+                status: view::status(context),
+                manual: thread_context.manual,
+                done: thread_context.turn == Turn::Done,
+                action,
+                show_icon,
+                show_done,
+                linking: matches!(context, Context::Ticket(ticket) if ticket.unavailable.is_none())
+                    .then_some(linking),
+                placed,
+                moving,
+            }
         }
         {move_form}
     };
@@ -115,7 +134,11 @@ pub fn ContextPanel(
             rsx! {
                 div {
                     {header}
-                    Description { text: pr.description.clone(), fold_key: context_key }
+                    Description {
+                        text: pr.description.clone(),
+                        fold_key: context_key,
+                        review,
+                    }
                     Messages {
                         messages: pr.unanswered.clone(),
                         ruled: described,
@@ -383,10 +406,100 @@ fn NoteRow(
     }
 }
 
+/// Keep the PR number visible even when the repository name has to truncate.
+pub fn review_source(pr: &PullRequest) -> Element {
+    let repo = view::repo_name(&pr.repo);
+    rsx! {
+        a {
+            class: "review-source",
+            href: pr.url.clone(),
+            aria_label: "{repo} #{pr.number}",
+            Icon { glyph: Glyph::PullRequest }
+            span { class: "truncate", "{repo}" }
+            "#{pr.number}"
+            Icon { glyph: Glyph::ArrowUpRight }
+        }
+    }
+}
+
+/// Facts about the selected review, with the working controls one click away.
+fn review_summary(
+    pr: &PullRequest,
+    source_in_header: bool,
+    show_title: bool,
+    manual: Option<ContextStatus>,
+    mut managing: Signal<bool>,
+) -> Element {
+    let age = time::age(pr.updated_at, Timestamp::now());
+    let age = if age == "0m" {
+        "Just now".to_owned()
+    } else {
+        format!("{age} ago")
+    };
+    let decision = match (pr.role, pr.review) {
+        (PrRole::Reviewer { requested: true }, _) => "Review requested",
+        (_, ReviewDecision::Approved) => "Approved",
+        (_, ReviewDecision::ChangesRequested) => "Changes requested",
+        (_, ReviewDecision::Pending) => "Review pending",
+    };
+    rsx! {
+        if show_title {
+            h2 { class: "review-heading", {view::review_title(pr)} }
+        }
+        div { class: "review-meta",
+            if !source_in_header {
+                {review_source(pr)}
+            }
+            if let Some(key) = &pr.ticket {
+                span { class: "font-mono", "{key}" }
+            }
+            span { "{pr.author.name}" }
+            span { "{age}" }
+            if pr.state == PrState::Draft {
+                span { "Draft" }
+            }
+            match pr.checks {
+                Checks::Passing => rsx! {
+                    span { class: "inline-flex items-center gap-1",
+                        span { class: "text-ok",
+                            Icon { glyph: Glyph::Check }
+                        }
+                        "Checks passed"
+                    }
+                },
+                Checks::Pending => rsx! {
+                    span { "Checks running" }
+                },
+                Checks::Failing => rsx! {
+                    span { class: "text-pr-closed", "Checks failing" }
+                },
+                Checks::None => rsx! {},
+            }
+            button {
+                r#type: "button",
+                class: "review-decision",
+                class: if matches!(pr.role, PrRole::Reviewer { requested: true }) { "text-blue" },
+                aria_expanded: managing(),
+                "data-tip": "Review actions",
+                onclick: move |_| managing.toggle(),
+                "{decision}"
+                span { class: "sr-only", ", review actions" }
+                span { class: "chevron inline-flex",
+                    Icon { glyph: Glyph::ChevronRight }
+                }
+            }
+            if let Some(status) = manual {
+                span { "{view::status_label(status)}" }
+            }
+        }
+    }
+}
+
 /// Where a context lives, linked to it, then its status, which the user can
 /// set by hand, and its one-click fix.
 #[component]
 fn ContextHeader(
+    review_actions: Option<Element>,
     icon: ContextIcon,
     place: String,
     url: Option<String>,
@@ -405,21 +518,26 @@ fn ContextHeader(
     moving: Signal<bool>,
 ) -> Element {
     let placement_key = context_key.clone();
+    let review = review_actions.is_some();
     rsx! {
-        div { class: "flex min-h-[28px] flex-wrap items-center gap-x-2 gap-y-1 pt-3 text-xs text-muted",
-            if show_icon {
-                span { class: icon.app_class(),
-                    Icon { glyph: icon.into() }
+        div {
+            class: "flex min-h-[28px] flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted",
+            class: if review { "review-management" } else { "pt-3" },
+            if !review {
+                if show_icon {
+                    span { class: icon.app_class(),
+                        Icon { glyph: icon.into() }
+                    }
                 }
-            }
-            if let Some(url) = url {
-                a {
-                    class: "min-w-0 max-w-[calc(100%-22px)] truncate hover:text-text hover:underline",
-                    href: "{url}",
-                    "{place}"
+                if let Some(url) = url {
+                    a {
+                        class: "min-w-0 max-w-[calc(100%-22px)] truncate hover:text-text hover:underline",
+                        href: "{url}",
+                        "{place}"
+                    }
+                } else {
+                    span { class: "min-w-0 truncate", "{place}" }
                 }
-            } else {
-                span { class: "min-w-0 truncate", "{place}" }
             }
             StatusControl {
                 context_key: context_key.clone(),
@@ -446,6 +564,9 @@ fn ContextHeader(
                 }
             }
             PlacementButtons { context_key: placement_key, placed, moving }
+            if let Some(actions) = review_actions {
+                {actions}
+            }
         }
     }
 }
@@ -837,6 +958,7 @@ pub fn QuickDoneButton(
 /// when it is empty.
 #[component]
 fn Description(
+    #[props(default)] review: bool,
     text: String,
     fold_key: String,
     #[props(default)] attachments: Arc<[Attachment]>,
@@ -848,9 +970,14 @@ fn Description(
     if blocks.is_empty() {
         return rsx! {};
     }
-    let folds = view::folded_len(&blocks);
-    if let (Some(len), false) = (folds, unfolded) {
-        blocks.truncate(len);
+    let folded = if review {
+        view::review_preview(&blocks)
+    } else {
+        view::folded_len(&blocks).map(|len| blocks.iter().take(len).cloned().collect())
+    };
+    let folds = folded.is_some();
+    if let (Some(folded), false) = (folded, unfolded) {
+        blocks = folded;
     }
     rsx! {
         div { class: "flex max-w-[75ch] flex-col gap-1.5 pt-3 text-[14px] leading-[1.6] [overflow-wrap:anywhere]",
@@ -861,7 +988,7 @@ fn Description(
                     attachments: Arc::clone(&attachments),
                 }
             }
-            if folds.is_some() {
+            if folds {
                 FoldToggle { fold_key, unfolded, what: "description" }
             }
         }
@@ -1312,11 +1439,13 @@ pub fn composer_id(target: Option<&ThreadId>) -> String {
 /// Adds a note to `target`, or starts a note thread without one. Escape
 /// closes the new-note composer.
 #[component]
-pub fn Composer(target: Option<ThreadId>) -> Element {
+pub fn Composer(target: Option<ThreadId>, #[props(default)] compact: bool) -> Element {
     let state = use_context::<AppState>();
     let mut text = use_signal(String::new);
     let new_note = target.is_none();
-    let placeholder = if target.is_some() {
+    let placeholder = if compact {
+        "Add note"
+    } else if target.is_some() {
         "Add a note"
     } else {
         "New note"
@@ -1338,7 +1467,14 @@ pub fn Composer(target: Option<ThreadId>) -> Element {
         }
     });
     rsx! {
-        div { class: "flex min-w-[200px] flex-1 items-center gap-2 rounded-md border border-border-strong bg-control py-0.5 pr-0.5 pl-2.5",
+        div {
+            class: "flex items-center gap-2 rounded-md border py-0.5 pr-0.5",
+            class: if compact { "review-composer" } else { "min-w-[200px] flex-1 border-border-strong bg-control pl-2.5" },
+            if compact {
+                label { r#for: composer_id(target.as_ref()), class: "cursor-text",
+                    Icon { glyph: Glyph::Pencil }
+                }
+            }
             input {
                 id: composer_id(target.as_ref()),
                 class: "min-w-0 flex-1 bg-transparent py-1 text-text outline-none placeholder:text-muted",

@@ -77,13 +77,7 @@ impl Side {
 /// Whether sidebar `side` shows beside the outline, as the user left it
 pub fn use_panel_shown(side: Side) -> bool {
     let state = use_context::<AppState>();
-    use_memo(move || {
-        let panels = state.panels.read().unwrap_or_default();
-        match side {
-            Side::Left => panels.left,
-            Side::Right => panels.right,
-        }
-    })()
+    use_memo(move || state.panel_shown(side))()
 }
 
 /// The outline header's button that shows sidebar `side`: in a wide window
@@ -212,6 +206,7 @@ pub fn Navigator() -> Element {
     let groups = state.groups.read();
     let searching = use_memo(move || state.active_query.read().is_some())();
     let section = (state.section)();
+    let reviewing = state.reviewing();
     let pinned = use_memo(move || {
         let pins = state.pins.read();
         navigator::pinned(pins.as_deref().unwrap_or_default(), &state.threads.read())
@@ -226,6 +221,7 @@ pub fn Navigator() -> Element {
                 count: threads.len(),
                 new_count: if unread_count { 0 } else { groups.section_unread(which) },
                 current: section == which && !searching,
+                show_zero: !reviewing,
             }
         }
     };
@@ -248,22 +244,34 @@ pub fn Navigator() -> Element {
                     count: requests::immediate(&requests),
                     new_count: unread,
                     current: section == Section::Attention && !searching,
+                    show_zero: !reviewing,
                 }
                 {item(Section::Inbox, Glyph::Inbox, false)}
                 {item(Section::Todo, Glyph::List, false)}
                 {item(Section::Unread, Glyph::Mail, true)}
-                h3 { class: "side-subtitle", "Pinned" }
-                if pinned.is_empty() {
-                    p { class: "px-1.5 py-1 text-xs text-muted", "Pin a work item to keep it here." }
-                }
-                ul {
-                    for thread in pinned.iter() {
-                        PinItem { key: "{thread.id}", thread: Arc::clone(thread) }
+                if !reviewing || !pinned.is_empty() {
+                    h3 { class: "side-subtitle", "Pinned" }
+                    if pinned.is_empty() {
+                        p { class: "px-1.5 py-1 text-xs text-muted",
+                            "Pin a work item to keep it here."
+                        }
+                    }
+                    ul {
+                        for thread in pinned.iter() {
+                            PinItem {
+                                key: "{thread.id}",
+                                thread: Arc::clone(thread),
+                            }
+                        }
                     }
                 }
-                h3 { class: "side-subtitle", "GitHub" }
-                {item(Section::Reviews, Glyph::Review, false)}
-                {item(Section::MyPrs, Glyph::PullRequest, false)}
+                if !reviewing {
+                    h3 { class: "side-subtitle", "GitHub" }
+                }
+                div { class: if reviewing { "mt-4" },
+                    {item(Section::Reviews, Glyph::Review, false)}
+                    {item(Section::MyPrs, Glyph::PullRequest, false)}
+                }
                 div { class: "mt-auto flex gap-1 pt-5",
                     SettingsButton { in_header: false }
                     StandupButton { in_header: false }
@@ -379,6 +387,7 @@ fn NavItem(
     count: usize,
     new_count: usize,
     current: bool,
+    show_zero: bool,
 ) -> Element {
     let state = use_context::<AppState>();
     let unread_list = section == Section::Unread;
@@ -397,10 +406,12 @@ fn NavItem(
                 span { class: "new-dot nav-new", "aria-hidden": "true" }
                 span { class: "sr-only", "{new_count} unread, " }
             }
-            span {
-                class: "nav-count",
-                class: if unread_list && count > 0 { "text-blue" },
-                "{count}"
+            if count > 0 || show_zero {
+                span {
+                    class: "nav-count",
+                    class: if unread_list && count > 0 { "text-blue" },
+                    "{count}"
+                }
             }
         }
     }
@@ -607,7 +618,12 @@ fn ItemDetails(thread: Arc<Thread>) -> Element {
     let saved = use_memo(move || state.tab_orders.read().get(&order_for).cloned())();
     let tabs = view::order_tabs(view::tabs(&thread), saved.as_deref());
     let current = tabs
-        .get(view::active_tab(&thread, &tabs, chosen.as_deref()))
+        .get(view::active_tab(
+            &thread,
+            &tabs,
+            chosen.as_deref(),
+            state.reviewing() && state.listed.read().contains(&thread.id),
+        ))
         .map(|tab| tab.key.clone());
     let now = Timestamp::now();
     let Details {

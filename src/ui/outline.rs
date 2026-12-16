@@ -9,7 +9,7 @@ use crate::{
     ui::{
         AppState, Standup, Starting,
         attention::{requests, split::AttentionSplit},
-        detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton},
+        detail::{AddTicketForm, Composer, ContextPanel, QuickDoneButton, review_source},
         focus_after_render,
         icons::{Glyph, Icon},
         navigator::{self, SETTLED_PAGE, Side},
@@ -52,6 +52,12 @@ pub fn Outline() -> Element {
     let unread_only = (state.unread_only)();
     let shown = state.outline_threads.read();
     let attends = state.attends();
+    let reviews = state.reviewing();
+    let source = match shown.as_slice() {
+        [thread] if reviews => view::single_review(thread).map(review_source),
+        _ => None,
+    };
+    let source_in_header = source.is_some();
     let (title, list_id) = match &*query {
         Some(_) => ("Results", "results"),
         None => (section.title(), section.title()),
@@ -75,9 +81,11 @@ pub fn Outline() -> Element {
     };
     rsx! {
         div {
-            class: "work-outline mx-auto w-full max-w-[1100px] px-5 pt-1",
+            class: "work-outline mx-auto w-full px-5 pt-1",
             class: if attends { "attention-view" },
+            class: if reviews { "reviews-view" } else { "max-w-[1100px]" },
             Header {
+                source,
                 title,
                 count,
                 pop,
@@ -105,6 +113,8 @@ pub fn Outline() -> Element {
                             WorkItem {
                                 key: "{thread.id}",
                                 thread: Arc::clone(thread),
+                                reviews,
+                                source_in_header,
                             }
                         }
                     }
@@ -149,6 +159,7 @@ fn ComposerSlot() -> Element {
 /// and Todo, and the tools.
 #[component]
 fn Header(
+    source: Option<Element>,
     title: &'static str,
     count: usize,
     pop: &'static str,
@@ -170,78 +181,117 @@ fn Header(
     } else {
         Section::Inbox
     };
+    let reviews = state.reviewing();
+    let mut tools_open = use_signal(|| false);
+    let actions = rsx! {
+        if any_unread {
+            button {
+                r#type: "button",
+                class: "btn-text",
+                onclick: move |_| state.mark_all_read(),
+                "Mark all read"
+            }
+        }
+        button {
+            r#type: "button",
+            class: "btn-text",
+            class: if unread_only { "text-text" },
+            aria_pressed: unread_only,
+            onclick: move |_| state.toggle_unread_only(),
+            "Unread"
+        }
+        if !reviews {
+            button {
+                r#type: "button",
+                class: "btn-text",
+                onclick: move |_| state.show(other),
+                "{other.title()}"
+            }
+        }
+        if in_work && todo_count > 0 {
+            button {
+                r#type: "button",
+                class: "btn-text",
+                class: if todo_unread > 0 { "new-count text-blue hover:text-blue" },
+                onclick: move |_| state.show(Section::Todo),
+                if todo_unread > 0 {
+                    "{todo_unread} new"
+                } else {
+                    "Todo {todo_count}"
+                }
+            }
+        }
+        StandupButton { in_header: true }
+        button {
+            r#type: "button",
+            class: "btn-icon",
+            "data-tip": shortcuts.tip("New note", Command::NewNote),
+            "data-tip-side": "bottom",
+            aria_label: "New note",
+            aria_keyshortcuts: shortcuts.aria(Command::NewNote),
+            aria_pressed: (state.composing)(),
+            onclick: move |_| {
+                let mut composing = state.composing;
+                composing.toggle();
+            },
+            Icon { glyph: Glyph::Plus }
+        }
+        button {
+            r#type: "button",
+            class: "btn-icon",
+            class: if navigator_shown { "panel-narrow" },
+            "data-tip": shortcuts.tip("Search", Command::Search),
+            "data-tip-side": "bottom",
+            aria_label: "Search work",
+            aria_keyshortcuts: shortcuts.aria(Command::Search),
+            aria_pressed: search_open,
+            onclick: move |_| state.toggle_search(),
+            Icon { glyph: Glyph::Search }
+        }
+        SettingsButton { in_header: true }
+    };
     rsx! {
         header { class: "flex flex-wrap items-center gap-x-2.5 gap-y-1 px-1 pb-3",
             ShowPanel { side: Side::Left }
-            h1 { class: "text-[19px] font-[620] tracking-[-0.5px] whitespace-nowrap text-text",
-                "{title}"
+            if let Some(source) = source {
+                h1 { class: "sr-only", "{title}" }
+                {source}
+            } else {
+                h1 { class: "text-[19px] font-[620] tracking-[-0.5px] whitespace-nowrap text-text",
+                    "{title}"
+                }
+                span { class: "text-xs text-muted {pop}", "{count}" }
             }
-            span { class: "text-xs text-muted {pop}", "{count}" }
             div { class: "ml-auto flex items-center gap-1",
-                if any_unread {
+                if !reviews {
+                    {actions.clone()}
+                } else if unread_only && !tools_open() {
                     button {
                         r#type: "button",
-                        class: "btn-text",
-                        onclick: move |_| state.mark_all_read(),
-                        "Mark all read"
+                        class: "btn-text text-text",
+                        aria_pressed: "true",
+                        onclick: move |_| state.toggle_unread_only(),
+                        "Unread"
                     }
                 }
-                button {
-                    r#type: "button",
-                    class: "btn-text",
-                    class: if unread_only { "text-text" },
-                    aria_pressed: unread_only,
-                    onclick: move |_| state.toggle_unread_only(),
-                    "Unread"
-                }
-                button {
-                    r#type: "button",
-                    class: "btn-text",
-                    onclick: move |_| state.show(other),
-                    "{other.title()}"
-                }
-                if in_work && todo_count > 0 {
-                    button {
-                        r#type: "button",
-                        class: "btn-text",
-                        class: if todo_unread > 0 { "new-count text-blue hover:text-blue" },
-                        onclick: move |_| state.show(Section::Todo),
-                        if todo_unread > 0 {
-                            "{todo_unread} new"
-                        } else {
-                            "Todo {todo_count}"
-                        }
-                    }
-                }
-                StandupButton { in_header: true }
-                button {
-                    r#type: "button",
-                    class: "btn-icon",
-                    "data-tip": shortcuts.tip("New note", Command::NewNote),
-                    "data-tip-side": "bottom",
-                    aria_label: "New note",
-                    aria_keyshortcuts: shortcuts.aria(Command::NewNote),
-                    aria_pressed: (state.composing)(),
-                    onclick: move |_| {
-                        let mut composing = state.composing;
-                        composing.toggle();
-                    },
-                    Icon { glyph: Glyph::Plus }
-                }
-                button {
-                    r#type: "button",
-                    class: "btn-icon",
-                    class: if navigator_shown { "panel-narrow" },
-                    "data-tip": shortcuts.tip("Search", Command::Search),
-                    "data-tip-side": "bottom",
-                    aria_label: "Search work",
-                    aria_keyshortcuts: shortcuts.aria(Command::Search),
-                    aria_pressed: search_open,
-                    onclick: move |_| state.toggle_search(),
-                    Icon { glyph: Glyph::Search }
-                }
-                SettingsButton { in_header: true }
                 ShowPanel { side: Side::Right }
+                if reviews {
+                    button {
+                        r#type: "button",
+                        class: "btn-icon",
+                        aria_label: "Workspace actions",
+                        "data-tip": "Workspace actions",
+                        "data-tip-side": "bottom",
+                        aria_expanded: tools_open(),
+                        onclick: move |_| tools_open.toggle(),
+                        Icon { glyph: Glyph::More }
+                    }
+                }
+            }
+            if reviews && tools_open() {
+                div { class: "flex w-full flex-wrap items-center justify-end gap-1",
+                    {actions}
+                }
             }
         }
     }
@@ -323,12 +373,18 @@ fn Notices() -> Element {
 
 /// A work item: one dense line that expands in place into its contexts.
 #[component]
-fn WorkItem(thread: Arc<Thread>) -> Element {
+fn WorkItem(
+    thread: Arc<Thread>,
+    #[props(default)] reviews: bool,
+    #[props(default)] source_in_header: bool,
+) -> Element {
     let state = use_context::<AppState>();
     let expanded_id = thread.id.clone();
     // Rows are keyed by thread id, so a memo per row means expanding one item
     // re-renders only that row.
     let expanded = use_memo(move || state.expanded.read().contains(&expanded_id))();
+    let reading = view::single_review(&thread).filter(|_| reviews && expanded);
+    let title = reading.map_or(thread.title.as_str(), view::review_title);
     let unread = view::is_unread(&thread);
     let now = Timestamp::now();
     let next = if is_marked(thread.state) || thread.waiting.is_some() {
@@ -347,7 +403,11 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
     let data_id = thread.id.clone();
     let menu_thread = Arc::clone(&thread);
     rsx! {
-        li { id: "{item_id}", class: "work-item", "data-item": "{data_id}",
+        li {
+            id: "{item_id}",
+            class: "work-item",
+            "data-item": "{data_id}",
+            class: if reading.is_some() { "review-reading" },
             div { class: "work-line",
                 button {
                     r#type: "button",
@@ -373,53 +433,71 @@ fn WorkItem(thread: Arc<Thread>) -> Element {
                             span { class: "new-dot", "aria-hidden": "true" }
                             span { class: "sr-only", "Unread: " }
                         }
-                        "{thread.title}"
+                        "{title}"
                     }
-                    if let Some(key) = key {
-                        span { class: "work-key", "{key}" }
-                    }
-                    span { class: "work-icons",
-                        for icon in icons {
-                            span {
-                                class: "{icon.icon.app_class()}",
-                                class: if !icon.mine { "opacity-40" },
-                                "data-tip": "{icon.label}",
-                                Icon { glyph: icon.icon.into() }
-                            }
+                    if reading.is_none() {
+                        if let Some(key) = key.filter(|key| !reviews || !title.starts_with(key)) {
+                            span { class: "work-key", "{key}" }
                         }
-                    }
-                    if next.is_some() || blocked.is_some() {
-                        span {
-                            class: "work-next",
-                            class: if next.as_ref().is_some_and(|next| next.mine) { "text-blue" } else { "text-muted" },
-                            if let Some(blocked) = &blocked {
+                        span { class: "work-icons",
+                            for icon in icons {
                                 span {
-                                    class: "work-blocked",
-                                    "data-tip": "{blocked}",
-                                    "Blocked"
+                                    class: "{icon.icon.app_class()}",
+                                    class: if !icon.mine { "opacity-40" },
+                                    "data-tip": "{icon.label}",
+                                    Icon { glyph: icon.icon.into() }
                                 }
-                                span { class: "sr-only", ": {blocked}" }
-                                if next.is_some() {
-                                    span { class: "text-muted", " · " }
-                                }
-                            }
-                            if let Some(next) = &next {
-                                "{next.text}"
                             }
                         }
+                        if next.is_some() || blocked.is_some() {
+                            span {
+                                class: "work-next",
+                                class: if next.as_ref().is_some_and(|next| next.mine) { "text-blue" } else { "text-muted" },
+                                if let Some(blocked) = &blocked {
+                                    span {
+                                        class: "work-blocked",
+                                        "data-tip": "{blocked}",
+                                        "Blocked"
+                                    }
+                                    span { class: "sr-only", ": {blocked}" }
+                                    if next.is_some() {
+                                        span { class: "text-muted", " · " }
+                                    }
+                                }
+                                if let Some(next) = &next {
+                                    "{next.text}"
+                                }
+                            }
+                        }
+                        span { class: "work-age", "{age}" }
                     }
-                    span { class: "work-age", "{age}" }
                 }
-                RowActions {
-                    id: thread.id.clone(),
-                    state: thread.state,
-                    start: view::start_kind(&thread),
-                    waiting: thread.waiting,
-                    asked: thread.asked.is_some(),
+                if !reviews || !expanded {
+                    RowActions {
+                        id: thread.id.clone(),
+                        state: thread.state,
+                        start: view::start_kind(&thread),
+                        waiting: thread.waiting,
+                        asked: thread.asked.is_some(),
+                    }
+                }
+            }
+            if reading.is_some() && (thread.waiting.is_some() || is_marked(thread.state))
+                && let Some(next) = &next
+            {
+                p {
+                    class: "ml-[27px] text-xs",
+                    class: if next.mine { "text-blue" } else { "text-muted" },
+                    "{next.text}"
                 }
             }
             if expanded {
-                Detail { id: detail_id.clone(), thread }
+                Detail {
+                    id: detail_id.clone(),
+                    thread: Arc::clone(&thread),
+                    reviews,
+                    source_in_header,
+                }
             }
         }
     }
@@ -551,7 +629,7 @@ pub const fn is_marked(state: ThreadState) -> bool {
 /// An expanded item: side tabs when it has more than one source, the open
 /// tab's conversation, and a note composer with Start, Snooze, and Settle.
 #[component]
-fn Detail(id: String, thread: Arc<Thread>) -> Element {
+fn Detail(id: String, thread: Arc<Thread>, reviews: bool, source_in_header: bool) -> Element {
     let state = use_context::<AppState>();
     let chosen_for = thread.id.clone();
     let chosen = use_memo(move || state.tabs.read().get(&chosen_for).cloned())();
@@ -569,7 +647,12 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
         .collect::<Vec<_>>();
     // The open tab comes from the saved order, so a drag never switches it.
     let active_key = resting
-        .get(view::active_tab(&thread, &resting, chosen.as_deref()))
+        .get(view::active_tab(
+            &thread,
+            &resting,
+            chosen.as_deref(),
+            reviews,
+        ))
         .map(|tab| tab.key.clone());
     // A drag whose tab has gone never ends here, so its preview is dropped.
     let dragged_shown = drag
@@ -625,6 +708,36 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
             "Add ticket…"
         }
     };
+    let reading = reviews
+        && contexts.iter().any(|(index, _)| {
+            thread
+                .contexts
+                .get(*index)
+                .and_then(view::open_review)
+                .is_some()
+        });
+    let review_actions = reading.then(|| {
+        rsx! {
+            PinButton { id: thread.id.clone() }
+            if !multi {
+                {add_ticket.clone()}
+            }
+            if thread.state == ThreadState::Waiting && thread.waiting.is_none() {
+                SnoozeMenu {
+                    id: thread.id.clone(),
+                    menu_id: format!("remind-detail-{}", thread.id),
+                    labelled: true,
+                    kind: MenuKind::Remind,
+                }
+            } else if thread.state != ThreadState::Waiting && !is_marked(thread.state) {
+                WaitButton {
+                    id: thread.id.clone(),
+                    labelled: true,
+                    suggested: thread.asked.is_some(),
+                }
+            }
+        }
+    });
     let drop_thread = thread.id.clone();
     let focus_thread = thread.id.clone();
     let press_thread = thread.id.clone();
@@ -695,11 +808,16 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                                 index,
                                 context_key,
                                 show_icon: !multi,
+                                review_actions: review_actions.clone(),
+                                source_in_header,
                             }
                         }
                     }
-                    div { class: "flex flex-wrap items-center gap-2 pt-4",
+                    div {
+                        class: "flex flex-wrap items-center gap-2 pt-4",
+                        class: if reading { "review-footer" },
                         Composer {
+                            compact: reading,
                             key: "{thread.id}",
                             target: Some(thread.id.clone()),
                         }
@@ -708,14 +826,17 @@ fn Detail(id: String, thread: Arc<Thread>) -> Element {
                                 StartButton { id: thread.id.clone(), kind }
                             }
                             MarkButtons {
+                                compact: reading,
                                 id: thread.id.clone(),
                                 state: thread.state,
                                 waiting: thread.waiting,
                                 asked: thread.asked.is_some(),
                             }
-                            PinButton { id: thread.id.clone() }
+                            if !reading {
+                                PinButton { id: thread.id.clone() }
+                            }
                         }
-                        if !multi {
+                        if !multi && !reading {
                             {add_ticket}
                         }
                     }
@@ -1130,6 +1251,7 @@ pub fn PinButton(id: ThreadId) -> Element {
 /// snoozed or settled one.
 #[component]
 pub fn MarkButtons(
+    #[props(default)] compact: bool,
     id: ThreadId,
     state: ThreadState,
     waiting: Option<Waiting>,
@@ -1140,12 +1262,14 @@ pub fn MarkButtons(
         let reminder = waiting.and_then(|waiting| waiting.remind_at);
         let resume_id = id.clone();
         return rsx! {
-            SnoozeMenu {
-                id: id.clone(),
-                menu_id: format!("remind-detail-{id}"),
-                labelled: true,
-                kind: MenuKind::Remind,
-                reminder,
+            if !compact || waiting.is_some() {
+                SnoozeMenu {
+                    id: id.clone(),
+                    menu_id: format!("remind-detail-{id}"),
+                    labelled: true,
+                    kind: MenuKind::Remind,
+                    reminder,
+                }
             }
             if waiting.is_some() {
                 button {
@@ -1189,7 +1313,9 @@ pub fn MarkButtons(
             menu_id: format!("snooze-detail-{id}"),
             labelled: true,
         }
-        WaitButton { id: id.clone(), labelled: true, suggested: asked }
+        if !compact {
+            WaitButton { id: id.clone(), labelled: true, suggested: asked }
+        }
         button {
             r#type: "button",
             class: "btn-icon btn-label",
@@ -1340,5 +1466,176 @@ fn UndoToast() -> Element {
                 "Undo"
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domain::{Checks, Context, PrRole, StatusCategory, TicketKey},
+        fixtures::builders,
+        ui::{
+            shortcuts::run::{Focused, Place},
+            tests::Screen,
+        },
+    };
+    use claims::assert_some;
+
+    fn review() -> Thread {
+        let title = "ORB-2184: Let support update a signed agreement";
+        let at = Timestamp::now();
+        let mut pr = builders::pull_request(("agreements", 525), title, builders::elza(), at);
+        pr.role = PrRole::Reviewer { requested: false };
+        pr.ticket = TicketKey::parse("ORB-2184");
+        pr.description = "*Summary*\n\nSupport staff can now save changes to a signed agreement.\n\n*Notes*\nExisting approvals stay valid.".to_owned();
+        pr.unanswered = vec![builders::message(
+            &builders::dace(),
+            "Can you check the validation?",
+            at,
+        )];
+        builders::thread(
+            ThreadId::for_pull_request(&pr.repo, pr.number),
+            title,
+            None,
+            vec![builders::theirs(Context::PullRequest(pr))],
+            ThreadState::Waiting,
+        )
+    }
+
+    fn outline(html: &str) -> &str {
+        let (_, main) = assert_some!(html.split_once("<main"));
+        assert_some!(main.split_once("</main>")).0
+    }
+
+    #[test]
+    fn snooze_from_an_expanded_review_row_opens_the_visible_menu() {
+        let mut thread = review();
+        thread.state = ThreadState::Todo;
+        let id = thread.id.clone();
+        let on_row = Focused {
+            item: Some(id.clone()),
+            place: Place::Row,
+            ..Focused::default()
+        };
+        let mut screen = Screen::start(vec![thread]);
+        let html = screen.after(|state| {
+            state.show(Section::Reviews);
+            state.run(Command::ToggleItem, &on_row);
+        });
+        let (_, footer) = assert_some!(outline(&html).split_once("review-footer"));
+        assert!(!footer.contains("Waiting"));
+        let html = screen.after(|state| state.run(Command::Snooze, &on_row));
+        assert!(outline(&html).contains(&format!(r#"id="snooze-detail-{id}-0""#)));
+        screen.after(AppState::close_snooze_menu);
+        let html = screen.after(|state| state.run(Command::MyWork, &on_row));
+        assert!(outline(&html).contains("My work"));
+    }
+
+    #[test]
+    fn review_keeps_the_reminder_visible_when_opened() {
+        let mut thread = review();
+        let id = thread.id.clone();
+        thread.waiting = Some(Waiting {
+            at: thread.updated_at,
+            remind_at: Some(thread.updated_at),
+        });
+        let mut screen = Screen::start(vec![thread]);
+        let html = screen.after(|state| {
+            state.show(Section::Reviews);
+            state.open(id);
+        });
+        assert!(outline(&html).contains("Remind "));
+        assert!(outline(&html).contains("Resume"));
+    }
+
+    #[test]
+    fn reviews_prefers_the_pr_until_the_user_selects_a_linked_tab() {
+        let mut thread = review();
+        let ticket = builders::ticket(
+            &assert_some!(TicketKey::parse("ORB-2184")),
+            "Agreement changes",
+            ("In progress", StatusCategory::InProgress),
+            thread.updated_at,
+        );
+        let key = ticket.key();
+        let id = thread.id.clone();
+        thread.contexts.insert(0, builders::mine(ticket));
+        let mut screen = Screen::start(vec![thread]);
+        let html = screen.after(|state| {
+            state.show(Section::Reviews);
+            state.open(id.clone());
+        });
+        assert!(outline(&html).contains("Can you check the validation?"));
+        let html = screen.after(|state| state.choose_tab(id, key));
+        assert!(outline(&html).contains("Agreement changes"));
+        assert!(!outline(&html).contains("Can you check the validation?"));
+    }
+
+    #[test]
+    fn review_keeps_the_request_visible_while_the_description_is_folded() {
+        let mut thread = review();
+        let id = thread.id.clone();
+        let key = thread.contexts[0].context.key();
+        let mut screen = Screen::start(vec![thread.clone()]);
+        let html = screen.after(|state| {
+            state.show(Section::Reviews);
+            state.open(id);
+        });
+        let main = outline(&html);
+        assert_eq!(main.matches("Let support update").count(), 1);
+        assert_eq!(main.matches("ORB-2184").count(), 1);
+        assert!(main.contains("agreements #525"));
+        assert!(main.contains("Checks passed"));
+        assert!(main.contains("Review pending"));
+        assert!(main.contains("Support staff can now"));
+        assert!(main.contains("Show full description"));
+        assert!(!main.contains("Existing approvals"));
+        assert!(main.contains("Can you check the validation?"));
+
+        let html = screen.after(|mut state| {
+            state.unfolded.write().insert(key);
+        });
+        assert!(outline(&html).contains("Existing approvals"));
+        let Context::PullRequest(pr) = &mut thread.contexts[0].context else {
+            panic!("expected a review");
+        };
+        pr.role = PrRole::Reviewer { requested: true };
+        pr.checks = Checks::Failing;
+        let html = screen.sync(vec![thread]);
+        assert!(outline(&html).contains("Checks failing"));
+        assert!(outline(&html).contains("Review requested"));
+    }
+
+    #[test]
+    fn review_folds_a_long_code_example_away_from_the_comments() {
+        let mut thread = review();
+        let Context::PullRequest(pr) = &mut thread.contexts[0].context else {
+            panic!("expected a review");
+        };
+        pr.description = format!(
+            "Retries the save.\n\n```\n{}```\n\nExisting approvals stay valid.",
+            "example_call();\n".repeat(100)
+        );
+        let id = thread.id.clone();
+        let key = thread.contexts[0].context.key();
+        let mut screen = Screen::start(vec![thread]);
+        let html = screen.after(|state| {
+            state.show(Section::Reviews);
+            state.open(id);
+        });
+        let main = outline(&html);
+        assert!(main.contains("Retries the save."));
+        assert!(!main.contains("example_call"));
+        assert!(main.contains("Show full description"));
+        assert!(main.contains("Can you check the validation?"));
+
+        let html = screen.after(|mut state| {
+            state.unfolded.write().insert(key);
+        });
+        let main = outline(&html);
+        assert_eq!(main.matches("example_call").count(), 100);
+        assert!(main.contains("Existing approvals stay valid."));
+        assert!(main.contains("Show less"));
     }
 }

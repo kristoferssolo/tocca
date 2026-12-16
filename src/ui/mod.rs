@@ -160,6 +160,9 @@ struct AppState {
     /// The sidebars the user shows, `None` until they load from the
     /// webview's storage, when both show. They last across restarts.
     panels: Signal<Option<Panels>>,
+    /// Whether the right sidebar shows beside the outline in PR reviews.
+    /// Starts hidden and stays separate from [`Self::panels`].
+    review_rail: Signal<bool>,
     /// The sidebar open over the outline in a narrow window
     drawer: Signal<Option<Side>>,
     /// The tab the user chose in each item, by [`view::Tab::key`]
@@ -268,6 +271,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let held = use_signal(HashSet::new);
     let pins = use_signal(|| None);
     let panels = use_signal(|| None);
+    let review_rail = use_signal(|| false);
     let drawer = use_signal(|| None);
     let inbox = use_signal(|| inbox);
     let mention_names = use_memo(move || inbox.read().mention_names.clone());
@@ -308,11 +312,8 @@ fn use_app_state(inbox: Inbox) -> AppState {
         })
     });
     let listed = use_memo(move || {
-        outline_threads
-            .read()
-            .iter()
-            .map(|thread| thread.id.clone())
-            .collect::<HashSet<_>>()
+        let items = outline_threads.read();
+        items.iter().map(|thread| thread.id.clone()).collect()
     });
     let visible = use_visible(groups, listed, shelves, query, settled_shown);
     let menu = use_signal(|| None);
@@ -334,6 +335,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
         held,
         pins,
         panels,
+        review_rail,
         drawer,
         tabs,
         tab_orders,
@@ -520,9 +522,34 @@ impl AppState {
         save_storage(PINS_KEY, stored);
     }
 
+    /// PR reviews is on screen. A search replaces it with its results.
+    fn reviewing(self) -> bool {
+        *self.section.read() == Section::Reviews && self.active_query.read().is_none()
+    }
+
+    /// Whether sidebar `side` shows beside the outline in a wide window. PR
+    /// reviews hides the right sidebar by default, separate from the saved
+    /// preference elsewhere.
+    fn panel_shown(self, side: Side) -> bool {
+        if side == Side::Right && self.reviewing() {
+            return (self.review_rail)();
+        }
+        let panels = self.panels.read().unwrap_or_default();
+        match side {
+            Side::Left => panels.left,
+            Side::Right => panels.right,
+        }
+    }
+
     /// Shows or hides the sidebar `side` beside the outline and remembers
-    /// it. Does nothing until the sidebars load.
+    /// it. In PR reviews, the right sidebar toggles for the session without
+    /// changing the saved preference elsewhere. Otherwise does nothing until
+    /// the sidebars load.
     fn toggle_panel(mut self, side: Side) {
+        if side == Side::Right && self.reviewing() {
+            self.review_rail.toggle();
+            return;
+        }
         let Some(mut panels) = *self.panels.peek() else {
             return;
         };
@@ -1668,6 +1695,74 @@ mod tests {
             !html.contains("data-drawer") && !html.contains(under_drawer),
             "showing an item closes the drawer"
         );
+    }
+
+    fn sidebar_html<'a>(html: &'a str, id: &str) -> &'a str {
+        let marker = format!(r#"id="{id}""#);
+        let (_, tail) = html.split_once(&marker).expect("sidebar element");
+        tail.split_once("</aside>").expect("sidebar end").0
+    }
+
+    #[test]
+    fn pr_reviews_keeps_its_own_details_preference() {
+        use crate::ui::shortcuts::{keymap::Command, run::Focused};
+
+        let mut screen = Screen::new(fixture_threads());
+        let collapsed = |html: &str| sidebar_html(html, "rail").contains("data-collapsed");
+        let html = screen.after(|state| state.show(Section::Reviews));
+        assert!(collapsed(&html));
+        assert!(!sidebar_html(&html, "navigator").contains("data-collapsed"));
+
+        let html = screen.after(|state| state.set_query(Some("hold".to_owned())));
+        assert!(!collapsed(&html));
+        let html = screen.after(|state| state.set_query(None));
+        assert!(collapsed(&html));
+
+        let html = screen.after(|state| state.toggle_panel(Side::Right));
+        assert!(!collapsed(&html));
+        screen.after(|state| state.show(Section::Inbox));
+        let html = screen.after(|state| state.toggle_panel(Side::Right));
+        assert!(collapsed(&html));
+        let html = screen.after(|state| state.show(Section::Reviews));
+        assert!(!collapsed(&html));
+
+        let wide = Focused {
+            wide: true,
+            ..Focused::default()
+        };
+        let html = screen.after(|state| state.run(Command::RightSidebar, &wide));
+        assert!(collapsed(&html));
+        let html = screen.after(|state| state.run(Command::RightSidebar, &Focused::default()));
+        assert!(sidebar_html(&html, "rail").contains("data-drawer"));
+        assert_eq!(
+            *screen.state.panels.peek(),
+            Some(Panels {
+                left: true,
+                right: false
+            })
+        );
+    }
+
+    #[test]
+    fn pr_reviews_shows_pins_and_counts_only_when_present() {
+        let mut screen = Screen::new(fixture_threads());
+        let html = screen.after(|state| state.show(Section::Reviews));
+        let nav = sidebar_html(&html, "navigator");
+        assert!(!nav.contains("Pinned"));
+        assert!(!nav.contains(">0</span>"));
+        assert!(nav.contains("PR reviews"));
+        assert!(nav.contains(r#"class="nav-count"#));
+
+        let waiting = screen.id("Bulk export endpoint");
+        let html = screen.after(|state| state.toggle_pin(&waiting));
+        let nav = sidebar_html(&html, "navigator");
+        assert!(nav.contains("Pinned"));
+        assert!(nav.contains("Unpin Bulk export endpoint"));
+
+        let html = screen.after(|state| state.show(Section::MyPrs));
+        let nav = sidebar_html(&html, "navigator");
+        assert!(nav.contains(">GitHub<"));
+        assert!(nav.contains(">0</span>"));
     }
 
     #[test]
