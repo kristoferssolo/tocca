@@ -2060,6 +2060,7 @@ mod tests {
                 .collect(),
             ticket: None,
             skipped: 0,
+            skipped_mention_at: None,
         };
         let history = slack_history(&slack);
         assert_eq!(

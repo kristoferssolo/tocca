@@ -209,14 +209,15 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Context, Message, SlackThread, StatusCategory, ThreadState, TicketKey,
-            Waiting,
+            ChannelKind, Context, ContextStatus, Message, SlackThread, StatusCategory, ThreadState,
+            TicketKey, Waiting,
         },
         fixtures::builders,
         store::{Source, Store},
         sync::{ContextSource, SourceError, SourceFetch},
     };
     use claims::{assert_none, assert_ok, assert_ok_eq, assert_some};
+    use rstest::rstest;
     use std::{
         collections::HashMap,
         future::ready,
@@ -345,6 +346,7 @@ mod tests {
         let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let now = ts("2026-12-11T10:00:00Z");
+        assert_ok!(store.set_read_since(now).await);
         assert_ok!(
             store
                 .save_sync_snapshot(
@@ -369,6 +371,54 @@ mod tests {
         );
         assert_ok!(service.refresh().await);
         (dir, store, service, messages)
+    }
+
+    #[rstest]
+    #[case::settle(None, ThreadState::Settled { at: ts("2026-12-11T10:00:00Z") })]
+    #[case::done(Some(ContextStatus::Done), ThreadState::Inbox)]
+    #[tokio::test]
+    async fn settled_channel_replies_wait_for_a_new_mention_even_on_an_active_ticket(
+        #[case] status: Option<ContextStatus>,
+        #[case] expected: ThreadState,
+    ) {
+        let (_dir, store, service, messages) = asked_service().await;
+        let thread_id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("OPS-1")));
+        let key = slack(Vec::new()).key();
+        messages.lock().expect("lock").push(message(
+            false,
+            ts("2026-12-11T09:30:00Z"),
+            "@Me the export is ready",
+        ));
+        assert_ok!(service.refresh().await);
+        if status.is_some() {
+            assert_ok!(service.set_context_status(&key, status).await);
+        } else {
+            assert_ok!(service.settle(&thread_id).await);
+        }
+
+        messages.lock().expect("lock").push(message(
+            false,
+            ts("2026-12-11T10:01:00Z"),
+            "I also exported April",
+        ));
+        let quiet = assert_ok!(service.refresh().await);
+        let thread = &quiet.snapshot.threads[0];
+        assert_eq!(thread.state, expected);
+        assert_eq!(thread.contexts[1].manual, status);
+        assert_none!(thread.contexts[1].ask);
+        assert_none!(thread.contexts[1].unread);
+
+        messages.lock().expect("lock").extend([
+            message(false, ts("2026-12-11T10:02:00Z"), "@Me can you check May?"),
+            message(false, ts("2026-12-11T10:03:00Z"), "File is in the drive"),
+        ]);
+        let pinged = assert_ok!(service.refresh().await);
+        let thread = &pinged.snapshot.threads[0];
+        assert_eq!(thread.state, ThreadState::Inbox);
+        assert_none!(thread.contexts[1].manual);
+        assert_some!(thread.contexts[1].ask);
+        assert_some!(thread.contexts[1].unread);
+        assert!(assert_ok!(store.load_context_marks().await).is_empty());
     }
 
     #[tokio::test]

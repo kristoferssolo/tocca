@@ -91,6 +91,7 @@ pub fn slack(idx: u32, at: Timestamp, text: impl Fn(u32) -> String) -> Context {
         .collect();
     Context::Slack(SlackThread {
         skipped: 0,
+        skipped_mention_at: None,
         channel_id: format!("C01OPS{idx:03}"),
         channel_name: "backend-ops".to_owned(),
         kind: ChannelKind::Channel,
