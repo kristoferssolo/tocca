@@ -8,8 +8,6 @@ use crate::ui::{
 };
 use dioxus::prelude::*;
 
-pub const SECTION_ID: &str = "settings-keybindings";
-
 pub(super) fn key_id(command: Command) -> String {
     format!("keybinding-{command:?}")
 }
@@ -45,23 +43,8 @@ pub fn Keybindings() -> Element {
         .filter(|(_, commands)| !commands.is_empty())
         .collect::<Vec<_>>();
     rsx! {
-        section {
-            id: SECTION_ID,
-            class: "pb-6 outline-none",
-            tabindex: "-1",
-            aria_label: "Keybindings",
-            div { class: "flex items-end gap-2.5",
-                h2 { class: "settings-heading", "Keybindings" }
-                if keymap.is_changed() {
-                    button {
-                        r#type: "button",
-                        class: "btn btn-small mr-1 ml-auto",
-                        onclick: move |_| shortcuts.change(|keymap| *keymap = Keymap::default()),
-                        "Reset all"
-                    }
-                }
-            }
-            div { class: "relative px-1 pt-1 text-muted",
+        section { aria_label: "Keybindings",
+            div { class: "relative flex items-center gap-2 px-1 pt-1 text-muted",
                 span { class: "keybinding-search-icon",
                     Icon { glyph: Glyph::Search }
                 }
@@ -81,12 +64,20 @@ pub fn Keybindings() -> Element {
                         }
                     },
                 }
+                if keymap.is_changed() {
+                    button {
+                        r#type: "button",
+                        class: "btn btn-small",
+                        onclick: move |_| shortcuts.change(|keymap| *keymap = Keymap::default()),
+                        "Reset all"
+                    }
+                }
             }
             if groups.is_empty() {
                 p { class: "px-1 py-6 text-muted", "No keybindings match your search." }
             }
             for (group, commands) in groups {
-                h3 { class: "settings-heading", "{group.title()}" }
+                h2 { class: "settings-heading", "{group.title()}" }
                 ul {
                     for command in commands {
                         KeybindingRow { key: "{command:?}", command }

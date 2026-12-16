@@ -11,7 +11,7 @@ use crate::{
         navigator::{self, Side},
         outline::{SEARCH_ID, is_marked, row_id, tab_id},
         reveal, send_eval,
-        shortcuts::editor::SECTION_ID,
+        settings::Page,
         sidebars::SEARCH_FIELD_ID,
         view::{self, Section, Shelf, Tab},
     },
@@ -59,7 +59,7 @@ impl AppState {
         match command {
             _ if self.has_popup() => return,
             Command::Settings => return self.settings.show(None),
-            Command::Keybindings => return self.settings.show(Some(SECTION_ID)),
+            Command::Keybindings => return self.settings.show(Some(Page::Keybindings)),
             _ if *self.settings.open.peek() || self.settings.busy() => return,
             Command::LeftSidebar => return self.press_panel(Side::Left, on.wide),
             Command::RightSidebar => return self.press_panel(Side::Right, on.wide),

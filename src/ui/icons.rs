@@ -33,6 +33,9 @@ pub enum Glyph {
     Mail,
     CircleX,
     ArrowUpRight,
+    Sliders,
+    Workflow,
+    Keyboard,
 }
 
 impl From<ContextIcon> for Glyph {
@@ -230,6 +233,57 @@ fn navigator_shape(glyph: Glyph) -> Element {
                 rx: "2",
             }
             path { d: "m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" }
+        },
+        _ => settings_shape(glyph),
+    }
+}
+
+/// The glyphs only the Settings screen's page list uses
+fn settings_shape(glyph: Glyph) -> Element {
+    match glyph {
+        Glyph::Sliders => rsx! {
+            path { d: "M21 5h-7" }
+            path { d: "M10 5H3" }
+            path { d: "M21 12h-9" }
+            path { d: "M8 12H3" }
+            path { d: "M21 19h-5" }
+            path { d: "M12 19H3" }
+            path { d: "M14 3v4" }
+            path { d: "M8 10v4" }
+            path { d: "M16 17v4" }
+        },
+        Glyph::Workflow => rsx! {
+            rect {
+                x: "3",
+                y: "3",
+                width: "8",
+                height: "8",
+                rx: "2",
+            }
+            path { d: "M7 11v4a2 2 0 0 0 2 2h4" }
+            rect {
+                x: "13",
+                y: "13",
+                width: "8",
+                height: "8",
+                rx: "2",
+            }
+        },
+        Glyph::Keyboard => rsx! {
+            rect {
+                x: "2",
+                y: "5",
+                width: "20",
+                height: "14",
+                rx: "2",
+            }
+            path { d: "M6 9h.01" }
+            path { d: "M10 9h.01" }
+            path { d: "M14 9h.01" }
+            path { d: "M18 9h.01" }
+            path { d: "M8 13h.01" }
+            path { d: "M12 13h.01" }
+            path { d: "M16 13h.01" }
         },
         _ => rsx! {},
     }

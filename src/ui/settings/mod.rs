@@ -1,10 +1,14 @@
-//! The Settings screen over the outline: config.toml as rows with the label
-//! on the left and the control on the right, as in t3code's settings, then
-//! each source's token, the snooze presets, and the keybindings.
+//! The Settings screen, a dialog over the outline with one page per section,
+//! as in t3code's settings: config.toml as rows with the label on the left
+//! and the control on the right, each source's token, the snooze presets, and
+//! the keybindings.
 //!
 //! Its state lives on [`AppState`], so a draft survives closing the screen
 //! and a save that is still running when it closes still lands.
 
+mod pages;
+
+pub use crate::ui::settings::pages::Page;
 use crate::{
     settings::{
         self as api, Field, FieldError, Kind, Provider, Saved, Section, Service, SettingsForm,
@@ -13,6 +17,7 @@ use crate::{
     ui::{
         AppState, TOAST_TIMER_SCRIPT, error_message,
         icons::{Glyph, Icon},
+        settings::pages::PageList,
         shortcuts::editor::Keybindings,
         snooze::SnoozeOptions,
     },
@@ -20,19 +25,15 @@ use crate::{
 use dioxus::{core::spawn_forever, prelude::*};
 use std::collections::{HashMap, HashSet};
 
-/// The screen's scroller, focused when it opens so Escape closes it
+/// The dialog, focused when it opens so Escape closes it
 const SCREEN_ID: &str = "settings";
-/// The snooze presets section, revealed when the custom snooze dialog opens
-/// the screen
-pub const SNOOZE_ID: &str = "settings-snooze";
+const TITLE_ID: &str = "settings-title";
 const TIME_ZONES_ID: &str = "settings-time-zones";
 
-/// Focuses the element whose id it receives once it renders, and scrolls a
-/// section to the top
-const FOCUS_SCRIPT: &str = "const [id, reveal] = await dioxus.recv(); \
+/// Focuses the element whose id it receives once it renders
+const FOCUS_SCRIPT: &str = "const id = await dioxus.recv(); \
     const focus = (tries) => { const element = document.getElementById(id); \
-    if (element) { element.focus({ preventScroll: true }); \
-    if (reveal) element.scrollIntoView({ block: 'start' }); } \
+    if (element) element.focus({ preventScroll: true }); \
     else if (tries > 0) requestAnimationFrame(() => focus(tries - 1)); }; \
     requestAnimationFrame(() => focus(10)); return true;";
 
@@ -71,6 +72,8 @@ enum TokenNote {
 #[derive(Clone, Copy)]
 pub struct SettingsState {
     pub open: Signal<bool>,
+    /// The page on show, kept while the screen is closed
+    page: Signal<Page>,
     /// config.toml as last read or saved, `None` until it loads
     view: Signal<Option<SettingsView>>,
     draft: Signal<SettingsForm>,
@@ -100,6 +103,7 @@ pub struct SettingsState {
 pub fn use_settings_state(open: bool) -> SettingsState {
     SettingsState {
         open: use_signal(|| open),
+        page: use_signal(Page::default),
         view: use_signal(|| None),
         draft: use_signal(SettingsForm::default),
         errors: use_signal(Vec::new),
@@ -116,20 +120,31 @@ pub fn use_settings_state(open: bool) -> SettingsState {
 
 impl SettingsState {
     /// Opens the screen, reading config.toml afresh unless the draft has
-    /// changes. With `section`, scrolls to that section's element id.
-    pub fn show(mut self, section: Option<&'static str>) {
+    /// changes. Without `page`, it shows the page it last showed.
+    pub fn show(mut self, page: Option<Page>) {
+        if let Some(page) = page {
+            self.go_to(page);
+        }
         if !*self.open.peek() {
             self.open.set(true);
         }
         if !self.dirty() {
             self.load();
         }
-        let target = section.unwrap_or(SCREEN_ID);
         spawn_forever(async move {
             let eval = document::eval(FOCUS_SCRIPT);
-            let _ = eval.send((target, section.is_some()));
+            let _ = eval.send(SCREEN_ID);
             let _ = eval.join::<bool>().await;
         });
+    }
+
+    /// Shows `page`, dropping any token being typed on the page it replaces
+    fn go_to(mut self, page: Page) {
+        if *self.page.peek() == page {
+            return;
+        }
+        self.page.set(page);
+        self.forget_typed_tokens();
     }
 
     /// Closes the screen, dropping any token being typed
@@ -137,6 +152,12 @@ impl SettingsState {
         if *self.open.peek() {
             self.open.set(false);
         }
+        self.forget_typed_tokens();
+    }
+
+    /// Drops the tokens being typed. Their fields hold the text themselves,
+    /// so a field that comes back starts empty
+    fn forget_typed_tokens(mut self) {
         if !self.token_drafts.peek().is_empty() {
             self.token_drafts.write().clear();
         }
@@ -281,6 +302,17 @@ impl SettingsState {
             .iter()
             .find(|error| error.field == Some(field))
             .map(|error| error.message.clone())
+    }
+
+    /// How many of the settings on `page` show a problem
+    fn problems_on(self, page: Page) -> usize {
+        let Page::Config(section) = page else {
+            return 0;
+        };
+        section
+            .fields()
+            .filter(|field| self.error(*field).is_some())
+            .count()
     }
 
     fn save(mut self, app: &AppState) {
@@ -443,6 +475,7 @@ fn SettingsScreen() -> Element {
             settings.load();
         }
     });
+    let page = *settings.page.read();
     let view = settings.view.read();
     let general = settings
         .errors
@@ -453,22 +486,31 @@ fn SettingsScreen() -> Element {
         .collect::<Vec<_>>();
     rsx! {
         div {
+            class: "settings-backdrop",
+            "aria-hidden": "true",
+            onclick: move |_| settings.close(),
+        }
+        div {
             id: SCREEN_ID,
-            class: "settings fade-in absolute inset-0 z-20 overflow-y-auto bg-canvas outline-none",
+            class: "settings fade-in",
             tabindex: "-1",
-            role: "region",
+            role: "dialog",
+            aria_modal: "true",
             aria_label: "Settings",
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
                     settings.close();
                 }
             },
-            div { class: "mx-auto w-full max-w-[760px] px-5 pt-3",
-                header { class: "flex items-center gap-2.5 px-1 pb-1",
-                    h1 { class: "text-[19px] font-[620] tracking-[-0.5px] text-text",
-                        "Settings"
+            PageList {}
+            div { class: "settings-main",
+                header { class: "flex items-center gap-2.5 py-2.5 pr-3 pl-[24px]",
+                    h1 {
+                        id: TITLE_ID,
+                        class: "text-[15px] font-[620] text-text",
+                        "{page.title()}"
                     }
-                    if let Some(view) = view.as_ref() {
+                    if let (Page::Config(_), Some(view)) = (page, view.as_ref()) {
                         span {
                             class: "min-w-0 truncate font-mono text-xs text-muted",
                             title: "{view.path}",
@@ -485,14 +527,13 @@ fn SettingsScreen() -> Element {
                         Icon { glyph: Glyph::X }
                     }
                 }
-                if view.is_none() {
-                    p { class: "px-1 py-6 text-muted", "Loading…" }
-                }
                 if let Some(view) = view.as_ref() {
-                    div { class: "space-y-0.5 px-1 text-xs", role: "status",
+                    div {
+                        class: "space-y-0.5 px-[24px] text-xs",
+                        role: "status",
                         if view.revision.is_none() {
                             p { class: "text-text",
-                                "No config file yet. Fill in the required settings and save to create it."
+                                "No config file yet. Fill in the settings marked * under Sources and save to create it."
                             }
                         }
                         for line in view.restart.iter() {
@@ -507,19 +548,33 @@ fn SettingsScreen() -> Element {
                             option { key: "{zone}", value: "{zone}" }
                         }
                     }
-                    for section in Section::ALL {
-                        SettingsSection {
-                            key: "{section.title()}",
-                            section,
-                            database_path: view.database_path.clone(),
-                            token: section.service().map(|service| view.token(service)),
+                }
+                // The list makes a new key remount the page, so it starts at
+                // its top and keeps nothing of the page before it.
+                for page in [page] {
+                    div { key: "{page.title()}", class: "settings-page",
+                        match (page, view.as_ref()) {
+                            (Page::Snooze, _) => rsx! {
+                                SnoozeOptions {}
+                            },
+                            (Page::Keybindings, _) => rsx! {
+                                Keybindings {}
+                            },
+                            (Page::Config(section), Some(view)) => rsx! {
+                                SettingsSection {
+                                    section,
+                                    database_path: view.database_path.clone(),
+                                    token: section.service().map(|service| view.token(service)),
+                                }
+                            },
+                            (Page::Config(_), None) => rsx! {
+                                p { class: "px-1 py-6 text-muted", "Loading…" }
+                            },
                         }
                     }
                 }
-                div { id: SNOOZE_ID, class: "outline-none", tabindex: "-1", SnoozeOptions {} }
-                Keybindings {}
+                SaveBar {}
             }
-            SaveBar {}
         }
     }
 }
@@ -534,8 +589,7 @@ fn SettingsSection(section: Section, database_path: String, token: Option<TokenS
         .fields()
         .filter(move |field| field.provider().is_none_or(|only| only == provider));
     rsx! {
-        section { aria_labelledby: "settings-{section.title()}",
-            h2 { id: "settings-{section.title()}", class: "settings-heading", "{section.title()}" }
+        section { aria_labelledby: TITLE_ID,
             if let (Some(service), Some(state)) = (section.service(), token) {
                 TokenRow { service, state }
             }
@@ -913,7 +967,7 @@ fn SaveBar() -> Element {
     }
     rsx! {
         div { class: "settings-bar",
-            div { class: "mx-auto flex w-full max-w-[760px] items-center gap-2 px-6 text-xs",
+            div { class: "flex items-center gap-2 pr-3 pl-[24px] text-xs",
                 if let Some((text, class)) = message {
                     span { class: "min-w-0 truncate {class}", role: "status", "{text}" }
                 }
@@ -1009,6 +1063,10 @@ mod tests {
             self.vdom.render_immediate(&mut NoOpMutations);
             dioxus::ssr::render(&self.vdom)
         }
+
+        fn open(&mut self, section: Section) -> String {
+            self.after(|settings| settings.go_to(Page::Config(section)))
+        }
     }
 
     fn view(revision: Option<u64>, form: SettingsForm, problems: Vec<FieldError>) -> SettingsView {
@@ -1039,38 +1097,113 @@ mod tests {
         });
 
         assert!(html.contains("No config file yet"), "{html}");
+        assert!(html.contains("/home/reader/tocca.sqlite3"), "{html}");
         for section in Section::ALL {
+            let html = screen.open(section);
             assert!(
-                html.contains(&format!(">{}</h2>", section.title())),
+                html.contains(&format!(">{}</h1>", section.title())),
                 "{html}"
             );
-        }
-        assert!(html.contains(">Snooze</h2>"), "{html}");
-        for field in Field::ALL {
-            if field.kind() != Kind::ReadOnly
-                && field.kind() != Kind::Toggle
-                && field.kind() != Kind::Weekdays
-                && field.kind() != Kind::Provider
-                && field.kind() != Kind::Prompt
-                && field.provider().is_none_or(|only| only == Provider::Claude)
-            {
-                assert!(
-                    html.contains(&format!(r#"placeholder="{}""#, field.placeholder())),
-                    "{field:?} in {html}"
-                );
+            for field in section.fields() {
+                if field.kind() != Kind::ReadOnly
+                    && field.kind() != Kind::Toggle
+                    && field.kind() != Kind::Weekdays
+                    && field.kind() != Kind::Provider
+                    && field.kind() != Kind::Prompt
+                    && field.provider().is_none_or(|only| only == Provider::Claude)
+                {
+                    assert!(
+                        html.contains(&format!(r#"placeholder="{}""#, field.placeholder())),
+                        "{field:?} in {html}"
+                    );
+                }
             }
+            assert!(!html.contains("role=\"alert\""), "{html}");
+            assert!(!html.contains(">Save<"), "nothing to save yet: {html}");
         }
-        assert!(html.contains("Site URL *"), "{html}");
-        assert!(html.contains("/home/reader/tocca.sqlite3"), "{html}");
+        assert!(screen.open(Section::Jira).contains("Site URL *"));
         // Monday and Thursday are the default standup days.
+        let html = screen.open(Section::Standup);
         assert_eq!(html.matches("aria-pressed=true").count(), 2, "{html}");
-        assert!(!html.contains("role=\"alert\""), "{html}");
-        assert!(!html.contains(">Save<"), "nothing to save yet: {html}");
+    }
+
+    #[test]
+    fn the_list_reaches_every_page_and_marks_the_one_on_show() {
+        let mut screen = Screen::new();
+        screen.after(|settings| {
+            settings.loaded(view(Some(1), SettingsForm::default(), Vec::new()), None);
+        });
+        let pages = Page::APP.into_iter().chain(Page::SOURCES);
+        assert!(
+            Section::ALL
+                .into_iter()
+                .all(|section| pages.clone().any(|page| page == Page::Config(section)))
+        );
+        for page in pages {
+            let html = screen.after(|settings| settings.go_to(page));
+            assert!(html.contains(&format!(">{}</h1>", page.title())), "{html}");
+            assert_eq!(
+                html.matches(r#"aria-current="page""#).count(),
+                1,
+                "{page:?} in {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_problem_on_another_page_counts_in_the_list() {
+        let mut screen = Screen::new();
+        let problems = [Field::GitHubLogin, Field::GitHubOrganization]
+            .map(|field| FieldError {
+                field: Some(field),
+                message: "Required setting is missing".to_owned(),
+            })
+            .to_vec();
+        let html = screen.after(|settings| {
+            settings.loaded(view(Some(1), SettingsForm::default(), problems), None);
+        });
+
+        assert!(!html.contains("Required setting is missing"), "{html}");
+        assert_eq!(html.matches(" to fix<").count(), 1, "{html}");
+        assert!(html.contains("2 settings need fixing"), "{html}");
+        let html = screen.open(Section::GitHub);
+        assert_eq!(
+            html.matches("Required setting is missing").count(),
+            2,
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn changing_pages_keeps_edits_but_drops_a_token_being_typed() {
+        let mut screen = Screen::new();
+        screen.after(|settings| {
+            settings.loaded(view(Some(1), SettingsForm::default(), Vec::new()), None);
+        });
+        screen.open(Section::Jira);
+        let typing = screen.after(|mut settings| {
+            settings.edit(Field::JiraProjectPrefixes, "OPS".to_owned());
+            settings
+                .token_drafts
+                .write()
+                .insert(Service::Jira, "fixture-token".to_owned());
+        });
+        assert!(typing.contains(r#"type="password""#), "{typing}");
+
+        let github = screen.open(Section::GitHub);
+        assert!(!github.contains(r#"type="password""#), "{github}");
+        assert!(github.contains("Unsaved changes"), "{github}");
+        assert!(screen.state.settings.token_drafts.peek().is_empty());
+
+        let jira = screen.open(Section::Jira);
+        assert!(!jira.contains(r#"type="password""#), "{jira}");
+        assert!(jira.contains(r#"value="OPS""#), "{jira}");
     }
 
     #[test]
     fn choosing_a_provider_shows_its_own_settings() {
         let mut screen = Screen::new();
+        screen.after(|settings| settings.go_to(Page::Config(Section::Standup)));
         let mut form = SettingsForm::default();
         form.set(Field::StandupModel, "haiku".to_owned());
         let html = screen.after(|settings| {
@@ -1094,6 +1227,7 @@ mod tests {
         let field = Field::StandupPrompt;
         let default_start = "Write what I";
         let mut screen = Screen::new();
+        screen.after(|settings| settings.go_to(Page::Config(Section::Standup)));
         let html = screen.after(|settings| {
             settings.loaded(view(Some(1), SettingsForm::default(), Vec::new()), None);
         });
@@ -1132,27 +1266,33 @@ mod tests {
         assert_ne!(*screen.state.settings.prompts.peek(), before);
     }
 
-    #[test]
-    fn tokens_show_only_whether_they_are_set() {
+    #[rstest::rstest]
+    #[case::set(Section::Jira, ">Set<", ">Replace<", true)]
+    #[case::missing(Section::GitHub, ">Not set<", ">Add<", false)]
+    #[case::unreadable(Section::Slack, "Keychain is locked", ">Replace<", false)]
+    fn tokens_show_only_whether_they_are_set(
+        #[case] section: Section,
+        #[case] status: &str,
+        #[case] action: &str,
+        #[case] testable: bool,
+    ) {
         let mut screen = Screen::new();
-        let html = screen.after(|settings| {
+        screen.after(|settings| {
             settings.loaded(view(Some(1), SettingsForm::default(), Vec::new()), None);
         });
+        let html = screen.open(section);
 
-        assert!(html.contains(">Set<"), "{html}");
-        assert!(html.contains(">Replace<"), "{html}");
-        assert!(html.contains(">Not set<"), "{html}");
-        assert!(html.contains(">Add<"), "{html}");
-        assert!(html.contains("Keychain is locked"), "{html}");
-        // Only a set token can be tested.
-        assert_eq!(html.matches(">Test connection<").count(), 3, "{html}");
-        assert_eq!(html.matches("disabled=true").count(), 2, "{html}");
+        assert!(html.contains(status), "{html}");
+        assert!(html.contains(action), "{html}");
+        assert_eq!(html.matches(">Test connection<").count(), 1, "{html}");
+        assert_eq!(!html.contains("disabled=true"), testable, "{html}");
         assert!(!html.contains(r#"type="password""#), "{html}");
     }
 
     #[test]
     fn problems_in_the_file_show_beside_their_settings() {
         let mut screen = Screen::new();
+        screen.after(|settings| settings.go_to(Page::Config(Section::Jira)));
         let problems = vec![
             FieldError {
                 field: Some(Field::JiraSiteUrl),
@@ -1191,6 +1331,7 @@ mod tests {
     #[test]
     fn closing_the_screen_drops_a_token_being_typed() {
         let mut screen = Screen::new();
+        screen.after(|settings| settings.go_to(Page::Config(Section::Jira)));
         screen.after(|settings| {
             settings.loaded(view(Some(1), SettingsForm::default(), Vec::new()), None);
         });
@@ -1239,6 +1380,7 @@ mod tests {
     #[test]
     fn reverting_a_tested_setting_drops_its_test_result() {
         let mut screen = Screen::new();
+        screen.after(|settings| settings.go_to(Page::Config(Section::GitHub)));
         let mut form = SettingsForm::default();
         form.set(Field::GitHubLogin, "reader".to_owned());
         screen.after(|settings| settings.loaded(view(Some(1), form, Vec::new()), None));
@@ -1259,6 +1401,7 @@ mod tests {
     #[test]
     fn editing_a_connection_setting_drops_its_test_result() {
         let mut screen = Screen::new();
+        screen.after(|settings| settings.go_to(Page::Config(Section::Jira)));
         screen.after(|mut settings| {
             settings.loaded(view(Some(1), SettingsForm::default(), Vec::new()), None);
             settings.tokens.write().insert(
