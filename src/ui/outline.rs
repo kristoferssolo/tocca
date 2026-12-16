@@ -14,7 +14,7 @@ use crate::{
         icons::{Glyph, Icon},
         navigator::{self, SETTLED_PAGE, Side},
         shortcuts::keymap::Command,
-        sidebars::ShowPanel,
+        sidebars::{ShowPanel, use_panel_shown},
         snooze::{CustomSnoozeSlot, MenuKind, SnoozeMenu},
         time, use_replay,
         view::{self, Dwell, READ_DWELL_MS, Section, Shelf, StartKind, Tab},
@@ -74,7 +74,7 @@ pub fn Outline() -> Element {
     };
     rsx! {
         div {
-            class: "work-outline mx-auto w-full max-w-[1100px] px-5 pt-3",
+            class: "work-outline mx-auto w-full max-w-[1100px] px-5 pt-1",
             class: if attends { "attention-view" },
             Header {
                 title,
@@ -161,6 +161,7 @@ fn Header(
     let search_open = use_memo(move || state.query.read().is_some())();
     let drafting = use_memo(move || *state.standup.read() == Standup::Drafting)();
     let unread_only = (state.unread_only)();
+    let navigator_shown = use_panel_shown(Side::Left);
     let shortcuts = state.shortcuts;
     let standup_label = if drafting {
         "Drafting standup…"
@@ -256,6 +257,8 @@ fn Header(
                 button {
                     r#type: "button",
                     class: "btn-icon",
+                    // The navigator has its own Settings button while it shows
+                    class: if navigator_shown { "panel-narrow" },
                     "data-tip": shortcuts.tip("Settings", Command::Settings),
                     "data-tip-side": "bottom",
                     aria_label: "Settings",
