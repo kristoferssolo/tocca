@@ -7,7 +7,7 @@
 use crate::{
     domain::Thread,
     ui::{
-        AppState,
+        AppState, Standup,
         attention::requests,
         focus_after_render,
         icons::{Glyph, Icon},
@@ -67,7 +67,7 @@ impl Side {
 }
 
 /// Whether sidebar `side` shows beside the outline, as the user left it
-pub fn use_panel_shown(side: Side) -> bool {
+fn use_panel_shown(side: Side) -> bool {
     let state = use_context::<AppState>();
     use_memo(move || {
         let panels = state.panels.read().unwrap_or_default();
@@ -197,7 +197,7 @@ pub fn DrawerBackdrop() -> Element {
 }
 
 /// The left sidebar: search, the outline's sections with their counts, the
-/// pinned items, the user's pull requests, and Settings.
+/// pinned items, the user's pull requests, then Settings and the standup draft.
 #[component]
 pub fn Navigator() -> Element {
     let state = use_context::<AppState>();
@@ -267,20 +267,65 @@ pub fn Navigator() -> Element {
                 h3 { class: "side-subtitle", "GitHub" }
                 {item(Section::Reviews, Glyph::Review, false)}
                 {item(Section::MyPrs, Glyph::PullRequest, false)}
-                div { class: "mt-auto pt-5",
-                    button {
-                        r#type: "button",
-                        class: "nav-item",
-                        aria_keyshortcuts: state.shortcuts.aria(Command::Settings),
-                        onclick: move |_| {
-                            state.close_drawer();
-                            state.settings.show(None);
-                        },
-                        Icon { glyph: Glyph::Settings }
-                        "Settings"
-                    }
+                div { class: "mt-auto flex gap-1 pt-5",
+                    SettingsButton { in_header: false }
+                    StandupButton { in_header: false }
                 }
             }
+        }
+    }
+}
+
+/// Opens Settings, from the foot of the navigator or the outline's header.
+/// The one `in_header` shows only while the navigator does not.
+#[component]
+pub fn SettingsButton(in_header: bool) -> Element {
+    let state = use_context::<AppState>();
+    let navigator_shown = use_panel_shown(Side::Left);
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn-icon",
+            class: if in_header && navigator_shown { "panel-narrow" },
+            "data-tip": state.shortcuts.tip("Settings", Command::Settings),
+            "data-tip-side": if in_header { "bottom" },
+            aria_label: "Settings",
+            aria_keyshortcuts: state.shortcuts.aria(Command::Settings),
+            onclick: move |_| {
+                state.close_drawer();
+                state.settings.show(None);
+            },
+            Icon { glyph: Glyph::Settings }
+        }
+    }
+}
+
+/// Drafts the standup; placed as [`SettingsButton`] is
+#[component]
+pub fn StandupButton(in_header: bool) -> Element {
+    let state = use_context::<AppState>();
+    let navigator_shown = use_panel_shown(Side::Left);
+    let drafting = use_memo(move || *state.standup.read() == Standup::Drafting)();
+    let label = if drafting {
+        "Drafting standup…"
+    } else {
+        "Draft standup"
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn-icon",
+            class: if in_header && navigator_shown { "panel-narrow" },
+            "data-tip": state.shortcuts.tip(label, Command::DraftStandup),
+            "data-tip-side": if in_header { "bottom" },
+            aria_label: label,
+            aria_keyshortcuts: state.shortcuts.aria(Command::DraftStandup),
+            disabled: drafting,
+            onclick: move |_| {
+                state.close_drawer();
+                state.draft_standup();
+            },
+            Icon { glyph: Glyph::Standup }
         }
     }
 }

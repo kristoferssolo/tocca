@@ -14,7 +14,7 @@ use crate::{
         icons::{Glyph, Icon},
         navigator::{self, SETTLED_PAGE, Side},
         shortcuts::keymap::Command,
-        sidebars::{ShowPanel, use_panel_shown},
+        sidebars::{SettingsButton, ShowPanel, StandupButton},
         snooze::{CustomSnoozeSlot, MenuKind, SnoozeMenu},
         time, use_replay,
         view::{self, Dwell, READ_DWELL_MS, Section, Shelf, StartKind, Tab},
@@ -159,15 +159,8 @@ fn Header(
     let state = use_context::<AppState>();
     let section = (state.section)();
     let search_open = use_memo(move || state.query.read().is_some())();
-    let drafting = use_memo(move || *state.standup.read() == Standup::Drafting)();
     let unread_only = (state.unread_only)();
-    let navigator_shown = use_panel_shown(Side::Left);
     let shortcuts = state.shortcuts;
-    let standup_label = if drafting {
-        "Drafting standup…"
-    } else {
-        "Draft standup"
-    };
     let in_work = !searching && section == Section::Inbox;
     let searching_attention = searching && section == Section::Attention;
     let other = if in_work || searching_attention {
@@ -218,17 +211,7 @@ fn Header(
                         }
                     }
                 }
-                button {
-                    r#type: "button",
-                    class: "btn-icon",
-                    "data-tip": shortcuts.tip(standup_label, Command::DraftStandup),
-                    "data-tip-side": "bottom",
-                    aria_label: standup_label,
-                    aria_keyshortcuts: shortcuts.aria(Command::DraftStandup),
-                    disabled: drafting,
-                    onclick: move |_| state.draft_standup(),
-                    Icon { glyph: Glyph::Standup }
-                }
+                StandupButton { in_header: true }
                 button {
                     r#type: "button",
                     class: "btn-icon",
@@ -254,18 +237,7 @@ fn Header(
                     onclick: move |_| state.toggle_search(),
                     Icon { glyph: Glyph::Search }
                 }
-                button {
-                    r#type: "button",
-                    class: "btn-icon",
-                    // The navigator has its own Settings button while it shows
-                    class: if navigator_shown { "panel-narrow" },
-                    "data-tip": shortcuts.tip("Settings", Command::Settings),
-                    "data-tip-side": "bottom",
-                    aria_label: "Settings",
-                    aria_keyshortcuts: shortcuts.aria(Command::Settings),
-                    onclick: move |_| state.settings.show(None),
-                    Icon { glyph: Glyph::Settings }
-                }
+                SettingsButton { in_header: true }
                 ShowPanel { side: Side::Right }
             }
         }

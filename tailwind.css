@@ -1398,7 +1398,7 @@
     font-weight: 540;
   }
 
-  /* A section, pin, search, or Settings in the navigator */
+  /* A section, pin, or search in the navigator */
   .nav-item,
   .nav-pin {
     display: flex;
