@@ -227,7 +227,12 @@ impl AppState {
             orders.get(&thread.id).map(Vec::as_slice),
         );
         let chosen = self.tabs.peek();
-        let open = view::active_tab(thread, &tabs, chosen.get(&thread.id).map(String::as_str));
+        let open = view::active_tab(
+            thread,
+            &tabs,
+            chosen.get(&thread.id).map(String::as_str),
+            self.reviewing() && self.listed.peek().contains(&thread.id),
+        );
         (tabs, open)
     }
 
@@ -284,18 +289,18 @@ impl AppState {
     }
 
     /// Opens the item's snooze menu, or its reminder menu while it waits by
-    /// hand: the one on its row when `on_row` or closed, or else the one beside
-    /// its note field.
+    /// hand. Expanded reviews have only the menu beside the note field.
     fn press_snooze(self, thread: &Thread, on_row: bool) {
         let kind = if thread.state == ThreadState::Waiting && thread.waiting.is_some() {
             "remind"
         } else {
             "snooze"
         };
-        let place = if on_row || !self.is_expanded(&thread.id) {
-            "row"
-        } else {
+        let review = self.reviewing() && self.listed.peek().contains(&thread.id);
+        let place = if self.is_expanded(&thread.id) && (!on_row || review) {
             "detail"
+        } else {
+            "row"
         };
         let menu = format!("{kind}-{place}-{}", thread.id);
         reveal(format!("{menu}-trigger"), "nearest");

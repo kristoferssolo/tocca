@@ -10,7 +10,7 @@ use crate::{
         Ticket, TicketKey, Turn, pull_request_url,
     },
     engine,
-    mrkdwn::{self, Block},
+    mrkdwn::{self, Block, Span},
     ui::{snooze::presets, time},
 };
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
@@ -1500,23 +1500,25 @@ fn channel_label(slack: &SlackThread) -> String {
 }
 
 /// The tab an expanded item shows: the one the user chose, while it still
-/// exists, else the most actionable one.
+/// exists. PR reviews prefers an open review, then the most actionable tab.
 #[must_use]
-pub fn active_tab(thread: &Thread, tabs: &[Tab], chosen: Option<&str>) -> usize {
+pub fn active_tab(thread: &Thread, tabs: &[Tab], chosen: Option<&str>, reviews: bool) -> usize {
     if let Some(index) = chosen.and_then(|key| tabs.iter().position(|tab| tab.key == key)) {
         return index;
     }
     let rank = |index: &usize| {
         let context = thread.contexts.get(*index)?;
-        if context_action(&context.context, &thread.actions).is_some() {
-            return Some(0_u8);
-        }
-        Some(match context.turn {
-            Turn::Mine => 1,
-            Turn::New => 2,
-            Turn::Theirs => 3,
-            Turn::Done => 4,
-        })
+        let priority = if context_action(&context.context, &thread.actions).is_some() {
+            0_u8
+        } else {
+            match context.turn {
+                Turn::Mine => 1,
+                Turn::New => 2,
+                Turn::Theirs => 3,
+                Turn::Done => 4,
+            }
+        };
+        Some((reviews && open_review(context).is_none(), priority))
     };
     tabs.iter()
         .enumerate()
@@ -1525,9 +1527,66 @@ pub fn active_tab(thread: &Thread, tabs: &[Tab], chosen: Option<&str>) -> usize 
                 .iter()
                 .filter_map(rank)
                 .min()
-                .unwrap_or(u8::MAX)
+                .unwrap_or((true, u8::MAX))
         })
         .map_or(0, |(index, _)| index)
+}
+
+/// Only open reviews can be the focus of PR reviews.
+pub const fn open_review(entry: &ThreadContext) -> Option<&PullRequest> {
+    match &entry.context {
+        Context::PullRequest(pr)
+            if matches!(pr.role, PrRole::Reviewer { .. })
+                && matches!(pr.state, PrState::Open | PrState::Draft) =>
+        {
+            Some(pr)
+        }
+        _ => None,
+    }
+}
+
+/// A review with no other tabs can use the item's title and toolbar for its PR.
+pub const fn single_review(thread: &Thread) -> Option<&PullRequest> {
+    match thread.contexts.as_slice() {
+        [entry] => open_review(entry),
+        _ => None,
+    }
+}
+
+/// Drop a leading ticket label only when the same key appears in the metadata.
+pub fn review_title(pr: &PullRequest) -> &str {
+    pr.ticket
+        .as_ref()
+        .and_then(|key| pr.title.strip_prefix(key.as_str()))
+        .and_then(|rest| rest.strip_prefix(':'))
+        .map(str::trim_start)
+        .filter(|title| !title.is_empty())
+        .unwrap_or(&pr.title)
+}
+
+/// Show the opening paragraph of a review, up to three lines of source text.
+pub fn review_preview(blocks: &[Block]) -> Option<usize> {
+    // GitHub headings are bold lines followed by a gap. Inline code and
+    // links lose the surrounding bold style when parsed as mrkdwn.
+    let mut body = blocks;
+    while let [Block::Line(spans), Block::Gap, rest @ ..] = body
+        && spans.iter().all(|span| match span {
+            Span::Text { style, .. } => style.bold,
+            _ => true,
+        })
+    {
+        body = rest;
+    }
+    let lines = body
+        .iter()
+        .take(3)
+        .take_while(|block| !matches!(block, Block::Gap))
+        .count();
+    let end = blocks
+        .len()
+        .saturating_sub(body.len())
+        .saturating_add(lines);
+    (end > 0 && end < blocks.len()).then_some(end)
 }
 
 /// Lines a description may run to before it folds.
@@ -2567,8 +2626,8 @@ mod tests {
         let mut thread = fixture("Payment holds API");
         let all = tabs(&thread);
         let pr_tab = assert_some!(all.get(1)).key.clone();
-        assert_eq!(active_tab(&thread, &all, Some(&pr_tab)), 1);
-        assert_eq!(active_tab(&thread, &all, Some("pr:gone#1")), 0);
+        assert_eq!(active_tab(&thread, &all, Some(&pr_tab), false), 1);
+        assert_eq!(active_tab(&thread, &all, Some("pr:gone#1"), false), 0);
 
         // Without its one-click fixes, the ticket waits on others and the
         // pull request is the user's move.
@@ -2576,7 +2635,7 @@ mod tests {
         if let Some(ticket) = thread.contexts.first_mut() {
             ticket.turn = Turn::Theirs;
         }
-        assert_eq!(active_tab(&thread, &tabs(&thread), None), 1);
+        assert_eq!(active_tab(&thread, &tabs(&thread), None, false), 1);
     }
 
     #[rstest]
@@ -2654,6 +2713,16 @@ mod tests {
     #[case::elsewhere("KYC", false)]
     fn search_matches_titles_keys_people_and_text(#[case] query: &str, #[case] expected: bool) {
         assert_eq!(matches(&fixture("Payment holds API"), query), expected);
+    }
+
+    #[rstest]
+    #[case::inline_code("*Changes to `api`*")]
+    #[case::link("*<https://example.com/ORB-2184|ORB-2184>*")]
+    #[case::stacked("*Summary*\n\n*Why*")]
+    fn review_preview_includes_the_paragraph_after_headings(#[case] heading: &str) {
+        let opening = format!("{heading}\n\nKeeps contacts on edits.");
+        let blocks = mrkdwn::parse(&format!("{opening}\n\nMore details."));
+        assert_eq!(review_preview(&blocks), Some(mrkdwn::parse(&opening).len()));
     }
 
     #[rstest]

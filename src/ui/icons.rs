@@ -16,6 +16,7 @@ pub enum Glyph {
     Hourglass,
     Check,
     ChevronRight,
+    More,
     Search,
     Refresh,
     Undo,
@@ -175,6 +176,9 @@ fn shape(glyph: Glyph) -> Element {
 /// The sidebar toggles', the navigator's, and Needs attention's glyphs
 fn navigator_shape(glyph: Glyph) -> Element {
     match glyph {
+        Glyph::More => rsx! {
+            path { d: "M5 12h.01M12 12h.01M19 12h.01", stroke_width: "3.5" }
+        },
         Glyph::PanelLeft => rsx! {
             rect {
                 x: "3",
