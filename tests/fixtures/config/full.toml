@@ -19,6 +19,7 @@ api_base = "https://chat.example.test/api"
 user_id = "W9876543210"
 review_channel_id = "G0123456789"
 lookback_days = 2
+excluded_channels = ["#fun", "C0INTERNAL"]
 
 [workflow]
 review_status = "Peer review"

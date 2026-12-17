@@ -304,6 +304,8 @@ struct Slack {
     user_id: Option<String>,
     review_channel_id: Option<String>,
     lookback_days: Option<u32>,
+    #[serde(default)]
+    excluded_channels: Vec<String>,
 }
 
 impl Slack {
@@ -340,11 +342,26 @@ impl Slack {
             "slack.lookback_days",
             self.lookback_days.unwrap_or(SLACK_LOOKBACK_DAYS),
         ));
+        let excluded_channels = self
+            .excluded_channels
+            .iter()
+            .map(|channel| channel.trim().trim_start_matches('#').to_owned())
+            .collect::<Vec<_>>();
+        if excluded_channels
+            .iter()
+            .any(|channel| channel.is_empty() || channel.contains(char::is_whitespace))
+        {
+            checks.invalid(
+                "slack.excluded_channels",
+                "expected channel names or IDs without spaces",
+            );
+        }
         Some(SlackConfig {
             api_base: api_base?,
             user_id: user_id?,
             review_channel_id: review_channel_id?,
             lookback_days: lookback_days?,
+            excluded_channels,
         })
     }
 }

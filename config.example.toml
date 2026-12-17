@@ -35,6 +35,10 @@ api_base = "https://slack.com/api" # Default
 user_id = "U0123456789" # Required
 review_channel_id = "C0987654321" # Required
 lookback_days = 7 # Positive integer, defaults to 7
+# Channels whose messages stay out of tocca, by name or ID. A name stops
+# matching when the channel is renamed. Pull requests posted to the review
+# channel are still tracked when it is listed here. Defaults to an empty list.
+# excluded_channels = ["fun", "random"]
 
 [workflow]
 review_status = "In review" # Default

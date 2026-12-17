@@ -387,6 +387,7 @@ fn slack_source(http: Client, config: &Config, token: &SecretToken) -> SlackSour
         user_id,
         review_channel_id,
         lookback_days,
+        excluded_channels,
     } = &config.slack;
     let lookback = Duration::from_hours(u64::from(*lookback_days).saturating_mul(24));
     let client = SlackClient::with_http_client(
@@ -396,7 +397,8 @@ fn slack_source(http: Client, config: &Config, token: &SecretToken) -> SlackSour
         user_id.clone(),
         config.jira.project_prefixes.clone(),
         lookback,
-    );
+    )
+    .excluding(excluded_channels.clone());
     SlackSource::new(client, review_channel_id.clone())
 }
 

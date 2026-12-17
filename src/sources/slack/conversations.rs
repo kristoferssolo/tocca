@@ -45,6 +45,21 @@ impl Conversation {
         self.is_im || self.is_mpim
     }
 
+    /// Whether it is a channel that `channels` lists by name or id. DMs and
+    /// group DMs never are.
+    pub fn is_listed_in(&self, channels: &[String]) -> bool {
+        if self.is_direct() {
+            return false;
+        }
+        let name = self.name.as_deref().map(str::to_lowercase);
+        channels.iter().any(|channel| {
+            self.id.eq_ignore_ascii_case(channel)
+                || name
+                    .as_ref()
+                    .is_some_and(|name| *name == channel.to_lowercase())
+        })
+    }
+
     /// The name to show: the channel name, the group DM's handles, or, for a
     /// DM, `other_person` when the caller resolved it.
     pub fn display_name(&self, other_person: Option<String>) -> String {
@@ -101,6 +116,25 @@ mod tests {
         let (conversations, cursor) = page.into_parts();
         assert_eq!(cursor.as_deref(), Some("dGVhbTpDMEdST1VQ"));
         conversations
+    }
+
+    #[rstest]
+    #[case::name(&["Proj-Billing"], &["C0BILLING"])]
+    #[case::private_channel_id(&["G0INFRA"], &["G0INFRA"])]
+    #[case::part_of_a_name(&["billing", "infra"], &[])]
+    #[case::direct_messages(&["D0ADA", "C0MPDM", "mpdm-ada--lin--sam-1"], &[])]
+    fn only_channels_are_listed_by_name_or_id(
+        #[case] channels: &[&str],
+        #[case] expected: &[&str],
+    ) {
+        let channels = channels.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let conversations = conversations();
+        let listed = conversations
+            .iter()
+            .filter(|conversation| conversation.is_listed_in(&channels))
+            .map(|conversation| conversation.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(listed, expected);
     }
 
     #[test]

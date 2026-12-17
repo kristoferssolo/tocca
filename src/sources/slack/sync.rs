@@ -241,6 +241,40 @@ mod tests {
     }
 
     #[rstest]
+    #[tokio::test]
+    async fn an_excluded_review_channel_still_records_review_posts(
+        #[future(awt)] server: MockServer,
+    ) {
+        Mock::given(path("/api/users.conversations"))
+            .respond_with(ok_json(&json!({ "ok": true, "channels": [
+                { "id": "C0FUN", "name": "fun" },
+                { "id": REVIEW, "name": "code-reviews" },
+            ] })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/conversations.history"))
+            .and(query_param("channel", "C0FUN"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let mut posts = fixture_json("history_review_page_1.json");
+        posts["messages"][0]["user"] = json!(ME);
+        posts["response_metadata"] = json!(null);
+        review_history()
+            .respond_with(ok_json(&posts))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client(&server).excluding(vec!["fun".to_owned(), REVIEW.to_owned()]);
+
+        let fetch = assert_ok!(ContextSource::fetch(&SlackSource::new(client, REVIEW)).await);
+
+        assert_eq!(fetch.contexts, []);
+        assert_eq!(fetch.shared_prs.len(), 3);
+    }
+
+    #[rstest]
     #[case::cached(
         Some("DEMO-60: Map pre-offer status"),
         Some("https://github.com/northwind/billing-api/pull/400/files"),

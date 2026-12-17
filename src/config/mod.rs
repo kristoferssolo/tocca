@@ -73,6 +73,9 @@ pub struct SlackConfig {
     pub user_id: String,
     pub review_channel_id: String,
     pub lookback_days: u32,
+    /// Names without `#`, or ids, of channels whose messages stay out of the
+    /// inbox
+    pub excluded_channels: Vec<String>,
 }
 
 /// When threads settle without the user marking them
@@ -254,6 +257,7 @@ mod tests {
         assert_eq!(config.slack.user_id, "W9876543210");
         assert_eq!(config.slack.review_channel_id, "G0123456789");
         assert_eq!(config.slack.lookback_days, 2);
+        assert_eq!(config.slack.excluded_channels, ["fun", "C0INTERNAL"]);
         assert_eq!(config.workflow.review_status, "Peer review");
         assert_eq!(config.workflow.after_merge_status, "Verify");
         assert_eq!(config.staging_workflow.as_deref(), Some("main.yml"));
@@ -285,6 +289,7 @@ mod tests {
         assert_eq!(config.github.merged_within_days, 14);
         assert_eq!(config.slack.api_base.as_str(), "https://slack.com/api");
         assert_eq!(config.slack.lookback_days, 7);
+        assert_eq!(config.slack.excluded_channels, Vec::<String>::new());
         assert_eq!(config.workflow, WorkflowConfig::default());
         assert_eq!(config.staging_workflow, None);
         assert_eq!(config.auto_settle, AutoSettleConfig { on_merge: true });
