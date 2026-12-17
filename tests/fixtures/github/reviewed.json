@@ -54,6 +54,13 @@
           "reviewDecision": "APPROVED",
           "statusCheckRollup": {
             "state": "SUCCESS"
+          },
+          "myVerdict": {
+            "nodes": [
+              {
+                "state": "APPROVED"
+              }
+            ]
           }
         }
       ]

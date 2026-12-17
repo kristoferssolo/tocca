@@ -538,6 +538,10 @@ pub struct PullRequest {
     /// request, with or without comments. `None` for others' pull requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_at: Option<Timestamp>,
+    /// The user approved this pull request of someone else's, and the approval
+    /// was not dismissed.
+    #[serde(default)]
+    pub approved_by_me: bool,
     /// The ticket named in the branch or title, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<TicketKey>,
@@ -554,6 +558,19 @@ pub struct PullRequest {
     pub base_branch: String,
     #[serde(default)]
     pub staging: Staging,
+}
+
+impl PullRequest {
+    /// Whether the user still has to review this open or draft pull request:
+    /// they have not approved it, or were asked to review it again since.
+    #[must_use]
+    pub const fn awaits_my_review(&self) -> bool {
+        matches!(self.state, PrState::Open | PrState::Draft)
+            && match self.role {
+                PrRole::Author => false,
+                PrRole::Reviewer { requested } => requested || !self.approved_by_me,
+            }
+    }
 }
 
 /// Reads the repository and number from a GitHub pull request URL, including
