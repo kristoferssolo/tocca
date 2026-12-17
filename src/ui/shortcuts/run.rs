@@ -97,6 +97,10 @@ impl AppState {
             Command::Undo => self.undo(),
             Command::Refresh => self.refresh(),
             Command::DraftStandup => self.draft_standup(),
+            Command::SaveStandup => self.save_standup(),
+            Command::CopyStandup => self.copy_standup(),
+            Command::RedraftStandup => self.redraft_open_standup(),
+            Command::CloseStandup => self.close_standup(),
             _ => self.run_on_item(command, on),
         }
     }

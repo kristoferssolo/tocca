@@ -50,6 +50,10 @@ a new one. Changes save at once in the webview's storage, not in `config.toml`.
 Keys without Cmd (Ctrl on Linux) do nothing while you type in a field, and keys
 the system or focus needs, such as Cmd+Q, Tab, and Enter, cannot be assigned.
 
+While a standup draft is open, Cmd+S saves it, Cmd+Shift+C copies it,
+Cmd+Shift+D drafts it again, and Cmd+Shift+X closes it, also while you type in
+it. Opening the draft has no key until you set one.
+
 ### Logs
 
 When a source stops syncing, syncs slowly, or never starts, look in
