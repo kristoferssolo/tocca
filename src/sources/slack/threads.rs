@@ -146,6 +146,8 @@ impl SlackClient {
     ///   messages that name no work join the messages naming none that they
     ///   answer, and nothing else.
     ///
+    /// Channels passed to [`Self::excluding`] are left out.
+    ///
     /// Each thread's `thread_ts` and permalink are those of its first
     /// message, so it keeps its identity across syncs. It keeps its most
     /// recent messages after the first, oldest first, and its ticket is the
@@ -199,7 +201,12 @@ impl SlackClient {
         let projects = self.project_prefixes();
         let mut threads = Vec::new();
         let mut shared = None;
-        for conversation in &conversations {
+        // An excluded review channel is still read for its posts, through the
+        // caller's fallback for a channel not listed here.
+        let included = conversations
+            .iter()
+            .filter(|conversation| !conversation.is_listed_in(&self.excluded_channels));
+        for conversation in included {
             let history = match self.history(&conversation.id, oldest).await {
                 Ok(history) => history,
                 Err(error) if unreadable(&error) => {

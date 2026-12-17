@@ -14,7 +14,8 @@
 //! - `auth.test` checks the token in Settings: no scope.
 //!
 //! A sync makes one `users.conversations` call per 200 conversations and one
-//! `conversations.history` call per conversation, which dominates the count.
+//! `conversations.history` call per conversation that is not excluded, which
+//! dominates the count.
 //! Replies, names, and permalinks are read only for threads that involve the
 //! user, and names and permalinks are cached for the life of the client.
 
@@ -83,6 +84,8 @@ pub struct SlackClient {
     /// Jira project prefixes for [`crate::domain::TicketKey::find_in`].
     projects: Vec<String>,
     lookback: Duration,
+    /// Names or ids of channels whose threads are not read.
+    excluded_channels: Vec<String>,
     /// Display names by user id.
     names: Mutex<HashMap<String, String>>,
     /// Permalinks by channel id and message `ts`, which never change.
@@ -140,9 +143,18 @@ impl SlackClient {
             user_id: user_id.into(),
             projects,
             lookback,
+            excluded_channels: Vec::new(),
             names: Mutex::default(),
             permalinks: Mutex::default(),
         }
+    }
+
+    /// Leaves the channels with these names or ids out of [`Self::threads`],
+    /// in any case. DMs and group DMs cannot be left out.
+    #[must_use]
+    pub fn excluding(mut self, channels: Vec<String>) -> Self {
+        self.excluded_channels = channels;
+        self
     }
 
     /// The user name and id the token signs in as, through `auth.test`

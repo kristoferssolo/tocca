@@ -110,6 +110,7 @@ pub enum Field {
     SlackUserId,
     SlackReviewChannelId,
     SlackLookbackDays,
+    SlackExcludedChannels,
     ReviewStatus,
     AfterMergeStatus,
     StartStatus,
@@ -127,7 +128,7 @@ pub enum Field {
 }
 
 impl Field {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::PollInterval,
         Self::MentionNames,
         Self::DatabasePath,
@@ -143,6 +144,7 @@ impl Field {
         Self::SlackUserId,
         Self::SlackReviewChannelId,
         Self::SlackLookbackDays,
+        Self::SlackExcludedChannels,
         Self::ReviewStatus,
         Self::AfterMergeStatus,
         Self::StartStatus,
@@ -178,6 +180,7 @@ impl Field {
             Self::SlackUserId => "slack.user_id",
             Self::SlackReviewChannelId => "slack.review_channel_id",
             Self::SlackLookbackDays => "slack.lookback_days",
+            Self::SlackExcludedChannels => "slack.excluded_channels",
             Self::ReviewStatus => "workflow.review_status",
             Self::AfterMergeStatus => "workflow.after_merge_status",
             Self::StartStatus => "workflow.start_status",
@@ -217,7 +220,8 @@ impl Field {
             Self::SlackApiBase
             | Self::SlackUserId
             | Self::SlackReviewChannelId
-            | Self::SlackLookbackDays => Section::Slack,
+            | Self::SlackLookbackDays
+            | Self::SlackExcludedChannels => Section::Slack,
             Self::ReviewStatus
             | Self::AfterMergeStatus
             | Self::StartStatus
@@ -263,6 +267,7 @@ impl Field {
             Self::SlackUserId => "User ID",
             Self::SlackReviewChannelId => "Review channel ID",
             Self::SlackLookbackDays => "Lookback",
+            Self::SlackExcludedChannels => "Excluded channels",
             Self::ReviewStatus => "Review status",
             Self::AfterMergeStatus => "After merge status",
             Self::StartStatus => "Start status",
@@ -286,7 +291,9 @@ impl Field {
             | Self::JiraDoneWithinDays
             | Self::GitHubMergedWithinDays
             | Self::SlackLookbackDays => Kind::Number,
-            Self::MentionNames | Self::JiraProjectPrefixes => Kind::List,
+            Self::MentionNames | Self::JiraProjectPrefixes | Self::SlackExcludedChannels => {
+                Kind::List
+            }
             Self::DatabasePath => Kind::ReadOnly,
             Self::AutoSettleOnMerge => Kind::Toggle,
             Self::StandupWeekdays => Kind::Weekdays,
@@ -304,7 +311,7 @@ impl Field {
     pub const fn placeholder(self) -> &'static str {
         match self {
             Self::PollInterval => "300",
-            Self::MentionNames | Self::JiraProjectPrefixes => "None",
+            Self::MentionNames | Self::JiraProjectPrefixes | Self::SlackExcludedChannels => "None",
             Self::DatabasePath if cfg!(target_os = "linux") => "~/.local/share/tocca/tocca.sqlite3",
             Self::DatabasePath => "~/Library/Application Support/tocca/tocca.sqlite3",
             Self::JiraSiteUrl => "https://example.atlassian.net",
@@ -359,6 +366,9 @@ impl Field {
                 Some("Days")
             }
             Self::GitHubApiBase => Some("Without /graphql"),
+            Self::SlackExcludedChannels => {
+                Some("Comma-separated names or IDs to leave out of tocca")
+            }
             Self::StagingWorkflow => {
                 Some("GitHub Actions file that deploys to staging. Moves merged tickets on.")
             }

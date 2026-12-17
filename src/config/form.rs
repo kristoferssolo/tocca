@@ -813,6 +813,11 @@ review_channel_id = \"C0123456789\"
     )]
     #[case::bad_user(Field::SlackUserId, "C0123", "Expected a Slack user ID")]
     #[case::bad_channel(Field::SlackReviewChannelId, "U0123", "Expected a Slack channel ID")]
+    #[case::bad_excluded_channel(
+        Field::SlackExcludedChannels,
+        "fun, team lunch",
+        "Expected channel names or IDs"
+    )]
     #[case::unknown_day(Field::StandupWeekdays, "monday, funday", "Invalid type or value")]
     #[case::duplicate_day(
         Field::StandupWeekdays,
@@ -980,6 +985,7 @@ review_channel_id = \"C0123456789\"
             Field::DatabasePath,
             Field::MentionNames,
             Field::JiraProjectPrefixes,
+            Field::SlackExcludedChannels,
             Field::StagingWorkflow,
             Field::StandupCodexModel,
         ];
