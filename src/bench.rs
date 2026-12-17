@@ -65,6 +65,7 @@ pub fn pull_request(repo: &str, idx: u64, comments: u32, at: Timestamp) -> PullR
         review: ReviewDecision::Pending,
         unanswered,
         reviewed_at: None,
+        approved_by_me: false,
         ticket: TicketKey::parse(&format!("OPS-{idx}")),
         updated_at: at,
         merged_at: None,

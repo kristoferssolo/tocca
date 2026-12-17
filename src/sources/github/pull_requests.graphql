@@ -1,4 +1,4 @@
-query SearchPullRequests($query: String!, $cursor: String, $includeThreads: Boolean!) {
+query SearchPullRequests($query: String!, $cursor: String, $login: String!, $includeThreads: Boolean!) {
   search(type: ISSUE, query: $query, first: 50, after: $cursor) {
     issueCount
     pageInfo {
@@ -40,6 +40,12 @@ query SearchPullRequests($query: String!, $cursor: String, $includeThreads: Bool
               ...ActorIdentity
             }
             submittedAt
+          }
+        }
+        myVerdict: reviews(last: 1, author: $login, states: [APPROVED, CHANGES_REQUESTED, DISMISSED])
+          @skip(if: $includeThreads) {
+          nodes {
+            state
           }
         }
       }

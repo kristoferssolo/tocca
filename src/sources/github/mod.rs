@@ -328,6 +328,7 @@ impl GitHubClient {
                     SearchVariables {
                         query: &query,
                         cursor: cursor.as_deref(),
+                        login: &self.login,
                         include_threads: matches!(search, Search::Authored | Search::Merged { .. }),
                     },
                 )
@@ -522,7 +523,12 @@ mod tests {
         mount_request(
             server,
             "SearchPullRequests",
-            json!({"query": query, "cursor": cursor, "includeThreads": include_threads}),
+            json!({
+                "query": query,
+                "cursor": cursor,
+                "login": "fern-owl",
+                "includeThreads": include_threads,
+            }),
             response,
         )
         .await;
@@ -635,6 +641,12 @@ mod tests {
                 ),
             ],
         );
+        let approved_by_me = pull_requests
+            .iter()
+            .filter(|pr| pr.approved_by_me)
+            .map(|pr| pr.number)
+            .collect::<Vec<_>>();
+        assert_eq!(approved_by_me, [43]);
         let unanswered = pull_requests[0]
             .unanswered
             .iter()

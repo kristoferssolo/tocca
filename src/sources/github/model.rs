@@ -17,6 +17,9 @@ pub struct PullRequestNode {
     pub review_threads: Option<Page<ReviewThread>>,
     /// Each reviewer's latest review, fetched with the review threads
     latest_reviews: Option<ReviewConnection>,
+    /// The user's latest review that was not only a comment, fetched for
+    /// others' pull requests
+    my_verdict: Option<VerdictConnection>,
     repository: Repository,
     number: u64,
     title: String,
@@ -67,6 +70,13 @@ impl PullRequestNode {
             Some(Decision::ChangesRequested) => ReviewDecision::ChangesRequested,
             Some(Decision::ReviewRequired) | None => ReviewDecision::Pending,
         };
+        let approved_by_me = self
+            .my_verdict
+            .and_then(|reviews| reviews.nodes)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|review| review.state == VerdictState::Approved);
         let ticket = TicketKey::find_in(&self.head_ref_name, ticket_projects)
             .or_else(|| TicketKey::find_in(&self.title, ticket_projects));
         let (unanswered, reviewed_at) = if role == PrRole::Author {
@@ -106,6 +116,7 @@ impl PullRequestNode {
             review,
             unanswered,
             reviewed_at,
+            approved_by_me,
             ticket,
             updated_at: self.updated_at,
             merged_at: self.merged_at,
@@ -294,6 +305,24 @@ struct Review {
     author: Option<Actor>,
     /// `None` while the review is pending
     submitted_at: Option<Timestamp>,
+}
+
+#[derive(Deserialize)]
+struct VerdictConnection {
+    nodes: Option<Vec<Option<Verdict>>>,
+}
+
+#[derive(Deserialize)]
+struct Verdict {
+    state: VerdictState,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum VerdictState {
+    Approved,
+    ChangesRequested,
+    Dismissed,
 }
 
 #[derive(Deserialize)]

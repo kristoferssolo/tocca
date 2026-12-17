@@ -212,6 +212,7 @@ pub fn pull_request(
         review: ReviewDecision::Pending,
         unanswered: Vec::new(),
         reviewed_at: None,
+        approved_by_me: false,
         ticket: None,
         updated_at,
         merged_at: None,

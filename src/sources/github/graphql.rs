@@ -177,6 +177,7 @@ struct Request<'a, V> {
 pub struct SearchVariables<'a> {
     pub query: &'a str,
     pub cursor: Option<&'a str>,
+    pub login: &'a str,
     pub include_threads: bool,
 }
 

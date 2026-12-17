@@ -555,8 +555,9 @@ pub struct Groups {
     pub settled: Vec<Arc<Thread>>,
     /// Unread threads in any state, most recently updated first.
     pub unread: Vec<Arc<Thread>>,
-    /// Threads that are not settled with an open or draft pull request the
-    /// user reviews, most recently updated first.
+    /// Threads that are not settled with a pull request that
+    /// [awaits the user's review](PullRequest::awaits_my_review), most
+    /// recently updated first.
     pub reviews: Vec<Arc<Thread>>,
     /// Threads that are not settled with an open or draft pull request of
     /// the user's own, most recently updated first.
@@ -655,19 +656,16 @@ impl Groups {
     }
 }
 
-/// Whether `thread` has open or draft pull requests the user reviews or authored.
+/// Whether `thread` has pull requests that await the user's review, and open
+/// or draft ones the user authored.
 fn open_pull_request_roles(thread: &Thread) -> (bool, bool) {
     let mut review = false;
     let mut mine = false;
     for context in &thread.contexts {
-        if let Context::PullRequest(pr) = &context.context
-            && matches!(pr.state, PrState::Open | PrState::Draft)
-        {
-            if matches!(pr.role, PrRole::Author) {
-                mine = true;
-            } else {
-                review = true;
-            }
+        if let Context::PullRequest(pr) = &context.context {
+            review |= pr.awaits_my_review();
+            mine |= matches!(pr.role, PrRole::Author)
+                && matches!(pr.state, PrState::Open | PrState::Draft);
             if review && mine {
                 break;
             }
@@ -1500,7 +1498,8 @@ fn channel_label(slack: &SlackThread) -> String {
 }
 
 /// The tab an expanded item shows: the one the user chose, while it still
-/// exists. PR reviews prefers an open review, then the most actionable tab.
+/// exists. PR reviews prefers a review still to give, then the most actionable
+/// tab.
 #[must_use]
 pub fn active_tab(thread: &Thread, tabs: &[Tab], chosen: Option<&str>, reviews: bool) -> usize {
     if let Some(index) = chosen.and_then(|key| tabs.iter().position(|tab| tab.key == key)) {
@@ -1518,7 +1517,8 @@ pub fn active_tab(thread: &Thread, tabs: &[Tab], chosen: Option<&str>, reviews: 
                 Turn::Done => 4,
             }
         };
-        Some((reviews && open_review(context).is_none(), priority))
+        let awaits_review = open_review(context).is_some_and(PullRequest::awaits_my_review);
+        Some((reviews && !awaits_review, priority))
     };
     tabs.iter()
         .enumerate()
@@ -3090,6 +3090,26 @@ mod tests {
                 "{section:?}"
             );
         }
+    }
+
+    #[rstest]
+    #[case::not_approved(false, false, true)]
+    #[case::approved(false, true, false)]
+    #[case::requested_again(true, true, true)]
+    fn pr_reviews_drops_a_pull_request_once_the_user_approves_it(
+        #[case] requested: bool,
+        #[case] approved_by_me: bool,
+        #[case] listed: bool,
+    ) {
+        let mut thread = fixture("Template locale fallback");
+        let Context::PullRequest(pr) = &mut thread.contexts[0].context else {
+            panic!("expected a review");
+        };
+        pr.role = PrRole::Reviewer { requested };
+        pr.approved_by_me = approved_by_me;
+        let groups = Groups::of(&[Arc::new(thread)]);
+        assert_eq!(groups.reviews.len(), usize::from(listed));
+        assert_eq!(groups.waiting.len(), 1, "it still waits on its author");
     }
 
     #[test]
