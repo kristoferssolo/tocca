@@ -46,10 +46,10 @@
 //! until someone else writes there after it was set or its derived turn
 //! changes. A thread with an ask and nothing that is the user's move is to do.
 //!
-//! A ticket is past review in the after-merge status, or once one of its
-//! authored PRs has merged and it is in progress in a status that is neither
-//! the start nor the review status, such as `Ready for production`. tocca never
-//! moves such a ticket.
+//! A ticket in a thread with an authored PR is past review in the after-merge
+//! status, or once one of those PRs has merged and it is in progress in a
+//! status that is neither the start nor the review status, such as `Ready for
+//! production`. tocca never moves such a ticket.
 //!
 //! An open, non-draft authored PR can prompt a share to the review channel and,
 //! unless the ticket is past review, a ticket transition to the review status.
@@ -63,8 +63,8 @@
 //! attempt covers a failed automatic move and a ticket sent back from QA.
 //! A manual status fix makes the ticket the user's move, and any action makes
 //! the thread the user's move. Automatic transitions are neither. A ticket
-//! past review that has an authored PR, or one waiting on staging or an
-//! automatic move, is someone else's move.
+//! past review, or one waiting on staging or an automatic move, is someone
+//! else's move.
 //!
 //! With auto-settle on merge, a thread whose authored PRs have all merged or
 //! closed, with at least one merged, counts as settled at the latest merge
@@ -172,12 +172,13 @@ impl Default for WorkflowConfig {
 }
 
 impl WorkflowConfig {
-    /// Whether `ticket` has moved past review: it is in the after-merge
-    /// status, or one of its pull requests merged and it is in progress in a
-    /// status not configured here, such as `Ready for production`
-    fn is_past_review(&self, ticket: &Ticket, any_merged: bool) -> bool {
-        same_status(&ticket.status, &self.after_merge_status)
-            || any_merged
+    /// Whether `ticket`, in a thread with the `authored` pull requests, has
+    /// moved past review: it is in the after-merge status, or one of them
+    /// merged and it is in progress in a status not configured here, such as
+    /// `Ready for production`
+    fn is_past_review(&self, ticket: &Ticket, authored: &AuthoredPrSummary) -> bool {
+        authored.any() && same_status(&ticket.status, &self.after_merge_status)
+            || authored.any_merged()
                 && ticket.category == StatusCategory::InProgress
                 && !same_status(&ticket.status, &self.start_status)
                 && !same_status(&ticket.status, &self.review_status)
@@ -360,6 +361,9 @@ fn build_thread(
     for &context in contexts {
         let own_step = match context {
             Context::Ticket(this) if ticket.is_some_and(|ticket| ticket.key == this.key) => &step,
+            Context::Ticket(this) if input.workflow.is_past_review(this, &authored) => {
+                &TicketStep::Waiting
+            }
             _ => &TicketStep::None,
         };
         let auto = context_turn(context, &id, authored.has_open_pr(), own_step, done_tickets);
@@ -911,7 +915,7 @@ fn ticket_step(ticket: &Ticket, authored: &AuthoredPrSummary, input: &Input<'_>)
         return TicketStep::None;
     }
     // A ticket already past review never moves back
-    if workflow.is_past_review(ticket, authored.any_merged()) {
+    if workflow.is_past_review(ticket, authored) {
         return TicketStep::Waiting;
     }
     if ticket.category == StatusCategory::InProgress
@@ -1520,7 +1524,8 @@ mod tests {
         })
     }
 
-    /// Builds the TWR-17 thread with every authored PR already shared
+    /// Builds the TWR-17 thread with every authored PR already shared and any
+    /// other ticket moved into it
     fn ticket_thread(
         contexts: &[Context],
         mark: Option<Mark>,
@@ -1541,6 +1546,18 @@ mod tests {
                 _ => None,
             })
             .collect();
+        let placements = contexts
+            .iter()
+            .filter(|context| matches!(context, Context::Ticket(ticket) if ticket.key != key))
+            .map(|context| {
+                let target = Some(ThreadId::for_ticket(&key));
+                let placement = Placement {
+                    target,
+                    added_at: None,
+                };
+                (context.key(), placement)
+            })
+            .collect();
         let threads = build_threads(
             &Input {
                 contexts,
@@ -1552,7 +1569,7 @@ mod tests {
                 workflow: &WorkflowConfig::default(),
                 auto_transitions: &auto_transitions,
                 auto_settle_on_merge: on_merge,
-                placements: &HashMap::new(),
+                placements: &placements,
                 reads: &ReadState::default(),
             },
             time(20),
@@ -1939,6 +1956,34 @@ mod tests {
         let thread = ticket_thread(&[asked, updated], Some(settled), None, false);
         assert_eq!(thread.state, expected);
         assert_eq!(thread.contexts[0].ask, None);
+    }
+
+    #[rstest]
+    #[case::in_qa("QA", Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
+    #[case::past_qa("Ready for production", Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
+    #[case::sent_back("In progress", Turn::Mine, ThreadState::Inbox)]
+    fn a_second_ticket_past_review_keeps_its_item_settled(
+        #[case] status: &str,
+        #[case] expected_turn: Turn,
+        #[case] expected_state: ThreadState,
+    ) {
+        let second = builders::ticket(
+            &assert_some!(TicketKey::parse("TWR-18")),
+            "Paint the tower",
+            (status, StatusCategory::InProgress),
+            time(MERGED_AT + 6),
+        );
+        let contexts = [
+            ticket(&tower_key(), "Done", StatusCategory::Done),
+            merged_pr(1, Staging::Deployed),
+            second.clone(),
+        ];
+        let thread = ticket_thread(&contexts, None, None, true);
+        let entry = assert_some!(thread.contexts.iter().find(|entry| entry.context == second));
+        assert_eq!(entry.turn, expected_turn);
+        assert_eq!(thread.state, expected_state);
+        assert_eq!(thread.actions, []);
+        assert_eq!(thread.automatic, []);
     }
 
     #[rstest]
