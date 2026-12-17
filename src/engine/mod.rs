@@ -71,11 +71,12 @@
 //! unless it offers an action, has an active snooze, or has a later settled
 //! mark.
 //!
-//! An active snooze takes precedence. A settled mark survives until newer
-//! activity makes the thread the user's move or a new ask. After the user
-//! settles an item or marks a Slack channel conversation done, replies in
-//! the dismissed conversations stay quiet until someone directly mentions
-//! the user. DMs and automatic settlement still follow ordinary replies.
+//! An active snooze takes precedence. A settled mark survives until a
+//! newer ask, newer activity in a context that is the user's move, or any newer
+//! activity while the thread offers an action. A ticket that moves on does not
+//! bring back an older ask. After the user settles an item or marks a Slack
+//! channel conversation done, replies in the dismissed conversations stay quiet
+//! until someone directly mentions the user. DMs and automatic settlement still follow ordinary replies.
 //! Otherwise, actionable threads are in the inbox, threads whose only open
 //! asks are new are to do, all-done threads are settled, and the rest are
 //! waiting. A ticket the user marked done that Jira has not closed keeps
@@ -344,15 +345,7 @@ fn build_thread(
     now: Timestamp,
     key_buf: &mut String,
 ) -> Thread {
-    let tickets = || {
-        contexts.iter().filter_map(|context| match context {
-            Context::Ticket(ticket) => Some(ticket),
-            _ => None,
-        })
-    };
-    let ticket = tickets()
-        .find(|ticket| id.as_str().strip_prefix("ticket:") == Some(ticket.key.as_str()))
-        .or_else(|| tickets().next());
+    let ticket = leading_ticket(&id, contexts);
     let authored = AuthoredPrSummary::of(contexts);
     let step = ticket
         .filter(|ticket| !ticket.not_mine)
@@ -363,6 +356,7 @@ fn build_thread(
     let mut thread_contexts = Vec::with_capacity(contexts.len());
     let mut latest_others: Option<Timestamp> = None;
     let mut latest_active: Option<Timestamp> = None;
+    let mut latest_call: Option<Timestamp> = None;
     for &context in contexts {
         let own_step = match context {
             Context::Ticket(this) if ticket.is_some_and(|ticket| ticket.key == this.key) => &step,
@@ -374,7 +368,8 @@ fn build_thread(
         latest_others = latest_others.max(activity.others);
         let mark = mark.filter(|mark| holds_at(context, auto, mark, activity.incoming));
         let quiet_since = quiet_channel_since(context, stored, mark);
-        latest_active = latest_active.max(context_active_at(context, quiet_since));
+        let context_active = context_active_at(context, quiet_since);
+        latest_active = latest_active.max(context_active);
         let turn = if quiet_since.is_some() {
             activity.others = None;
             Turn::Done
@@ -382,6 +377,7 @@ fn build_thread(
             auto
         };
         let mut thread_context = with_mark(context, turn, mark, placement);
+        latest_call = latest_call.max(called_at(&thread_context, context_active));
         thread_context.unread = unread_since(
             context,
             thread_context.ask,
@@ -411,7 +407,14 @@ fn build_thread(
         .filter(|_| input.auto_settle_on_merge && authored.all_finished() && actions.is_empty());
     let mark = with_merge_settle(stored, settled_on_merge, now);
     let active_at = latest_active.unwrap_or(updated_at);
-    let derived = thread_state(&thread_contexts, &actions, mark, active_at, now);
+    let derived = thread_state(
+        &thread_contexts,
+        &actions,
+        mark,
+        active_at,
+        latest_call,
+        now,
+    );
     let wait = input.waits.get(&id).filter(|_| stored.is_none());
     let (state, waiting) = with_wait(
         derived,
@@ -439,6 +442,19 @@ fn build_thread(
         asked,
         updated_at,
     }
+}
+
+/// The ticket the thread `id` is named after, or else the first one
+fn leading_ticket<'a>(id: &ThreadId, contexts: &[&'a Context]) -> Option<&'a Ticket> {
+    let tickets = || {
+        contexts.iter().filter_map(|context| match context {
+            Context::Ticket(ticket) => Some(ticket),
+            _ => None,
+        })
+    };
+    tickets()
+        .find(|ticket| id.as_str().strip_prefix("ticket:") == Some(ticket.key.as_str()))
+        .or_else(|| tickets().next())
 }
 
 fn lookup_context_state<'a>(
@@ -947,11 +963,23 @@ fn share_for_review(
     })
 }
 
+/// When `context`, last active at `active_at`, last called for the user
+fn called_at(context: &ThreadContext, active_at: Option<Timestamp>) -> Option<Timestamp> {
+    if context.turn == Turn::Mine {
+        active_at
+    } else {
+        context.ask
+    }
+}
+
+/// `latest_call` is the latest [`called_at`] among `contexts`. Only that
+/// reopens a settled thread without actions, so a ticket that moves on does not.
 fn thread_state(
     contexts: &[ThreadContext],
     actions: &[Action],
     mark: Option<Mark>,
     active_at: Timestamp,
+    latest_call: Option<Timestamp>,
     now: Timestamp,
 ) -> ThreadState {
     let mut is_my_move = !actions.is_empty();
@@ -965,9 +993,15 @@ fn thread_state(
             && matches!(&context.context, Context::Ticket(ticket) if ticket.category != StatusCategory::Done);
         all_done &= context.turn == Turn::Done && !still_open;
     }
+    // An action comes from the whole thread, so any activity can reopen it
+    let reopened_at = if actions.is_empty() {
+        latest_call
+    } else {
+        Some(active_at)
+    };
     match mark {
         Some(Mark::Snoozed { until }) if until > now => return ThreadState::Snoozed { until },
-        Some(Mark::Settled { at }) if active_at <= at || !(is_my_move || is_new) => {
+        Some(Mark::Settled { at }) if reopened_at.is_none_or(|reopened_at| reopened_at <= at) => {
             return ThreadState::Settled { at };
         }
         _ => {}
@@ -1905,6 +1939,44 @@ mod tests {
         let thread = ticket_thread(&[asked, updated], Some(settled), None, false);
         assert_eq!(thread.state, expected);
         assert_eq!(thread.contexts[0].ask, None);
+    }
+
+    #[rstest]
+    #[case::in_progress("Ready for production", StatusCategory::InProgress)]
+    #[case::done("Production", StatusCategory::Done)]
+    fn a_ticket_move_does_not_revive_asks_settled_before_it(
+        #[case] status: &str,
+        #[case] category: StatusCategory,
+        #[values(9, 13)] asked_at: i64,
+        #[values(false, true)] in_ticket: bool,
+    ) {
+        let mut moved = builders::ticket(
+            &tower_key(),
+            "Build a tower",
+            (status, category),
+            time(MERGED_AT + 6),
+        );
+        let mut contexts = vec![merged_pr(1, Staging::Deployed)];
+        if in_ticket {
+            let Context::Ticket(ticket) = &mut moved else {
+                panic!("expected a ticket");
+            };
+            ticket.discussion.comments = vec![said(false, asked_at, true)];
+        } else {
+            contexts.push(dm("1.0", asked_at, Some("TWR-17")));
+        }
+        contexts.push(moved);
+
+        let thread = ticket_thread(&contexts, None, None, true);
+        let expected = if asked_at > MERGED_AT {
+            ThreadState::Todo
+        } else {
+            ThreadState::Settled {
+                at: time(MERGED_AT),
+            }
+        };
+        assert_eq!(thread.state, expected);
+        assert_eq!(thread.automatic, []);
     }
 
     #[test]
