@@ -46,31 +46,37 @@
 //! until someone else writes there after it was set or its derived turn
 //! changes. A thread with an ask and nothing that is the user's move is to do.
 //!
+//! A ticket in a thread with an authored PR is past review in the after-merge
+//! status, or once one of those PRs has merged and it is in progress in a
+//! status that is neither the start nor the review status, such as `Ready for
+//! production`. tocca never moves such a ticket.
+//!
 //! An open, non-draft authored PR can prompt a share to the review channel and,
-//! unless the ticket is in the after-merge status, a ticket transition to the
-//! review status. Open authored PRs stacked on one another's branches share as
-//! one stack from every thread that holds a member, until any member is shared;
-//! after that, the rest share one by one. A ticket that is not done and not in
-//! the after-merge status moves there once all its authored PRs have merged.
+//! unless the ticket is past review, a ticket transition to the review status.
+//! Open authored PRs stacked on one another's branches share as one stack from
+//! every thread that holds a member, until any member is shared; after that,
+//! the rest share one by one. A ticket that is not done and not past review
+//! moves to the after-merge status once all its authored PRs have merged.
 //! While any of those PRs waits for staging, nothing is offered. Once at least
 //! one has reached staging and no attempt was recorded for the latest merge,
 //! the transition is automatic; otherwise it is a manual action. A recorded
 //! attempt covers a failed automatic move and a ticket sent back from QA.
 //! A manual status fix makes the ticket the user's move, and any action makes
-//! the thread the user's move. Automatic transitions are neither. A ticket in
-//! the after-merge status with all authored PRs merged, or waiting on staging
-//! or an automatic move, is someone else's move.
+//! the thread the user's move. Automatic transitions are neither. A ticket
+//! past review, or one waiting on staging or an automatic move, is someone
+//! else's move.
 //!
 //! With auto-settle on merge, a thread whose authored PRs have all merged or
 //! closed, with at least one merged, counts as settled at the latest merge
 //! unless it offers an action, has an active snooze, or has a later settled
 //! mark.
 //!
-//! An active snooze takes precedence. A settled mark survives until newer
-//! activity makes the thread the user's move or a new ask. After the user
-//! settles an item or marks a Slack channel conversation done, replies in
-//! the dismissed conversations stay quiet until someone directly mentions
-//! the user. DMs and automatic settlement still follow ordinary replies.
+//! An active snooze takes precedence. A settled mark survives until a
+//! newer ask, newer activity in a context that is the user's move, or any newer
+//! activity while the thread offers an action. A ticket that moves on does not
+//! bring back an older ask. After the user settles an item or marks a Slack
+//! channel conversation done, replies in the dismissed conversations stay quiet
+//! until someone directly mentions the user. DMs and automatic settlement still follow ordinary replies.
 //! Otherwise, actionable threads are in the inbox, threads whose only open
 //! asks are new are to do, all-done threads are settled, and the rest are
 //! waiting. A ticket the user marked done that Jira has not closed keeps
@@ -165,6 +171,25 @@ impl Default for WorkflowConfig {
     }
 }
 
+impl WorkflowConfig {
+    /// Whether `ticket`, in a thread with the `authored` pull requests, has
+    /// moved past review: it is in the after-merge status, or one of them
+    /// merged and it is in progress in a status not configured here, such as
+    /// `Ready for production`
+    fn is_past_review(&self, ticket: &Ticket, authored: &AuthoredPrSummary) -> bool {
+        authored.any() && same_status(&ticket.status, &self.after_merge_status)
+            || authored.any_merged()
+                && ticket.category == StatusCategory::InProgress
+                && !same_status(&ticket.status, &self.start_status)
+                && !same_status(&ticket.status, &self.review_status)
+    }
+}
+
+/// Ignores case, as choosing a Jira transition does
+fn same_status(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// Snapshot used to derive threads without reading any sources or storage
 #[derive(Debug)]
 pub struct Input<'a> {
@@ -229,6 +254,7 @@ impl AuthoredPrSummary {
     const HAS_UNFINISHED: u8 = 1 << 4;
     const STAGING_PENDING: u8 = 1 << 5;
     const STAGING_DEPLOYED: u8 = 1 << 6;
+    const HAS_MERGED: u8 = 1 << 7;
 
     fn of(contexts: &[&Context]) -> Self {
         let mut summary = Self::default();
@@ -252,6 +278,7 @@ impl AuthoredPrSummary {
                         | Self::HAS_UNFINISHED;
                 }
                 PrState::Merged => {
+                    summary.flags |= Self::HAS_MERGED;
                     if let Some(merged_at) = pr.merged_at {
                         summary.merged_at = Some(
                             summary
@@ -289,6 +316,10 @@ impl AuthoredPrSummary {
         self.has(Self::HAS_OPEN_NON_DRAFT)
     }
 
+    const fn any_merged(&self) -> bool {
+        self.has(Self::HAS_MERGED)
+    }
+
     const fn all_merged(&self) -> bool {
         !self.has(Self::HAS_NON_MERGED)
     }
@@ -315,15 +346,7 @@ fn build_thread(
     now: Timestamp,
     key_buf: &mut String,
 ) -> Thread {
-    let tickets = || {
-        contexts.iter().filter_map(|context| match context {
-            Context::Ticket(ticket) => Some(ticket),
-            _ => None,
-        })
-    };
-    let ticket = tickets()
-        .find(|ticket| id.as_str().strip_prefix("ticket:") == Some(ticket.key.as_str()))
-        .or_else(|| tickets().next());
+    let ticket = leading_ticket(&id, contexts);
     let authored = AuthoredPrSummary::of(contexts);
     let step = ticket
         .filter(|ticket| !ticket.not_mine)
@@ -334,9 +357,13 @@ fn build_thread(
     let mut thread_contexts = Vec::with_capacity(contexts.len());
     let mut latest_others: Option<Timestamp> = None;
     let mut latest_active: Option<Timestamp> = None;
+    let mut latest_call: Option<Timestamp> = None;
     for &context in contexts {
         let own_step = match context {
             Context::Ticket(this) if ticket.is_some_and(|ticket| ticket.key == this.key) => &step,
+            Context::Ticket(this) if input.workflow.is_past_review(this, &authored) => {
+                &TicketStep::Waiting
+            }
             _ => &TicketStep::None,
         };
         let auto = context_turn(context, &id, authored.has_open_pr(), own_step, done_tickets);
@@ -345,7 +372,8 @@ fn build_thread(
         latest_others = latest_others.max(activity.others);
         let mark = mark.filter(|mark| holds_at(context, auto, mark, activity.incoming));
         let quiet_since = quiet_channel_since(context, stored, mark);
-        latest_active = latest_active.max(context_active_at(context, quiet_since));
+        let context_active = context_active_at(context, quiet_since);
+        latest_active = latest_active.max(context_active);
         let turn = if quiet_since.is_some() {
             activity.others = None;
             Turn::Done
@@ -353,6 +381,7 @@ fn build_thread(
             auto
         };
         let mut thread_context = with_mark(context, turn, mark, placement);
+        latest_call = latest_call.max(called_at(&thread_context, context_active));
         thread_context.unread = unread_since(
             context,
             thread_context.ask,
@@ -382,7 +411,14 @@ fn build_thread(
         .filter(|_| input.auto_settle_on_merge && authored.all_finished() && actions.is_empty());
     let mark = with_merge_settle(stored, settled_on_merge, now);
     let active_at = latest_active.unwrap_or(updated_at);
-    let derived = thread_state(&thread_contexts, &actions, mark, active_at, now);
+    let derived = thread_state(
+        &thread_contexts,
+        &actions,
+        mark,
+        active_at,
+        latest_call,
+        now,
+    );
     let wait = input.waits.get(&id).filter(|_| stored.is_none());
     let (state, waiting) = with_wait(
         derived,
@@ -410,6 +446,19 @@ fn build_thread(
         asked,
         updated_at,
     }
+}
+
+/// The ticket the thread `id` is named after, or else the first one
+fn leading_ticket<'a>(id: &ThreadId, contexts: &[&'a Context]) -> Option<&'a Ticket> {
+    let tickets = || {
+        contexts.iter().filter_map(|context| match context {
+            Context::Ticket(ticket) => Some(ticket),
+            _ => None,
+        })
+    };
+    tickets()
+        .find(|ticket| id.as_str().strip_prefix("ticket:") == Some(ticket.key.as_str()))
+        .or_else(|| tickets().next())
 }
 
 fn lookup_context_state<'a>(
@@ -862,18 +911,23 @@ fn ticket_step(ticket: &Ticket, authored: &AuthoredPrSummary, input: &Input<'_>)
         key: ticket.key.clone(),
         to_status: to_status.clone(),
     };
-    // A ticket already past review, in the after-merge status, never moves back
+    if ticket.category == StatusCategory::Done || !authored.any() {
+        return TicketStep::None;
+    }
+    // A ticket already past review never moves back
+    if workflow.is_past_review(ticket, authored) {
+        return TicketStep::Waiting;
+    }
     if ticket.category == StatusCategory::InProgress
-        && ticket.status != workflow.review_status
-        && ticket.status != workflow.after_merge_status
+        && !same_status(&ticket.status, &workflow.review_status)
         && authored.has_open_non_draft()
     {
         return TicketStep::Manual(transition(&workflow.review_status));
     }
-    if ticket.category == StatusCategory::Done || !authored.any() || !authored.all_merged() {
+    if !authored.all_merged() {
         return TicketStep::None;
     }
-    if ticket.status == workflow.after_merge_status || authored.any_staging_pending() {
+    if authored.any_staging_pending() {
         return TicketStep::Waiting;
     }
 
@@ -913,11 +967,23 @@ fn share_for_review(
     })
 }
 
+/// When `context`, last active at `active_at`, last called for the user
+fn called_at(context: &ThreadContext, active_at: Option<Timestamp>) -> Option<Timestamp> {
+    if context.turn == Turn::Mine {
+        active_at
+    } else {
+        context.ask
+    }
+}
+
+/// `latest_call` is the latest [`called_at`] among `contexts`. Only that
+/// reopens a settled thread without actions, so a ticket that moves on does not.
 fn thread_state(
     contexts: &[ThreadContext],
     actions: &[Action],
     mark: Option<Mark>,
     active_at: Timestamp,
+    latest_call: Option<Timestamp>,
     now: Timestamp,
 ) -> ThreadState {
     let mut is_my_move = !actions.is_empty();
@@ -931,9 +997,15 @@ fn thread_state(
             && matches!(&context.context, Context::Ticket(ticket) if ticket.category != StatusCategory::Done);
         all_done &= context.turn == Turn::Done && !still_open;
     }
+    // An action comes from the whole thread, so any activity can reopen it
+    let reopened_at = if actions.is_empty() {
+        latest_call
+    } else {
+        Some(active_at)
+    };
     match mark {
         Some(Mark::Snoozed { until }) if until > now => return ThreadState::Snoozed { until },
-        Some(Mark::Settled { at }) if active_at <= at || !(is_my_move || is_new) => {
+        Some(Mark::Settled { at }) if reopened_at.is_none_or(|reopened_at| reopened_at <= at) => {
             return ThreadState::Settled { at };
         }
         _ => {}
@@ -1315,6 +1387,9 @@ mod tests {
     #[case::one_closed_unmerged(StatusCategory::InProgress, "In review", &[Merged, Closed], Turn::Mine, None)]
     #[case::all_merged(StatusCategory::InProgress, "In review", &[Merged, Merged], Turn::Mine, Some("QA"))]
     #[case::already_in_qa(StatusCategory::InProgress, "QA", &[Merged], Turn::Theirs, None)]
+    #[case::past_qa(StatusCategory::InProgress, "Ready for production", &[Merged], Turn::Theirs, None)]
+    #[case::follow_up_past_qa(StatusCategory::InProgress, "Ready for production", &[Merged, Open], Turn::Theirs, None)]
+    #[case::sent_back_from_qa(StatusCategory::InProgress, "In progress", &[Merged], Turn::Mine, Some("QA"))]
     #[case::backlog_merged(StatusCategory::ToDo, "Queued", &[Merged], Turn::Mine, Some("QA"))]
     #[case::done_merged(StatusCategory::Done, "Done", &[Merged], Turn::Done, None)]
     fn derives_ticket_turn_and_transition(
@@ -1449,7 +1524,8 @@ mod tests {
         })
     }
 
-    /// Builds the TWR-17 thread with every authored PR already shared
+    /// Builds the TWR-17 thread with every authored PR already shared and any
+    /// other ticket moved into it
     fn ticket_thread(
         contexts: &[Context],
         mark: Option<Mark>,
@@ -1470,6 +1546,18 @@ mod tests {
                 _ => None,
             })
             .collect();
+        let placements = contexts
+            .iter()
+            .filter(|context| matches!(context, Context::Ticket(ticket) if ticket.key != key))
+            .map(|context| {
+                let target = Some(ThreadId::for_ticket(&key));
+                let placement = Placement {
+                    target,
+                    added_at: None,
+                };
+                (context.key(), placement)
+            })
+            .collect();
         let threads = build_threads(
             &Input {
                 contexts,
@@ -1481,7 +1569,7 @@ mod tests {
                 workflow: &WorkflowConfig::default(),
                 auto_transitions: &auto_transitions,
                 auto_settle_on_merge: on_merge,
-                placements: &HashMap::new(),
+                placements: &placements,
                 reads: &ReadState::default(),
             },
             time(20),
@@ -1539,6 +1627,7 @@ mod tests {
 
     #[rstest]
     #[case::in_qa("QA", None, None, true, ThreadState::Settled { at: time(MERGED_AT) })]
+    #[case::past_qa("Ready for production", None, None, true, ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::on_merge_off("QA", None, None, false, ThreadState::Waiting)]
     #[case::reply_after_merge("QA", Some(slack_reply(false, 15)), None, true, ThreadState::Todo)]
     #[case::own_reply_after_merge("QA", Some(slack_reply(true, 15)), None, true, ThreadState::Settled { at: time(MERGED_AT) })]
@@ -1867,6 +1956,72 @@ mod tests {
         let thread = ticket_thread(&[asked, updated], Some(settled), None, false);
         assert_eq!(thread.state, expected);
         assert_eq!(thread.contexts[0].ask, None);
+    }
+
+    #[rstest]
+    #[case::in_qa("QA", Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
+    #[case::past_qa("Ready for production", Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
+    #[case::sent_back("In progress", Turn::Mine, ThreadState::Inbox)]
+    fn a_second_ticket_past_review_keeps_its_item_settled(
+        #[case] status: &str,
+        #[case] expected_turn: Turn,
+        #[case] expected_state: ThreadState,
+    ) {
+        let second = builders::ticket(
+            &assert_some!(TicketKey::parse("TWR-18")),
+            "Paint the tower",
+            (status, StatusCategory::InProgress),
+            time(MERGED_AT + 6),
+        );
+        let contexts = [
+            ticket(&tower_key(), "Done", StatusCategory::Done),
+            merged_pr(1, Staging::Deployed),
+            second.clone(),
+        ];
+        let thread = ticket_thread(&contexts, None, None, true);
+        let entry = assert_some!(thread.contexts.iter().find(|entry| entry.context == second));
+        assert_eq!(entry.turn, expected_turn);
+        assert_eq!(thread.state, expected_state);
+        assert_eq!(thread.actions, []);
+        assert_eq!(thread.automatic, []);
+    }
+
+    #[rstest]
+    #[case::in_progress("Ready for production", StatusCategory::InProgress)]
+    #[case::done("Production", StatusCategory::Done)]
+    fn a_ticket_move_does_not_revive_asks_settled_before_it(
+        #[case] status: &str,
+        #[case] category: StatusCategory,
+        #[values(9, 13)] asked_at: i64,
+        #[values(false, true)] in_ticket: bool,
+    ) {
+        let mut moved = builders::ticket(
+            &tower_key(),
+            "Build a tower",
+            (status, category),
+            time(MERGED_AT + 6),
+        );
+        let mut contexts = vec![merged_pr(1, Staging::Deployed)];
+        if in_ticket {
+            let Context::Ticket(ticket) = &mut moved else {
+                panic!("expected a ticket");
+            };
+            ticket.discussion.comments = vec![said(false, asked_at, true)];
+        } else {
+            contexts.push(dm("1.0", asked_at, Some("TWR-17")));
+        }
+        contexts.push(moved);
+
+        let thread = ticket_thread(&contexts, None, None, true);
+        let expected = if asked_at > MERGED_AT {
+            ThreadState::Todo
+        } else {
+            ThreadState::Settled {
+                at: time(MERGED_AT),
+            }
+        };
+        assert_eq!(thread.state, expected);
+        assert_eq!(thread.automatic, []);
     }
 
     #[test]

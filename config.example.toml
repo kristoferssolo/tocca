@@ -42,6 +42,9 @@ lookback_days = 7 # Positive integer, defaults to 7
 
 [workflow]
 review_status = "In review" # Default
+# A merged ticket in progress in any status other than start_status and
+# review_status, such as "Ready for production", counts as past this one and
+# stays where it is.
 after_merge_status = "QA" # Default
 # Start moves a linked ticket that is still to do here.
 start_status = "In Progress" # Default
