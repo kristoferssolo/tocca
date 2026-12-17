@@ -192,7 +192,6 @@
   }
   .review-reading .work-toggle {
     align-items: baseline;
-    padding-block: 14px 4px;
   }
   .review-reading .work-title,
   .review-heading {
@@ -968,6 +967,7 @@
     }
     .review-reading .work-toggle {
       display: flex;
+      gap: 9px;
     }
     .work-chevron {
       grid-area: 1 / 1;
