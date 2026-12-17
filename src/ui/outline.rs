@@ -133,7 +133,7 @@ pub fn Outline() -> Element {
 #[component]
 fn StandupSlot() -> Element {
     let state = use_context::<AppState>();
-    let standup = state.standup.read();
+    let standup = state.standup.shown.read();
     if *standup == Standup::Closed {
         return rsx! {};
     }

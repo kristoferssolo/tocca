@@ -3,7 +3,11 @@
 
 use crate::{
     api::{self, SavedStandup, StandupDraft},
-    ui::{AppState, shortcuts::focus, time},
+    ui::{
+        AppState,
+        shortcuts::{focus, keymap::Command},
+        time,
+    },
 };
 use dioxus::{core::spawn_forever, prelude::*};
 use jiff::{Timestamp, tz::TimeZone};
@@ -16,6 +20,30 @@ pub enum Standup {
     Closed,
     Drafting,
     Ready(StandupEdit),
+}
+
+/// The standup's state
+#[derive(Clone, Copy)]
+pub struct StandupState {
+    pub shown: Signal<Standup>,
+    /// The standup last saved, once it is known
+    saved: Signal<Option<SavedStandup>>,
+    /// Counts requests for a draft, so an older one never settles a newer one
+    request: Signal<u64>,
+    /// A save is running
+    saving: Signal<bool>,
+    /// The text last copied, until the draft closes
+    copied: Signal<Option<String>>,
+}
+
+pub fn use_standup_state() -> StandupState {
+    StandupState {
+        shown: use_signal(|| Standup::Closed),
+        saved: use_signal(|| None),
+        request: use_signal(|| 0),
+        saving: use_signal(|| false),
+        copied: use_signal(|| None),
+    }
 }
 
 /// The draft as the user has edited it so far
@@ -31,6 +59,11 @@ impl StandupEdit {
     /// the text.
     fn matches(&self, saved: &SavedStandup) -> bool {
         self.text.trim() == saved.text
+    }
+
+    /// Whether there is text that `saved` does not hold yet
+    fn can_save(&self, saved: Option<&SavedStandup>) -> bool {
+        !self.text.trim().is_empty() && !saved.is_some_and(|saved| self.matches(saved))
     }
 }
 
@@ -58,21 +91,23 @@ impl AppState {
     /// Opens the saved standup, or drafts one when none is saved. An open
     /// one takes the focus instead, so its edits are never replaced here.
     pub fn draft_standup(mut self) {
-        match *self.standup.peek() {
+        match *self.standup.shown.peek() {
             Standup::Closed => {}
             Standup::Drafting => return,
             Standup::Ready(_) => return focus(TEXT_ID.to_owned()),
         }
         spawn_forever(async move {
             let result = api::saved_standup().await;
-            if *self.standup.peek() != Standup::Closed {
+            if *self.standup.shown.peek() != Standup::Closed {
                 return;
             }
             match result {
                 Ok(Some(saved)) => {
                     self.notice.set(None);
-                    self.standup.set(Standup::Ready(StandupEdit::from(&saved)));
-                    self.standup_saved.set(Some(saved));
+                    self.standup
+                        .shown
+                        .set(Standup::Ready(StandupEdit::from(&saved)));
+                    self.standup.saved.set(Some(saved));
                 }
                 Ok(None) => self.redraft_standup(),
                 Err(error) => self.fail(&error),
@@ -80,10 +115,17 @@ impl AppState {
         });
     }
 
+    /// Drafts again only where the panel offers it, with a draft to replace.
+    pub fn redraft_open_standup(self) {
+        if matches!(*self.standup.shown.peek(), Standup::Ready(_)) {
+            self.redraft_standup();
+        }
+    }
+
     /// Drafts a new standup in place of the one shown, which comes back if
     /// drafting fails. The saved one stays until the next save.
     fn redraft_standup(self) {
-        if *self.standup.peek() == Standup::Drafting {
+        if *self.standup.shown.peek() == Standup::Drafting {
             return;
         }
         let (request, previous) = self.start_drafting();
@@ -96,9 +138,9 @@ impl AppState {
     /// Shows that a draft is being written; returns the number of its
     /// request and what was shown before
     fn start_drafting(mut self) -> (u64, Standup) {
-        let request = self.standup_request.peek().wrapping_add(1);
-        self.standup_request.set(request);
-        (request, self.standup.replace(Standup::Drafting))
+        let request = self.standup.request.peek().wrapping_add(1);
+        self.standup.request.set(request);
+        (request, self.standup.shown.replace(Standup::Drafting))
     }
 
     /// Shows the draft `request` was for, or `previous` again if it failed.
@@ -110,40 +152,64 @@ impl AppState {
         previous: Standup,
         result: Result<StandupDraft, ServerFnError>,
     ) {
-        if *self.standup.peek() != Standup::Drafting || *self.standup_request.peek() != request {
+        if *self.standup.shown.peek() != Standup::Drafting
+            || *self.standup.request.peek() != request
+        {
             return;
         }
         match result {
             Ok(draft) => {
                 self.notice.set(None);
-                self.standup.set(Standup::Ready(draft.into()));
+                self.standup.shown.set(Standup::Ready(draft.into()));
             }
             Err(error) => {
                 self.fail(&error);
-                self.standup.set(previous);
+                self.standup.shown.set(previous);
             }
         }
     }
 
-    /// Saves the standup as edited, replacing the one saved before
-    fn save_standup(mut self) {
-        let text = match &*self.standup.peek() {
-            Standup::Ready(edit) => edit.text.clone(),
-            Standup::Closed | Standup::Drafting => return,
+    /// Saves the standup as edited, replacing the one saved before, unless
+    /// that would change nothing.
+    pub fn save_standup(mut self) {
+        let text = match &*self.standup.shown.peek() {
+            Standup::Ready(edit) if edit.can_save(self.standup.saved.peek().as_ref()) => {
+                edit.text.clone()
+            }
+            _ => return,
         };
-        if self.standup_saving.replace(true) {
+        if self.standup.saving.replace(true) {
             return;
         }
         spawn_forever(async move {
             match api::save_standup(text).await {
                 Ok(saved) => {
                     self.notice.set(None);
-                    self.standup_saved.set(Some(saved));
+                    self.standup.saved.set(Some(saved));
                 }
                 Err(error) => self.fail(&error),
             }
-            self.standup_saving.set(false);
+            self.standup.saving.set(false);
         });
+    }
+
+    /// Copies the standup as edited to the clipboard.
+    pub fn copy_standup(mut self) {
+        let text = match &*self.standup.shown.peek() {
+            Standup::Ready(edit) => edit.text.clone(),
+            Standup::Closed | Standup::Drafting => return,
+        };
+        spawn_forever(async move {
+            let eval = document::eval(COPY_SCRIPT);
+            let done = eval.send(&text).is_ok() && eval.join::<bool>().await.unwrap_or(false);
+            self.standup.copied.set(done.then_some(text));
+        });
+    }
+
+    /// Closes the draft without saving it.
+    pub fn close_standup(mut self) {
+        self.standup.shown.set(Standup::Closed);
+        self.standup.copied.set(None);
     }
 }
 
@@ -151,13 +217,13 @@ impl AppState {
 #[component]
 pub fn StandupPanel(standup: Standup) -> Element {
     let state = use_context::<AppState>();
-    let mut copied = use_signal(|| None::<String>);
+    let shortcuts = state.shortcuts;
     let edit = match standup {
         Standup::Ready(edit) => Some(edit),
         Standup::Drafting | Standup::Closed => None,
     };
     let saved_at = edit.as_ref().and_then(|edit| {
-        let saved = state.standup_saved.read();
+        let saved = state.standup.saved.read();
         let saved = saved.as_ref().filter(|saved| edit.matches(saved))?;
         Some(time::day(
             saved.saved_at,
@@ -166,11 +232,10 @@ pub fn StandupPanel(standup: Standup) -> Element {
             true,
         ))
     });
-    let can_save = saved_at.is_none()
-        && !*state.standup_saving.read()
+    let can_save = !*state.standup.saving.read()
         && edit
             .as_ref()
-            .is_some_and(|edit| !edit.text.trim().is_empty());
+            .is_some_and(|edit| edit.can_save(state.standup.saved.read().as_ref()));
     rsx! {
         section {
             class: "fade-in work-detail mb-4 ml-1.5",
@@ -186,25 +251,18 @@ pub fn StandupPanel(standup: Standup) -> Element {
                             r#type: "button",
                             class: "btn",
                             disabled: !can_save,
+                            "data-tip": shortcuts.tip("Save for later", Command::SaveStandup),
+                            aria_keyshortcuts: shortcuts.aria(Command::SaveStandup),
                             onclick: move |_| state.save_standup(),
                             "Save"
                         }
                         button {
                             r#type: "button",
                             class: "btn",
-                            onclick: {
-                                let text = edit.text.clone();
-                                move |_| {
-                                    let text = text.clone();
-                                    async move {
-                                        let eval = document::eval(COPY_SCRIPT);
-                                        let done = eval.send(&text).is_ok()
-                                            && eval.join::<bool>().await.unwrap_or(false);
-                                        copied.set(done.then_some(text));
-                                    }
-                                }
-                            },
-                            if copied.read().as_ref() == Some(&edit.text) {
+                            "data-tip": shortcuts.tip("Copy to the clipboard", Command::CopyStandup),
+                            aria_keyshortcuts: shortcuts.aria(Command::CopyStandup),
+                            onclick: move |_| state.copy_standup(),
+                            if state.standup.copied.read().as_ref() == Some(&edit.text) {
                                 "Copied"
                             } else {
                                 "Copy"
@@ -213,17 +271,18 @@ pub fn StandupPanel(standup: Standup) -> Element {
                         button {
                             r#type: "button",
                             class: "btn",
-                            onclick: move |_| state.redraft_standup(),
+                            "data-tip": shortcuts.tip("Replace with a new draft", Command::RedraftStandup),
+                            aria_keyshortcuts: shortcuts.aria(Command::RedraftStandup),
+                            onclick: move |_| state.redraft_open_standup(),
                             "Draft again"
                         }
                     }
                     button {
                         r#type: "button",
                         class: "btn",
-                        onclick: move |_| {
-                            let mut standup = state.standup;
-                            standup.set(Standup::Closed);
-                        },
+                        "data-tip": shortcuts.tip("Close the draft", Command::CloseStandup),
+                        aria_keyshortcuts: shortcuts.aria(Command::CloseStandup),
+                        onclick: move |_| state.close_standup(),
                         "Close"
                     }
                 }
@@ -249,7 +308,7 @@ pub fn StandupPanel(standup: Standup) -> Element {
 /// when it mounts.
 #[component]
 fn StandupText() -> Element {
-    let mut standup = use_context::<AppState>().standup;
+    let mut standup = use_context::<AppState>().standup.shown;
     let initial = use_hook(|| match &*standup.peek() {
         Standup::Ready(edit) => edit.text.clone(),
         Standup::Drafting | Standup::Closed => String::new(),
@@ -276,7 +335,10 @@ const COPY_SCRIPT: &str = "await navigator.clipboard.writeText(await dioxus.recv
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{api::Inbox, ui::use_app_state};
+    use crate::{
+        api::Inbox,
+        ui::{shortcuts::run::Focused, use_app_state},
+    };
     use claims::{assert_ok, assert_some};
     use dioxus::core::NoOpMutations;
     use std::{cell::RefCell, rc::Rc};
@@ -295,7 +357,7 @@ mod tests {
         let state = use_app_state(Inbox::default());
         *handle.borrow_mut() = Some(state);
         rsx! {
-            StandupPanel { standup: state.standup.read().clone() }
+            StandupPanel { standup: state.standup.shown.read().clone() }
         }
     }
 
@@ -322,7 +384,7 @@ mod tests {
     }
 
     fn type_text(mut state: AppState, text: &str) {
-        if let Standup::Ready(edit) = &mut *state.standup.write() {
+        if let Standup::Ready(edit) = &mut *state.standup.shown.write() {
             text.clone_into(&mut edit.text);
         }
     }
@@ -338,7 +400,7 @@ mod tests {
     fn save_is_offered_only_for_text_that_is_not_saved() {
         let mut screen = Screen::new();
         let html = screen.after(|mut state| {
-            state.standup.set(Standup::Ready(
+            state.standup.shown.set(Standup::Ready(
                 StandupDraft::Items {
                     since_last_meeting: "Shipped the export".to_owned(),
                     next_work: "Phone numbers".to_owned(),
@@ -355,7 +417,7 @@ mod tests {
 
         let html = screen.after(|mut state| {
             type_text(state, "1. Shipped the CSV export\n");
-            state.standup_saved.set(Some(SavedStandup {
+            state.standup.saved.set(Some(SavedStandup {
                 text: "1. Shipped the CSV export".to_owned(),
                 saved_at: assert_ok!("2026-12-10T07:30:00Z".parse()),
             }));
@@ -372,6 +434,57 @@ mod tests {
         let html = screen.after(|state| type_text(state, " \n"));
         assert!(!can_save(&html), "a blank draft cannot be saved: {html}");
     }
+
+    #[test]
+    fn keys_act_only_where_the_panel_offers_their_button() {
+        let edits = || {
+            Standup::Ready(StandupEdit {
+                text: "1. Shipped it".to_owned(),
+                problem: None,
+            })
+        };
+        let screen = Screen::new();
+        let state = screen.state;
+        let press = |command| {
+            screen
+                .vdom
+                .in_runtime(|| state.run(command, &Focused::default()));
+        };
+
+        // Rendering would send the requests to the real backend.
+        press(Command::RedraftStandup);
+        assert_eq!(
+            *state.standup.shown.peek(),
+            Standup::Closed,
+            "nothing to replace"
+        );
+        press(Command::SaveStandup);
+        assert!(!*state.standup.saving.peek(), "nothing to save");
+
+        screen.vdom.in_runtime(|| {
+            let mut state = state;
+            state.standup.shown.set(edits());
+            state.standup.saved.set(Some(SavedStandup {
+                text: "1. Shipped it".to_owned(),
+                saved_at: assert_ok!("2026-12-10T07:30:00Z".parse()),
+            }));
+        });
+        press(Command::SaveStandup);
+        assert!(!*state.standup.saving.peek(), "it is already saved");
+
+        screen
+            .vdom
+            .in_runtime(|| type_text(state, "1. Shipped more"));
+        press(Command::SaveStandup);
+        assert!(*state.standup.saving.peek());
+
+        press(Command::RedraftStandup);
+        assert_eq!(*state.standup.shown.peek(), Standup::Drafting);
+
+        press(Command::CloseStandup);
+        assert_eq!(*state.standup.shown.peek(), Standup::Closed);
+    }
+
     #[test]
     fn a_failed_draft_restores_only_the_edits_it_replaced() {
         let ready = |text: &str| {
@@ -382,17 +495,17 @@ mod tests {
         };
         let mut screen = Screen::new();
         screen.after(|mut state| {
-            state.standup.set(ready("Older edits"));
+            state.standup.shown.set(ready("Older edits"));
             let (stale, older) = state.start_drafting();
             // Closed, opened again, edited, and drafted again
-            state.standup.set(ready("Newer edits"));
+            state.standup.shown.set(ready("Newer edits"));
             let (current, newer) = state.start_drafting();
 
             state.finish_drafting(stale, older, Err(ServerFnError::new("timed out")));
-            assert_eq!(*state.standup.peek(), Standup::Drafting);
+            assert_eq!(*state.standup.shown.peek(), Standup::Drafting);
 
             state.finish_drafting(current, newer, Err(ServerFnError::new("timed out")));
-            assert_eq!(*state.standup.peek(), ready("Newer edits"));
+            assert_eq!(*state.standup.shown.peek(), ready("Newer edits"));
         });
     }
 }

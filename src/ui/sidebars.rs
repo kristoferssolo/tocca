@@ -353,7 +353,7 @@ pub fn SettingsButton(in_header: bool) -> Element {
 pub fn StandupButton(in_header: bool) -> Element {
     let state = use_context::<AppState>();
     let navigator_shown = use_panel_shown(Side::Left);
-    let drafting = use_memo(move || *state.standup.read() == Standup::Drafting)();
+    let drafting = use_memo(move || *state.standup.shown.read() == Standup::Drafting)();
     let label = if drafting {
         "Drafting standup…"
     } else {

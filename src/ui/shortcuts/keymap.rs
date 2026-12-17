@@ -14,11 +14,12 @@ pub enum Group {
     Move,
     Item,
     GoTo,
+    Standup,
     App,
 }
 
 impl Group {
-    pub const ALL: [Self; 4] = [Self::Move, Self::Item, Self::GoTo, Self::App];
+    pub const ALL: [Self; 5] = [Self::Move, Self::Item, Self::GoTo, Self::Standup, Self::App];
 
     #[must_use]
     pub const fn title(self) -> &'static str {
@@ -26,6 +27,7 @@ impl Group {
             Self::Move => "Move",
             Self::Item => "Work item",
             Self::GoTo => "Go to",
+            Self::Standup => "Standup draft",
             Self::App => "App",
         }
     }
@@ -73,6 +75,10 @@ pub enum Command {
     Undo,
     Refresh,
     DraftStandup,
+    SaveStandup,
+    CopyStandup,
+    RedraftStandup,
+    CloseStandup,
     LeftSidebar,
     RightSidebar,
     Settings,
@@ -81,7 +87,7 @@ pub enum Command {
 
 impl Command {
     /// In the order the keybindings section lists them
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 39] = [
         Self::NextItem,
         Self::PreviousItem,
         Self::ToggleItem,
@@ -113,6 +119,10 @@ impl Command {
         Self::Undo,
         Self::Refresh,
         Self::DraftStandup,
+        Self::SaveStandup,
+        Self::CopyStandup,
+        Self::RedraftStandup,
+        Self::CloseStandup,
         Self::LeftSidebar,
         Self::RightSidebar,
         Self::Settings,
@@ -153,6 +163,10 @@ impl Command {
             Self::Undo => "Undo",
             Self::Refresh => "Refresh",
             Self::DraftStandup => "Draft standup",
+            Self::SaveStandup => "Save draft",
+            Self::CopyStandup => "Copy draft",
+            Self::RedraftStandup => "Draft again",
+            Self::CloseStandup => "Close draft",
             Self::LeftSidebar => "Navigation",
             Self::RightSidebar => "Right sidebar",
             Self::Settings => "Settings",
@@ -186,13 +200,17 @@ impl Command {
             | Self::Waiting
             | Self::Snoozed
             | Self::Settled => Group::GoTo,
+            Self::DraftStandup
+            | Self::SaveStandup
+            | Self::CopyStandup
+            | Self::RedraftStandup
+            | Self::CloseStandup => Group::Standup,
             Self::Search
             | Self::NewNote
             | Self::UnreadOnly
             | Self::MarkAllRead
             | Self::Undo
             | Self::Refresh
-            | Self::DraftStandup
             | Self::LeftSidebar
             | Self::RightSidebar
             | Self::Settings
@@ -201,7 +219,8 @@ impl Command {
     }
 
     /// The key it starts with. A standup draft runs Claude or Codex, so it
-    /// waits for the user to choose one.
+    /// waits for the user to choose one. The keys for an open draft hold the
+    /// main modifier, as they have to work while the user types in it.
     const fn default_key(self) -> Option<&'static str> {
         Some(match self {
             Self::NextItem => "j",
@@ -235,6 +254,10 @@ impl Command {
             Self::Undo => "z",
             Self::Refresh => "shift+r",
             Self::DraftStandup => return None,
+            Self::SaveStandup => "mod+s",
+            Self::CopyStandup => "mod+shift+c",
+            Self::RedraftStandup => "mod+shift+d",
+            Self::CloseStandup => "mod+shift+x",
             Self::LeftSidebar => "mod+b",
             Self::RightSidebar => "mod+alt+b",
             Self::Settings => "mod+,",
