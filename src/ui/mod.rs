@@ -21,7 +21,7 @@ mod view;
 #[cfg(feature = "server")]
 use crate::backend;
 use crate::{
-    api::{self, Inbox, SavedStandup},
+    api::{self, Inbox},
     domain::{Action, ContextStatus, NoteId, Thread, ThreadId, ThreadState},
     ui::{
         attention::selection::{AttentionState, use_attention_state},
@@ -31,7 +31,7 @@ use crate::{
         shortcuts::{ShortcutsState, keymap::Keymap, use_shortcuts, use_shortcuts_state},
         sidebars::{DrawerBackdrop, Navigator, Rail},
         snooze::presets::{self, SnoozePreset},
-        standup::Standup,
+        standup::{Standup, StandupState, use_standup_state},
         title_bar::TitleBar,
         view::{Groups, HandUnread, Phase, Replay, SearchQuery, Section, Shelf, Toast},
     },
@@ -193,13 +193,7 @@ struct AppState {
     syncing: Signal<bool>,
     /// The action whose request is running
     pending_action: Signal<Option<Action>>,
-    standup: Signal<Standup>,
-    /// The standup last saved, once it is known
-    standup_saved: Signal<Option<SavedStandup>>,
-    /// Counts requests for a draft, so an older one never settles a newer one
-    standup_request: Signal<u64>,
-    /// A save of the standup is running
-    standup_saving: Signal<bool>,
+    standup: StandupState,
     toast: Signal<Toast>,
     /// Show only unread work
     unread_only: Signal<bool>,
@@ -292,10 +286,7 @@ fn use_app_state(inbox: Inbox) -> AppState {
     let notice = use_signal(|| None);
     let syncing = use_signal(|| false);
     let pending_action = use_signal(|| None);
-    let standup = use_signal(|| Standup::Closed);
-    let standup_saved = use_signal(|| None);
-    let standup_request = use_signal(|| 0);
-    let standup_saving = use_signal(|| false);
+    let standup = use_standup_state();
     let toast = use_signal(Toast::default);
     let unread_only = use_signal(|| false);
     let attention = use_attention_state(threads, unread_only);
@@ -352,9 +343,6 @@ fn use_app_state(inbox: Inbox) -> AppState {
         syncing,
         pending_action,
         standup,
-        standup_saved,
-        standup_request,
-        standup_saving,
         toast,
         unread_only,
         menu,
