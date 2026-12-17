@@ -101,7 +101,7 @@ fn RequestRow(request: Request, current: bool, age: String) -> Element {
     } = request;
     let (tint, glyph) = match kind {
         Kind::FixChecks => ("text-pr-closed", Glyph::CircleX),
-        Kind::FollowUp => ("text-blue", Glyph::Clock),
+        Kind::FollowUp => ("text-blue", Glyph::Bell),
         _ => (icon.app_class(), icon.into()),
     };
     let step = match kind.group() {

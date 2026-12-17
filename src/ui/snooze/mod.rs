@@ -121,6 +121,14 @@ impl MenuKind {
             Self::Remind => "Remind",
         }
     }
+
+    /// Waiting items show both buttons side by side, so each has its own icon
+    const fn glyph(self) -> Glyph {
+        match self {
+            Self::Snooze => Glyph::Clock,
+            Self::Remind => Glyph::Bell,
+        }
+    }
 }
 
 /// A snooze button that opens the menu of presets, soonest first, then
@@ -156,7 +164,7 @@ pub fn SnoozeMenu(
                 aria_haspopup: "menu",
                 aria_expanded: open,
                 onclick: move |_| app.toggle_snooze_menu(toggle_for.clone()),
-                Icon { glyph: Glyph::Clock }
+                Icon { glyph: kind.glyph() }
                 if labelled {
                     "{label}"
                 }
