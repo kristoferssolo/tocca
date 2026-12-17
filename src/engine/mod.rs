@@ -46,20 +46,25 @@
 //! until someone else writes there after it was set or its derived turn
 //! changes. A thread with an ask and nothing that is the user's move is to do.
 //!
+//! A ticket is past review in the after-merge status, or once one of its
+//! authored PRs has merged and it is in progress in a status that is neither
+//! the start nor the review status, such as `Ready for production`. tocca never
+//! moves such a ticket.
+//!
 //! An open, non-draft authored PR can prompt a share to the review channel and,
-//! unless the ticket is in the after-merge status, a ticket transition to the
-//! review status. Open authored PRs stacked on one another's branches share as
-//! one stack from every thread that holds a member, until any member is shared;
-//! after that, the rest share one by one. A ticket that is not done and not in
-//! the after-merge status moves there once all its authored PRs have merged.
+//! unless the ticket is past review, a ticket transition to the review status.
+//! Open authored PRs stacked on one another's branches share as one stack from
+//! every thread that holds a member, until any member is shared; after that,
+//! the rest share one by one. A ticket that is not done and not past review
+//! moves to the after-merge status once all its authored PRs have merged.
 //! While any of those PRs waits for staging, nothing is offered. Once at least
 //! one has reached staging and no attempt was recorded for the latest merge,
 //! the transition is automatic; otherwise it is a manual action. A recorded
 //! attempt covers a failed automatic move and a ticket sent back from QA.
 //! A manual status fix makes the ticket the user's move, and any action makes
-//! the thread the user's move. Automatic transitions are neither. A ticket in
-//! the after-merge status with all authored PRs merged, or waiting on staging
-//! or an automatic move, is someone else's move.
+//! the thread the user's move. Automatic transitions are neither. A ticket
+//! past review that has an authored PR, or one waiting on staging or an
+//! automatic move, is someone else's move.
 //!
 //! With auto-settle on merge, a thread whose authored PRs have all merged or
 //! closed, with at least one merged, counts as settled at the latest merge
@@ -165,6 +170,24 @@ impl Default for WorkflowConfig {
     }
 }
 
+impl WorkflowConfig {
+    /// Whether `ticket` has moved past review: it is in the after-merge
+    /// status, or one of its pull requests merged and it is in progress in a
+    /// status not configured here, such as `Ready for production`
+    fn is_past_review(&self, ticket: &Ticket, any_merged: bool) -> bool {
+        same_status(&ticket.status, &self.after_merge_status)
+            || any_merged
+                && ticket.category == StatusCategory::InProgress
+                && !same_status(&ticket.status, &self.start_status)
+                && !same_status(&ticket.status, &self.review_status)
+    }
+}
+
+/// Ignores case, as choosing a Jira transition does
+fn same_status(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// Snapshot used to derive threads without reading any sources or storage
 #[derive(Debug)]
 pub struct Input<'a> {
@@ -229,6 +252,7 @@ impl AuthoredPrSummary {
     const HAS_UNFINISHED: u8 = 1 << 4;
     const STAGING_PENDING: u8 = 1 << 5;
     const STAGING_DEPLOYED: u8 = 1 << 6;
+    const HAS_MERGED: u8 = 1 << 7;
 
     fn of(contexts: &[&Context]) -> Self {
         let mut summary = Self::default();
@@ -252,6 +276,7 @@ impl AuthoredPrSummary {
                         | Self::HAS_UNFINISHED;
                 }
                 PrState::Merged => {
+                    summary.flags |= Self::HAS_MERGED;
                     if let Some(merged_at) = pr.merged_at {
                         summary.merged_at = Some(
                             summary
@@ -287,6 +312,10 @@ impl AuthoredPrSummary {
 
     const fn has_open_non_draft(&self) -> bool {
         self.has(Self::HAS_OPEN_NON_DRAFT)
+    }
+
+    const fn any_merged(&self) -> bool {
+        self.has(Self::HAS_MERGED)
     }
 
     const fn all_merged(&self) -> bool {
@@ -862,18 +891,23 @@ fn ticket_step(ticket: &Ticket, authored: &AuthoredPrSummary, input: &Input<'_>)
         key: ticket.key.clone(),
         to_status: to_status.clone(),
     };
-    // A ticket already past review, in the after-merge status, never moves back
+    if ticket.category == StatusCategory::Done || !authored.any() {
+        return TicketStep::None;
+    }
+    // A ticket already past review never moves back
+    if workflow.is_past_review(ticket, authored.any_merged()) {
+        return TicketStep::Waiting;
+    }
     if ticket.category == StatusCategory::InProgress
-        && ticket.status != workflow.review_status
-        && ticket.status != workflow.after_merge_status
+        && !same_status(&ticket.status, &workflow.review_status)
         && authored.has_open_non_draft()
     {
         return TicketStep::Manual(transition(&workflow.review_status));
     }
-    if ticket.category == StatusCategory::Done || !authored.any() || !authored.all_merged() {
+    if !authored.all_merged() {
         return TicketStep::None;
     }
-    if ticket.status == workflow.after_merge_status || authored.any_staging_pending() {
+    if authored.any_staging_pending() {
         return TicketStep::Waiting;
     }
 
@@ -1315,6 +1349,9 @@ mod tests {
     #[case::one_closed_unmerged(StatusCategory::InProgress, "In review", &[Merged, Closed], Turn::Mine, None)]
     #[case::all_merged(StatusCategory::InProgress, "In review", &[Merged, Merged], Turn::Mine, Some("QA"))]
     #[case::already_in_qa(StatusCategory::InProgress, "QA", &[Merged], Turn::Theirs, None)]
+    #[case::past_qa(StatusCategory::InProgress, "Ready for production", &[Merged], Turn::Theirs, None)]
+    #[case::follow_up_past_qa(StatusCategory::InProgress, "Ready for production", &[Merged, Open], Turn::Theirs, None)]
+    #[case::sent_back_from_qa(StatusCategory::InProgress, "In progress", &[Merged], Turn::Mine, Some("QA"))]
     #[case::backlog_merged(StatusCategory::ToDo, "Queued", &[Merged], Turn::Mine, Some("QA"))]
     #[case::done_merged(StatusCategory::Done, "Done", &[Merged], Turn::Done, None)]
     fn derives_ticket_turn_and_transition(
@@ -1539,6 +1576,7 @@ mod tests {
 
     #[rstest]
     #[case::in_qa("QA", None, None, true, ThreadState::Settled { at: time(MERGED_AT) })]
+    #[case::past_qa("Ready for production", None, None, true, ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::on_merge_off("QA", None, None, false, ThreadState::Waiting)]
     #[case::reply_after_merge("QA", Some(slack_reply(false, 15)), None, true, ThreadState::Todo)]
     #[case::own_reply_after_merge("QA", Some(slack_reply(true, 15)), None, true, ThreadState::Settled { at: time(MERGED_AT) })]
