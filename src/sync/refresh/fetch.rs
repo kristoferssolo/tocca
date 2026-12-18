@@ -11,7 +11,7 @@ use crate::{
 };
 use dioxus::logger::tracing::{debug, error, info, warn};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -176,12 +176,15 @@ async fn fetch_with_added(
     let Some((fetcher, mut keys)) = added else {
         return Ok(fetch);
     };
-    keys.retain(|key| {
-        !fetch
-            .contexts
-            .iter()
-            .any(|context| matches!(context, Context::Ticket(ticket) if ticket.key == *key))
-    });
+    let fetched_keys = fetch
+        .contexts
+        .iter()
+        .filter_map(|context| match context {
+            Context::Ticket(ticket) => Some(&ticket.key),
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
+    keys.retain(|key| !fetched_keys.contains(key));
     if !keys.is_empty() {
         let tickets = fetcher.fetch_tickets(&keys).await?;
         fetch

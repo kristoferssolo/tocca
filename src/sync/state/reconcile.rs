@@ -61,6 +61,8 @@ impl CachedInputs {
         incoming: &[Context],
     ) -> Vec<(String, ContextMark)> {
         let mut carried = Vec::new();
+        let mut seen = HashSet::new();
+        let mut key_buf = String::new();
         for context in &self.contexts {
             let Context::Slack(merged) = context else {
                 continue;
@@ -99,15 +101,15 @@ impl CachedInputs {
                 if auto == Turn::Done || slack.messages.iter().any(|message| message.at > cutoff) {
                     continue;
                 }
-                let key = split.key();
-                if self.context_marks.contains_key(&key)
-                    || carried.iter().any(|(known, _)| *known == key)
+                split.write_key(&mut key_buf);
+                if self.context_marks.contains_key(key_buf.as_str())
+                    || !seen.insert((slack.channel_id.as_str(), slack.thread_ts.as_str()))
                 {
                     continue;
                 }
                 let at = incoming_at(split).map_or(cutoff, |incoming| incoming.max(cutoff));
                 carried.push((
-                    key,
+                    key_buf.clone(),
                     ContextMark {
                         status: ContextStatus::Done,
                         auto,
