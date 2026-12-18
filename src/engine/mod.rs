@@ -19,13 +19,15 @@
 //! the user spoke last or it is empty. A direct message, or a message that
 //! mentions the user, after the user's last reply makes it a new ask again.
 //! A direct message from Jira's Slack app that reports a change of status,
-//! description, or attachments is informational: it stays visible, but is
-//! passed over here as if it were not there, reopens no settled item, ends no
-//! wait, and is unread only when the user marks it so. One that reports an
-//! assigned or new ticket is a new ask until that ticket is done. The app's
-//! comments, mentions, and any wording tocca does not know are ordinary
-//! messages. Attached notes are informational. Standalone notes are the user's
-//! move.
+//! description, or attachments, or a comment that does not mention the user,
+//! is informational: it stays visible, but is passed over here as if it were
+//! not there, reopens no settled item, ends no wait, and is unread only when
+//! the user marks it so. The ticket shows the comment itself. One that reports
+//! an assigned or new ticket is a new ask until that ticket is done, and one
+//! that reports a comment mentioning the user is a new ask until the user
+//! comments on that ticket after it or the ticket is done. Any wording tocca
+//! does not know is an ordinary message. Attached notes are informational.
+//! Standalone notes are the user's move.
 //!
 //! The user can place a context by hand, which overrides the grouping above. A
 //! moved ticket takes its whole work item along: everything grouped under it,
@@ -561,37 +563,53 @@ fn with_merge_settle(
     }
 }
 
-/// The fetched tickets that are done, whichever work item holds them, since
-/// the user can move a direct message away from its ticket
+/// What the fetched tickets answer of Jira's direct messages, whichever work
+/// item holds them, since the user can move a direct message away from its
+/// ticket
 struct DoneTickets<'a> {
+    /// The tickets that are done
     keys: HashSet<&'a TicketKey>,
+    /// The user's last comment on each ticket they commented on
+    commented: HashMap<&'a TicketKey, Timestamp>,
     projects: &'a [&'a str],
 }
 
 impl<'a> DoneTickets<'a> {
     fn new(input: &Input<'a>) -> Self {
+        let mut keys = HashSet::new();
+        let mut commented = HashMap::new();
+        for context in input.contexts {
+            let Context::Ticket(ticket) = context else {
+                continue;
+            };
+            if ticket.category == StatusCategory::Done {
+                keys.insert(&ticket.key);
+            }
+            let mine = ticket.discussion.comments.iter();
+            if let Some(at) = mine.filter(|comment| comment.from_me).map(|c| c.at).max() {
+                commented.insert(&ticket.key, at);
+            }
+        }
         Self {
-            keys: input
-                .contexts
-                .iter()
-                .filter_map(|context| match context {
-                    Context::Ticket(ticket) if ticket.category == StatusCategory::Done => {
-                        Some(&ticket.key)
-                    }
-                    _ => None,
-                })
-                .collect(),
+            keys,
+            commented,
             projects: input.jira_projects,
         }
     }
 
-    /// Whether `message` reports the assignment of a ticket that is done
+    /// Whether `message` reports the assignment of a ticket that is done, or
+    /// a mention on a ticket that is done or that the user commented on since
     fn finished(&self, slack: &SlackThread, message: &Message) -> bool {
-        message.notice == Some(JiraNotice::Assignment)
-            && TicketKey::find_in(&message.text, self.projects)
-                .as_ref()
-                .or(slack.ticket.as_ref())
-                .is_some_and(|key| self.keys.contains(key))
+        let Some(notice @ (JiraNotice::Assignment | JiraNotice::Mention)) = message.notice else {
+            return false;
+        };
+        let found = TicketKey::find_in(&message.text, self.projects);
+        let Some(key) = found.as_ref().or(slack.ticket.as_ref()) else {
+            return false;
+        };
+        self.keys.contains(key)
+            || notice == JiraNotice::Mention
+                && self.commented.get(key).is_some_and(|&at| at > message.at)
     }
 }
 
@@ -2091,7 +2109,8 @@ mod tests {
         let text = match notice {
             Some(JiraNotice::Update) => format!("Ann transitioned {key} from Review ⟶ Done"),
             Some(JiraNotice::Assignment) => format!("Ann assigned {key} from Unassigned ⟶ you"),
-            None => format!("Ann commented on {key}"),
+            Some(JiraNotice::Mention) => format!("Ann mentioned you in a comment on {key}"),
+            None => format!("Ann updated {key}"),
         };
         let message = Message {
             text,
@@ -2108,7 +2127,8 @@ mod tests {
     #[rstest]
     #[case::update(Some(JiraNotice::Update), ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::assignment(Some(JiraNotice::Assignment), ThreadState::Settled { at: time(MERGED_AT) })]
-    #[case::comment_or_unknown(None, ThreadState::Todo)]
+    #[case::mention(Some(JiraNotice::Mention), ThreadState::Settled { at: time(MERGED_AT) })]
+    #[case::unknown(None, ThreadState::Todo)]
     fn jira_notices_keep_a_finished_item_settled(
         #[case] notice: Option<JiraNotice>,
         #[case] expected: ThreadState,
@@ -2130,7 +2150,7 @@ mod tests {
 
     #[rstest]
     #[case::update(Some(JiraNotice::Update), ThreadState::Settled { at: time(15) })]
-    #[case::comment_or_unknown(None, ThreadState::Todo)]
+    #[case::unknown(None, ThreadState::Todo)]
     fn a_jira_update_does_not_bring_back_an_ask_settled_before_it(
         #[case] notice: Option<JiraNotice>,
         #[case] expected: ThreadState,
@@ -2148,13 +2168,43 @@ mod tests {
     #[rstest]
     #[case::update(Some(JiraNotice::Update), None)]
     #[case::assignment(Some(JiraNotice::Assignment), Some(5))]
-    #[case::comment_or_unknown(None, Some(5))]
+    #[case::mention(Some(JiraNotice::Mention), Some(5))]
+    #[case::unknown(None, Some(5))]
     fn jira_updates_never_count_as_unread(
         #[case] notice: Option<JiraNotice>,
         #[case] expected: Option<i64>,
     ) {
         let unread = unread_in(&jira_dm(12, notice, "TWR-17"), None);
         assert_eq!(unread, expected.map(time));
+    }
+
+    #[rstest]
+    #[case::unanswered(&[], true)]
+    #[case::commented_before_it(&[(true, 11)], true)]
+    #[case::someone_else_commented(&[(false, 13)], true)]
+    #[case::commented_after_it(&[(true, 11), (false, 12), (true, 13)], false)]
+    fn a_jira_mention_asks_until_the_user_comments_on_its_ticket(
+        #[case] comments: &[(bool, i64)],
+        #[case] asks: bool,
+    ) {
+        let comments = comments
+            .iter()
+            .map(|&(from_me, second)| message(from_me, second))
+            .collect();
+        let mut ticket = ticket(&tower_key(), "In Progress", StatusCategory::InProgress);
+        if let Context::Ticket(ticket) = &mut ticket {
+            ticket.discussion.comments = comments;
+        }
+        let contexts = [ticket, jira_dm(12, Some(JiraNotice::Mention), "TWR-17")];
+        let thread = ticket_thread(&contexts, None, None, true);
+        let mention = assert_some!(
+            thread
+                .contexts
+                .iter()
+                .find(|context| matches!(context.context, Context::Slack(_)))
+        );
+        let turn = if asks { Turn::New } else { Turn::Done };
+        assert_eq!((mention.turn, mention.ask.is_some()), (turn, asks));
     }
 
     #[rstest]

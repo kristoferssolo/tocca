@@ -154,7 +154,7 @@ impl<'a> Source<'a> {
     fn slack(self, slack: &SlackThread) -> Request {
         let pending = view::unanswered(slack)
             .iter()
-            .filter(|message| message.notice.is_none())
+            .filter(|message| matches!(message.notice, None | Some(JiraNotice::Mention)))
             .collect::<Vec<_>>();
         // The list has room for what was asked, not for all that led to it.
         let questions = pending
