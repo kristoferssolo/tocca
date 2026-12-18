@@ -188,12 +188,25 @@ impl AppState {
             match api::save_standup(id, text).await {
                 Ok(saved) => {
                     self.notice.set(None);
-                    self.standup.saved.set(Some(saved));
+                    self.keep_saved(id, saved);
                 }
                 Err(error) => self.fail(&error),
             }
             self.standup.saving.set(false);
         });
+    }
+
+    /// Keeps `saved` as the last saved standup. The draft saved as `id` is
+    /// that standup from now on, also when it was saved as a new one because
+    /// a later draft had replaced it.
+    fn keep_saved(mut self, id: StandupId, saved: SavedStandup) {
+        if let Standup::Ready(edit) = &mut *self.standup.shown.write()
+            && edit.id == id
+            && id != saved.id
+        {
+            edit.id = saved.id;
+        }
+        self.standup.saved.set(Some(saved));
     }
 
     /// Copies the standup as edited to the clipboard.

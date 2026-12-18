@@ -1,6 +1,5 @@
 use crate::{
     api::{SavedStandup, StandupId},
-    domain::ThreadId,
     store::{
         Result, Store,
         time::{format_timestamp, parse_timestamp},
@@ -8,13 +7,13 @@ use crate::{
 };
 use jiff::Timestamp;
 
-/// Something a saved standup reported as done in one work item
+/// Something a saved standup reported as done
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandupReport {
     /// When the standup that reported it was drafted
     pub drafted_at: Timestamp,
-    pub thread: ThreadId,
-    pub detail: String,
+    /// The pull request, ticket, message, or work item that showed it
+    pub evidence: String,
 }
 
 impl Store {
@@ -53,8 +52,9 @@ impl Store {
         .transpose()
     }
 
-    /// Record a draft made at `drafted_at` and what it reports as done, in
-    /// place of any draft that was never saved
+    /// Record a draft made at `drafted_at` and the `evidence` of what it
+    /// reports as done, in place of the earlier drafts that were never saved.
+    /// A draft made later stays, as it may have been recorded first.
     ///
     /// # Errors
     ///
@@ -62,7 +62,7 @@ impl Store {
     pub async fn record_standup_draft<'a>(
         &self,
         drafted_at: Timestamp,
-        reports: impl IntoIterator<Item = (&'a ThreadId, &'a str)>,
+        evidence: impl IntoIterator<Item = &'a str>,
     ) -> Result<StandupId> {
         let drafted_at = format_timestamp(drafted_at);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -88,23 +88,23 @@ impl Store {
             WHERE
                 saved_at IS NULL
                 AND id <> ?1
+                AND drafted_at <= ?2
             "#,
             id,
+            drafted_at,
         )
         .execute(&mut *tx)
         .await?;
-        for (thread, detail) in reports {
-            let thread = thread.as_str();
+        for evidence in evidence {
             sqlx::query!(
                 r#"
                 INSERT INTO
-                    standup_reports (standup_id, thread_id, detail)
+                    standup_reports (standup_id, evidence)
                 VALUES
-                    (?1, ?2, ?3) ON CONFLICT DO NOTHING
+                    (?1, ?2) ON CONFLICT DO NOTHING
                 "#,
                 id,
-                thread,
-                detail,
+                evidence,
             )
             .execute(&mut *tx)
             .await?;
@@ -180,8 +180,7 @@ impl Store {
             r#"
             SELECT
                 standups.drafted_at,
-                standup_reports.thread_id,
-                standup_reports.detail
+                standup_reports.evidence
             FROM
                 standup_reports
                 JOIN standups ON standups.id = standup_reports.standup_id
@@ -189,8 +188,7 @@ impl Store {
                 standups.saved_at IS NOT NULL
             ORDER BY
                 standups.drafted_at ASC,
-                standup_reports.thread_id ASC,
-                standup_reports.detail ASC
+                standup_reports.evidence ASC
             "#
         )
         .fetch_all(&self.pool)
@@ -199,8 +197,7 @@ impl Store {
             .map(|row| {
                 Ok(StandupReport {
                     drafted_at: parse_timestamp("standups.drafted_at", &row.drafted_at)?,
-                    thread: ThreadId::from_stored(row.thread_id),
-                    detail: row.detail,
+                    evidence: row.evidence,
                 })
             })
             .collect()
@@ -211,14 +208,30 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::open_temp_store;
-    use claims::{assert_ok, assert_ok_eq, assert_some};
+    use claims::{assert_ok, assert_ok_eq, assert_some_eq};
+
+    const MERGE: &str = "pr:studio/app#42 merged";
+    const NOTE: &str = "settled:note:1";
 
     fn at(text: &str) -> Timestamp {
         assert_ok!(text.parse())
     }
 
-    fn thread(id: &str) -> ThreadId {
-        ThreadId::from_stored(id.to_owned())
+    async fn unsaved(store: &Store) -> i64 {
+        assert_ok!(
+            sqlx::query_scalar!(
+                r#"
+                SELECT
+                    count(*)
+                FROM
+                    standups
+                WHERE
+                    saved_at IS NULL
+                "#
+            )
+            .fetch_one(&store.pool)
+            .await
+        )
     }
 
     #[tokio::test]
@@ -283,16 +296,8 @@ mod tests {
     #[tokio::test]
     async fn only_saved_standups_report_what_they_covered() {
         let db = open_temp_store().await;
-        let (export, import) = (thread("ticket:APP-1"), thread("ticket:APP-2"));
         let drafted_at = at("2026-12-10T07:20:00Z");
-        let saved = assert_ok!(
-            db.store
-                .record_standup_draft(
-                    drafted_at,
-                    [(&export, "My pull request was merged: Export")],
-                )
-                .await
-        );
+        let saved = assert_ok!(db.store.record_standup_draft(drafted_at, [MERGE]).await);
         assert_ok_eq!(db.store.standup_reports().await, []);
 
         assert_ok!(
@@ -302,18 +307,12 @@ mod tests {
         );
         let replaced = assert_ok!(
             db.store
-                .record_standup_draft(
-                    at("2026-12-14T07:00:00Z"),
-                    [(&import, "Thread marked settled")],
-                )
+                .record_standup_draft(at("2026-12-14T07:00:00Z"), [NOTE])
                 .await
         );
         let shown = assert_ok!(
             db.store
-                .record_standup_draft(
-                    at("2026-12-14T07:10:00Z"),
-                    [(&import, "Thread marked settled")],
-                )
+                .record_standup_draft(at("2026-12-14T07:10:00Z"), [NOTE])
                 .await
         );
         assert_ne!(replaced, shown, "a client may still hold the replaced id");
@@ -322,25 +321,37 @@ mod tests {
             db.store.standup_reports().await,
             [StandupReport {
                 drafted_at,
-                thread: export,
-                detail: "My pull request was merged: Export".to_owned(),
+                evidence: MERGE.to_owned(),
             }]
         );
-        let unsaved = assert_ok!(
-            sqlx::query_scalar!(
-                r#"
-                SELECT
-                    count(*)
-                FROM
-                    standups
-                WHERE
-                    saved_at IS NULL
-                "#
-            )
-            .fetch_one(&db.store.pool)
-            .await
+        assert_eq!(unsaved(&db.store).await, 1, "a later draft replaces it");
+    }
+
+    #[tokio::test]
+    async fn a_draft_that_finishes_late_leaves_the_newer_one_its_reports() {
+        let db = open_temp_store().await;
+        let drafted_at = at("2026-12-14T07:10:00Z");
+        // Drafted again while the first request was still running
+        let shown = assert_ok!(db.store.record_standup_draft(drafted_at, [MERGE]).await);
+        assert_ok!(
+            db.store
+                .record_standup_draft(at("2026-12-14T07:00:00Z"), [NOTE])
+                .await
         );
-        assert_eq!(unsaved, 1, "the next draft replaces an unsaved one");
+
+        let saved = assert_ok!(
+            db.store
+                .save_standup(shown, "1. Shipped", at("2026-12-14T07:20:00Z"))
+                .await
+        );
+        assert_eq!(saved.id, shown);
+        assert_ok_eq!(
+            db.store.standup_reports().await,
+            [StandupReport {
+                drafted_at,
+                evidence: MERGE.to_owned(),
+            }]
+        );
     }
 
     #[tokio::test]
@@ -362,9 +373,6 @@ mod tests {
                 .await
         );
         assert_ne!(saved.id, shown);
-        assert_eq!(
-            assert_some!(assert_ok!(db.store.load_standup().await)),
-            saved
-        );
+        assert_some_eq!(assert_ok!(db.store.load_standup().await), saved);
     }
 }

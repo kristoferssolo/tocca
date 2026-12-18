@@ -1,40 +1,37 @@
-use crate::domain::ThreadId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-/// What standups reported as done, by work item
+/// The finished work that standups reported, by its evidence
 ///
-/// When work was done is not always known: an item settles again each time
-/// the user dismisses it, and a ticket changes long after its work merged.
+/// When work was done is not always known: a ticket changes long after its
+/// work merged, and an item settles again each time the user dismisses it.
 /// Whatever the dates say, a standup never reports what an earlier one did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Reported(BTreeMap<ThreadId, BTreeSet<String>>);
+pub struct Reported(BTreeSet<String>);
 
 impl Reported {
-    pub fn insert(&mut self, thread: ThreadId, detail: String) {
-        self.0.entry(thread).or_default().insert(detail);
+    pub fn insert(&mut self, evidence: String) {
+        self.0.insert(evidence);
     }
 
     #[must_use]
-    pub fn contains(&self, thread: &ThreadId, detail: &str) -> bool {
-        self.0
-            .get(thread)
-            .is_some_and(|details| details.contains(detail))
+    pub fn contains(&self, evidence: &str) -> bool {
+        self.0.contains(evidence)
     }
 
-    /// Each work item with one thing reported for it, in a stable order
-    pub fn iter(&self) -> impl Iterator<Item = (&ThreadId, &str)> {
-        self.0.iter().flat_map(|(thread, details)| {
-            details.iter().map(move |detail| (thread, detail.as_str()))
-        })
+    /// The evidence of everything reported, in a stable order
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
     }
 }
 
-impl FromIterator<(ThreadId, String)> for Reported {
-    fn from_iter<I: IntoIterator<Item = (ThreadId, String)>>(reports: I) -> Self {
-        let mut reported = Self::default();
-        for (thread, detail) in reports {
-            reported.insert(thread, detail);
-        }
-        reported
+impl Extend<String> for Reported {
+    fn extend<I: IntoIterator<Item = String>>(&mut self, evidence: I) {
+        self.0.extend(evidence);
+    }
+}
+
+impl FromIterator<String> for Reported {
+    fn from_iter<I: IntoIterator<Item = String>>(evidence: I) -> Self {
+        Self(evidence.into_iter().collect())
     }
 }

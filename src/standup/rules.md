@@ -7,7 +7,7 @@ heading, introduction, code fence, or explanation.
 
 The facts are the JSON inside the standup-data tags, in these sections:
 
-- "Since the last meeting": recently settled work that my earlier standups have
+- "Since the last meeting": recently finished work that my earlier standups have
   not reported. It can still have open parts, and a merged pull request alone
   does not mean the whole task is complete. Report reviewing a colleague's code
   as a review. When the list is empty I finished nothing new: item 1 then says

@@ -65,7 +65,7 @@ where
     let mut reported = Reported::default();
     for report in saved {
         if window.follows_draft(report.drafted_at, &schedule)? {
-            reported.insert(report.thread, report.detail);
+            reported.insert(report.evidence);
         }
     }
     let input = build_input(threads, &window, &reported);
@@ -174,6 +174,7 @@ mod tests {
         #[case] reported_again: bool,
     ) {
         const DETAIL: &str = "Assigned ticket status is Done: Export all invoices";
+        const EVIDENCE: &str = "ticket:APP-8 done";
         let key = assert_some!(TicketKey::parse("APP-8"));
         let done_at = assert_ok!("2026-12-09T09:00:00Z".parse());
         let thread = builders::thread(
@@ -190,8 +191,7 @@ mod tests {
         );
         let saved = vec![StandupReport {
             drafted_at: assert_ok!(drafted_at.parse()),
-            thread: thread.id.clone(),
-            detail: DETAIL.to_owned(),
+            evidence: EVIDENCE.to_owned(),
         }];
         let mut prompt = String::new();
         let (_, reports) = assert_ok!(
@@ -203,6 +203,11 @@ mod tests {
         );
 
         assert_eq!(prompt.contains(DETAIL), reported_again, "{prompt}");
-        assert_eq!(reports.iter().count(), usize::from(reported_again));
+        let expected = if reported_again {
+            vec![EVIDENCE]
+        } else {
+            vec![]
+        };
+        assert_eq!(reports.iter().collect::<Vec<_>>(), expected);
     }
 }
