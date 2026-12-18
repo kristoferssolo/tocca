@@ -136,11 +136,18 @@ jobs:
           key: ${{ matrix.cache_key }}
           cache-bin: false
       # The default desktop feature builds the WebKitGTK webview on Linux.
-      # When the dependency cache is an exact hit, clippy and rustdoc only check
-      # this crate and never re-run *-sys build scripts or link the binary.
+      # Clippy and rustdoc never link the binary, so apt is skipped on an exact
+      # cache hit when the WebKitGTK build script output was restored. rust-cache
+      # can save a pruned target directory under the exact key, hence the check.
       - name: Install desktop build dependencies
-        if: matrix.desktop && steps.rust-cache.outputs.cache-hit != 'true'
+        if: matrix.desktop
+        env:
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: |
+          if [[ "$CACHE_HIT" == "true" ]] && compgen -G 'target/debug/build/webkit2gtk-sys-*/output' > /dev/null; then
+            echo "Dependency cache already holds the WebKitGTK build script output"
+            exit 0
+          fi
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev
       - name: Verify Cargo.lock is up to date
