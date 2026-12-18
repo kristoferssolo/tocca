@@ -605,8 +605,15 @@ impl AppState {
     }
 
     /// Marks the source `context` done and offers Undo under `text`, with
-    /// what `returns` it.
-    fn done_with(mut self, context: String, text: String, returns: Option<&'static str>) {
+    /// what `returns` it. Undo `restores` the status the user had set there by
+    /// hand, which may be all that asked.
+    fn done_with(
+        mut self,
+        context: String,
+        restores: Option<ContextStatus>,
+        text: String,
+        returns: Option<&'static str>,
+    ) {
         if self.pending_status.peek().is_some() {
             return;
         }
@@ -616,7 +623,7 @@ impl AppState {
             let done = self.finish(request.await);
             self.pending_status.set(None);
             if done {
-                self.offer_undo(text, returns, Undo::Source(context));
+                self.offer_undo(text, returns, Undo::Source { context, restores });
             }
         });
     }
@@ -891,12 +898,12 @@ impl AppState {
     }
 
     /// Takes back what the Undo toast offers: the item returns to the inbox,
-    /// or the source to what tocca makes of it.
+    /// or the source to the status it had.
     fn undo(mut self) {
         let undo = self.toast.write().undo();
         match undo {
             Some(Undo::Item(id)) => self.reopen(id),
-            Some(Undo::Source(context)) => self.set_status(context, None),
+            Some(Undo::Source { context, restores }) => self.set_status(context, restores),
             None => {}
         }
     }

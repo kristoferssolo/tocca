@@ -3,7 +3,7 @@
 //! work item asks.
 
 use crate::{
-    domain::{Context, ThreadId},
+    domain::{Context, ContextStatus, ThreadId},
     ui::{
         AppState,
         attention::requests::{Kind, Request},
@@ -99,17 +99,13 @@ fn Reading(request: Request, related: Vec<Request>) -> Element {
     let source_key = source.context.key();
     let item_key = view::key(thread);
     let start = view::start_kind(thread);
-    let ends = request.kind.ends_with_source();
-    let ending = ends.then(|| Ending {
-        context: source_key.clone(),
-        text: format!("Done: {}", request.summary()),
-        returns: view::source_returns(&source.context),
-        also: related
-            .iter()
-            .filter(|other| other.context == request.context && other.kind.ends_with_source())
-            .map(Request::summary)
-            .collect(),
-    });
+    let ending = Ending::of(&request);
+    let ends = ending.is_some();
+    let also_ends = related
+        .iter()
+        .filter(|other| other.context == request.context && other.kind.ends_with_source())
+        .map(Request::summary)
+        .collect::<Vec<_>>();
     let leads = matches!(
         (&request.kind, start),
         (Kind::Fix(_), _) | (Kind::Start, Some(_))
@@ -162,6 +158,7 @@ fn Reading(request: Request, related: Vec<Request>) -> Element {
                     asked: thread.asked.is_some(),
                     primary: ends && !leads,
                     ending,
+                    also_ends,
                 }
                 OpenSource { context: source.context.clone(), primary: !ends && !leads }
                 if request.kind == Kind::FollowUp {
@@ -225,20 +222,44 @@ fn OpenSource(context: Context, primary: bool) -> Element {
 
 /// The source a press of Done ends, with the request it asks
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Ending {
+pub struct Ending {
     context: String,
+    /// The status the user set on it by hand, which Undo puts back. It may be
+    /// all that put the source on the list.
+    restores: Option<ContextStatus>,
     /// The Undo toast's text
     text: String,
     returns: Option<&'static str>,
-    /// Its other requests, which go with it
-    also: Vec<String>,
+}
+
+impl Ending {
+    /// What Done on `request` ends, unless the request outlives its source,
+    /// as a fix does.
+    pub fn of(request: &Request) -> Option<Self> {
+        let source = request.source()?;
+        request.kind.ends_with_source().then(|| Self {
+            context: source.context.key(),
+            restores: source.manual,
+            text: format!("Done: {}", request.summary()),
+            returns: view::source_returns(&source.context),
+        })
+    }
+}
+
+impl AppState {
+    /// Marks the source of `ending` done and offers Undo, which puts back the
+    /// status the user had set on it.
+    pub fn end(self, ending: Ending) {
+        self.done_with(ending.context, ending.restores, ending.text, ending.returns);
+    }
 }
 
 /// Done, and beside it the menu of every other way to put the work away,
 /// each with what brings it back. Done ends the source in `ending` and leaves
-/// the rest of the work item; without one, as for a fix or a note, the button
-/// only opens the menu. `requests` counts what the item asks, this one
-/// included, and `asked` says the user's own question has no reply yet.
+/// the rest of the work item, with the requests in `also_ends` that share
+/// it; without one, as for a fix or a note, the button only opens the menu.
+/// `requests` counts what the item asks, this one included, and `asked` says
+/// the user's own question has no reply yet.
 ///
 /// The snooze presets open from the same button, so the Snooze key lands
 /// here too.
@@ -250,6 +271,7 @@ fn DoneMenu(
     asked: bool,
     primary: bool,
     ending: Option<Ending>,
+    also_ends: Vec<String>,
 ) -> Element {
     let state = use_context::<AppState>();
     let menu = format!("done-{id}");
@@ -269,11 +291,11 @@ fn DoneMenu(
         let pending = state.pending_status.read();
         pending.is_some() && *pending == pending_for
     })();
-    let tip = ending.as_ref().map(|ending| {
-        let label = if ending.also.is_empty() {
+    let tip = ending.as_ref().map(|_| {
+        let label = if also_ends.is_empty() {
             "Done with this source".to_owned()
         } else {
-            format!("Also clears: {}", ending.also.join(", "))
+            format!("Also clears: {}", also_ends.join(", "))
         };
         state.shortcuts.tip(&label, Command::TabDone)
     });
@@ -293,9 +315,7 @@ fn DoneMenu(
                         class,
                         "data-tip": tip,
                         disabled: pending,
-                        onclick: move |_| {
-                            state.done_with(ending.context.clone(), ending.text.clone(), ending.returns);
-                        },
+                        onclick: move |_| state.end(ending.clone()),
                         Icon { glyph: Glyph::Check }
                         "Done"
                     }
@@ -409,7 +429,7 @@ fn DoneChoices(
                     command: Command::TabDone,
                     onpick: move |()| {
                         state.close_snooze_menu();
-                        state.done_with(ending.context.clone(), ending.text.clone(), ending.returns);
+                        state.end(ending.clone());
                     },
                 }
             }
@@ -522,10 +542,59 @@ mod tests {
         ui::{
             attention::tests::{ELZA, HOLDS, RIHARDS},
             tests::{Screen, details_of, fixture_threads},
-            view::Section,
+            view::{Section, Undo},
         },
     };
-    use claims::assert_some;
+    use claims::{assert_none, assert_some, assert_some_eq};
+    use rstest::rstest;
+
+    /// Done replaces a status the user set by hand, so Undo has to put that
+    /// status back: clearing it instead would leave a source that only the
+    /// status put on the list off it.
+    #[rstest]
+    #[case::put_on_the_list_by_hand(Some(ContextStatus::NeedsReply))]
+    #[case::asking_by_itself(None)]
+    fn undoing_done_restores_the_status_the_source_had(#[case] manual: Option<ContextStatus>) {
+        let threads = fixture_threads()
+            .into_iter()
+            .filter(|thread| thread.title == "Payment holds API")
+            .map(|mut thread| {
+                for entry in &mut thread.contexts {
+                    entry.manual = manual;
+                }
+                thread
+            })
+            .collect();
+        let mut screen = Screen::start(threads);
+        screen.select(ELZA);
+        let request = assert_some!(screen.state.attention.selected_request());
+        let ending = assert_some!(Ending::of(&request));
+        assert_eq!(ending.restores, manual);
+
+        let state = screen.state;
+        let context = ending.context.clone();
+        screen.in_runtime(|| {
+            let mut toast = state.toast;
+            let undo = Undo::Source {
+                context: context.clone(),
+                restores: ending.restores,
+            };
+            toast
+                .write()
+                .show(ending.text.clone(), ending.returns, undo);
+            state.undo();
+        });
+        assert_some_eq!(state.pending_status.peek().as_ref(), &context);
+        assert!(!state.toast.peek().visible);
+    }
+
+    #[test]
+    fn a_fix_outlives_its_source_so_done_ends_nothing() {
+        let mut screen = Screen::start(fixture_threads());
+        screen.select("Move to In review");
+        let request = assert_some!(screen.state.attention.selected_request());
+        assert_none!(Ending::of(&request));
+    }
 
     #[test]
     fn selecting_a_request_reads_its_source_and_reaches_the_others() {

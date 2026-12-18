@@ -2061,8 +2061,12 @@ impl<T: PartialEq> Replay<T> {
 pub enum Undo {
     /// Returns the work item to the inbox
     Item(ThreadId),
-    /// Hands the source with this context key back to tocca
-    Source(String),
+    /// Gives the source with the key `context` the status it had before Done:
+    /// the one the user set by hand, or else what tocca makes of it
+    Source {
+        context: String,
+        restores: Option<ContextStatus>,
+    },
 }
 
 /// The Undo toast at the bottom of the window. A hidden toast keeps its text
@@ -2906,7 +2910,10 @@ mod tests {
         assert_eq!(toast.undo(), Some(Undo::Item(two)));
         assert_eq!(toast.undo(), None);
 
-        let source = Undo::Source("slack:C1:1.0".to_owned());
+        let source = Undo::Source {
+            context: "slack:C1:1.0".to_owned(),
+            restores: None,
+        };
         let third = toast.show("Snoozed until tomorrow".to_owned(), None, source);
         toast.expire(second);
         assert!(toast.visible);
