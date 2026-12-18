@@ -1,0 +1,789 @@
+use super::*;
+use crate::domain::StatusCategory;
+use claims::{assert_ok, assert_some};
+use rstest::{fixture, rstest};
+use serde_json::{Value, json};
+use std::{assert_matches, fs};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{body_json, header, method, path, query_param},
+};
+
+/// `dev@example.com:test-token`, base64-encoded.
+const BASIC_AUTH: &str = "Basic ZGV2QGV4YW1wbGUuY29tOnRlc3QtdG9rZW4=";
+const JQL: &str = "assignee = currentUser() AND (statusCategory != Done OR \
+                   statusCategoryChangedDate >= -14d) ORDER BY updated DESC";
+
+fn fixture_json(name: &str) -> Value {
+    let path = format!("{}/tests/fixtures/jira/{name}", env!("CARGO_MANIFEST_DIR"));
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[fixture]
+async fn server() -> MockServer {
+    MockServer::start().await
+}
+
+fn client(server: &MockServer) -> JiraClient {
+    let site = Url::parse(&server.uri()).unwrap();
+    JiraClient::new(&site, "dev@example.com", "test-token").unwrap()
+}
+
+fn key() -> TicketKey {
+    TicketKey::parse("DEMO-42").unwrap()
+}
+
+#[rstest]
+#[tokio::test]
+async fn assigned_tickets_reads_every_page(#[future(awt)] server: MockServer) {
+    let fields = [
+        "summary",
+        "status",
+        "updated",
+        "description",
+        "comment",
+        "assignee",
+        "parent",
+        "subtasks",
+        "issuelinks",
+        "attachment",
+    ];
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/search/jql"))
+        .and(header("authorization", BASIC_AUTH))
+        .and(header("accept", "application/json"))
+        .and(body_json(
+            json!({ "jql": JQL, "fields": fields, "maxResults": 100 }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture_json("search_page_1.json")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/search/jql"))
+        .and(header("authorization", BASIC_AUTH))
+        .and(body_json(json!({
+            "jql": JQL,
+            "fields": fields,
+            "maxResults": 100,
+            "nextPageToken": "CAEaAggD",
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture_json("search_page_2.json")))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let tickets = assert_ok!(client(&server).assigned_tickets(14).await);
+
+    let keys = tickets
+        .iter()
+        .map(|ticket| ticket.key.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(keys, ["DEMO-42", "DEMO-57", "DEMO-31"]);
+    assert_eq!(tickets[0].url, format!("{}/browse/DEMO-42", server.uri()));
+    assert_eq!(tickets[2].status, "Done");
+    assert_eq!(tickets[2].category, StatusCategory::Done);
+}
+
+/// An issue shaped like a real one: a screenshot that `alt` names, and a
+/// file linked within text that only its Media Services id names
+fn issue_with_attachments() -> Value {
+    let attachment = |id: &str, filename: &str, mime_type: &str| {
+        json!({
+            "id": id,
+            "filename": filename,
+            "mimeType": mime_type,
+            "size": 166_533,
+            "created": "2026-12-14T11:19:29.246+0200",
+            "content": format!("https://jira-prod.example.test/rest/api/3/attachment/content/{id}"),
+        })
+    };
+    json!({
+        "key": "DEMO-70",
+        "fields": {
+            "summary": "Show the purchase amount",
+            "status": { "name": "To Do", "statusCategory": { "key": "new" } },
+            "updated": "2026-12-14T09:23:44.000+0000",
+            "description": { "type": "doc", "version": 1, "content": [{ "type": "bulletList", "content": [
+                { "type": "listItem", "content": [
+                    { "type": "paragraph", "content": [{ "type": "text", "text": "Screenshot:" }] },
+                    { "type": "mediaSingle", "attrs": { "layout": "align-start" }, "content": [
+                        { "type": "media", "attrs": {
+                            "type": "file", "id": "media-shot", "alt": "shot (6).png",
+                            "collection": "", "width": 1349, "height": 664,
+                        } },
+                    ] },
+                ] },
+                { "type": "listItem", "content": [
+                    { "type": "paragraph", "content": [
+                        { "type": "text", "text": "Docs: " },
+                        { "type": "mediaInline", "attrs": { "type": "file", "id": "media-json", "collection": "" } },
+                    ] },
+                ] },
+            ] }] },
+            "attachment": [
+                attachment("10001", "shot (6).png", "image/png"),
+                attachment("10002", "api(1).json", "text/plain"),
+                attachment("10003", "unused.txt", "text/plain"),
+            ],
+        },
+    })
+}
+
+/// The answer for the first attachment: its media redirect, or a refusal
+/// that must neither repeat nor stop the lookup of the others
+#[rstest]
+#[case::redirect(Some("media-shot"))]
+#[case::refused(None)]
+#[tokio::test]
+async fn media_refers_to_attachments_asking_jira_once_which_file_each_is(
+    #[future(awt)] server: MockServer,
+    #[case] first_media_id: Option<&str>,
+) {
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "isLast": true, "issues": [issue_with_attachments()] })),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    for (id, media_id) in [
+        ("10001", first_media_id),
+        ("10002", Some("media-json")),
+        ("10003", Some("media-old")),
+    ] {
+        let response = media_id.map_or_else(
+            || ResponseTemplate::new(403),
+            |media_id| {
+                ResponseTemplate::new(303).insert_header(
+                    "Location",
+                    format!("https://api.media.atlassian.com/file/{media_id}/binary?token=t")
+                        .as_str(),
+                )
+            },
+        );
+        Mock::given(method("GET"))
+            .and(path(format!("/rest/api/3/attachment/content/{id}")))
+            .and(header("authorization", BASIC_AUTH))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let client = client(&server);
+
+    let first = assert_ok!(client.assigned_tickets(14).await);
+    let second = assert_ok!(client.assigned_tickets(14).await);
+
+    assert_eq!(first, second);
+    let discussion = &assert_some!(first.first()).discussion;
+    assert_eq!(
+        discussion.description,
+        "• Screenshot:\n    <attachment:10001|shot (6).png>\n• Docs: <attachment:10002|api(1).json>"
+    );
+    let files = discussion
+        .attachments
+        .iter()
+        .map(|file| (file.filename.as_str(), file.url.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        files,
+        [
+            (
+                "shot (6).png",
+                format!("{}/rest/api/3/attachment/content/10001", server.uri())
+            ),
+            (
+                "api(1).json",
+                format!("{}/rest/api/3/attachment/content/10002", server.uri())
+            ),
+        ]
+    );
+}
+
+#[rstest]
+#[case::invalid_key("/key", json!("DEMO_OPS-1"))]
+#[case::unknown_status_category("/fields/status/statusCategory/key", json!("undefined"))]
+#[case::invalid_timestamp("/fields/updated", json!("yesterday"))]
+#[tokio::test]
+async fn assigned_tickets_skips_bad_issues(
+    #[future(awt)] server: MockServer,
+    #[case] field: &str,
+    #[case] invalid: Value,
+) {
+    let mut page = fixture_json("search_page_1.json");
+    let issues = assert_some!(page.get_mut("issues").and_then(Value::as_array_mut));
+    let mut issue = assert_some!(issues.first()).clone();
+    *assert_some!(issue.pointer_mut("/key")) = json!("DEMO-1");
+    *assert_some!(issue.pointer_mut(field)) = invalid;
+    issues.insert(1, issue);
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "isLast": true, "issues": issues })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let tickets = assert_ok!(client(&server).assigned_tickets(14).await);
+
+    let keys = tickets
+        .iter()
+        .map(|ticket| ticket.key.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(keys, ["DEMO-42", "DEMO-57"]);
+}
+
+#[rstest]
+#[tokio::test]
+async fn transition_posts_the_transition_to_the_requested_status(
+    #[future(awt)] server: MockServer,
+) {
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/DEMO-42/transitions"))
+        .and(header("authorization", BASIC_AUTH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture_json("transitions.json")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue/DEMO-42/transitions"))
+        .and(header("authorization", BASIC_AUTH))
+        .and(body_json(json!({ "transition": { "id": "31" } })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    assert_ok!(client(&server).transition(&key(), "in review").await);
+}
+
+#[rstest]
+#[tokio::test]
+async fn transition_without_a_match_changes_nothing(#[future(awt)] server: MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/DEMO-42/transitions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture_json("transitions.json")))
+        .mount(&server)
+        .await;
+    mount_status(&server, "In Progress", "indeterminate").await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    assert_matches!(
+        client(&server).transition(&key(), "Closed").await,
+        Err(JiraError::NoMatchingTransition { available, .. })
+            if available == ["In Progress", "In Review", "Done"]
+    );
+}
+
+async fn mount_status(server: &MockServer, name: &str, category: &str) {
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/DEMO-42"))
+        .and(query_param("fields", "status"))
+        .and(header("authorization", BASIC_AUTH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "fields": {
+                "status": { "name": name, "statusCategory": { "key": category } },
+            },
+        })))
+        .mount(server)
+        .await;
+}
+
+fn transition_to(id: &str, status: &str, category: &str) -> Value {
+    json!({ "id": id, "to": { "name": status, "statusCategory": { "key": category } } })
+}
+
+/// Answers the `n`th listing of transitions, counting from 0, with
+/// `transitions`, and every later one with the last listing mounted.
+async fn mount_listing(server: &MockServer, n: u8, transitions: Vec<Value>, last: bool) {
+    let mock = Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/DEMO-42/transitions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "transitions": transitions })),
+        )
+        .with_priority(n.saturating_add(1));
+    let mock = if last { mock } else { mock.up_to_n_times(1) };
+    mock.mount(server).await;
+}
+
+async fn expect_post(server: &MockServer, id: &str, times: u64) {
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue/DEMO-42/transitions"))
+        .and(body_json(json!({ "transition": { "id": id } })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(times)
+        .mount(server)
+        .await;
+}
+
+/// The SEF workflow: To Do reaches In Progress only through Ready for
+/// development.
+fn from_to_do() -> Vec<Value> {
+    vec![
+        transition_to("121", "Won't do", "done"),
+        transition_to("131", "To Do", "new"),
+        transition_to("2", "Done", "done"),
+        transition_to("8", "Ready for development", "new"),
+    ]
+}
+
+#[rstest]
+#[tokio::test]
+async fn transition_steps_through_to_do_statuses(#[future(awt)] server: MockServer) {
+    mount_status(&server, "To Do", "new").await;
+    mount_listing(&server, 0, from_to_do(), false).await;
+    mount_listing(
+        &server,
+        1,
+        vec![
+            transition_to("121", "Won't do", "done"),
+            transition_to("131", "To Do", "new"),
+            transition_to("4", "In Progress", "indeterminate"),
+        ],
+        true,
+    )
+    .await;
+    expect_post(&server, "8", 1).await;
+    expect_post(&server, "4", 1).await;
+
+    assert_ok!(client(&server).transition(&key(), "In Progress").await);
+}
+
+#[rstest]
+#[tokio::test]
+async fn transition_does_not_guess_between_to_do_statuses(#[future(awt)] server: MockServer) {
+    let mut transitions = from_to_do();
+    transitions.push(transition_to("9", "Backlog", "new"));
+    mount_status(&server, "To Do", "new").await;
+    mount_listing(&server, 0, transitions, true).await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    assert_matches!(
+        client(&server).transition(&key(), "In Progress").await,
+        Err(JiraError::NoMatchingTransition { available, .. })
+            if available == ["Won't do", "To Do", "Done", "Ready for development", "Backlog"]
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn transition_names_where_a_dead_end_left_the_ticket(#[future(awt)] server: MockServer) {
+    mount_status(&server, "To Do", "new").await;
+    mount_listing(&server, 0, from_to_do(), false).await;
+    mount_listing(
+        &server,
+        1,
+        vec![
+            transition_to("131", "To Do", "new"),
+            transition_to("2", "Done", "done"),
+        ],
+        true,
+    )
+    .await;
+    expect_post(&server, "8", 1).await;
+
+    assert_matches!(
+        client(&server).transition(&key(), "In Progress").await,
+        Err(JiraError::StuckOnTheWay { reached, available, .. })
+            if reached == "Ready for development" && available == ["To Do", "Done"]
+    );
+}
+
+fn other_key() -> TicketKey {
+    TicketKey::parse("DEMO-43").unwrap()
+}
+
+async fn mount_link_types(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issueLinkType"))
+        .and(header("authorization", BASIC_AUTH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "issueLinkTypes": [
+                {
+                    "id": "10000",
+                    "name": "Blocks",
+                    "inward": "is blocked by",
+                    "outward": "blocks",
+                    "self": "https://your-domain.atlassian.net/rest/api/3/issueLinkType/10000",
+                },
+                { "id": "10003", "name": "Relates", "inward": "relates to", "outward": "relates to" },
+            ],
+        })))
+        .mount(server)
+        .await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn link_types_are_read_with_their_wording(#[future(awt)] server: MockServer) {
+    mount_link_types(&server).await;
+
+    let types = assert_ok!(client(&server).link_types().await);
+
+    assert_eq!(
+        types,
+        [
+            LinkType {
+                name: "Blocks".to_owned(),
+                inward: "is blocked by".to_owned(),
+                outward: "blocks".to_owned(),
+            },
+            LinkType {
+                name: "Relates".to_owned(),
+                inward: "relates to".to_owned(),
+                outward: "relates to".to_owned(),
+            },
+        ]
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn link_posts_the_from_ticket_as_the_outward_issue(#[future(awt)] server: MockServer) {
+    mount_link_types(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issueLink"))
+        .and(header("authorization", BASIC_AUTH))
+        .and(body_json(json!({
+            "type": { "name": "Blocks" },
+            "inwardIssue": { "key": "DEMO-43" },
+            "outwardIssue": { "key": "DEMO-42" },
+        })))
+        .respond_with(ResponseTemplate::new(201))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    assert_ok!(client(&server).link(&key(), &other_key(), "blocks").await);
+}
+
+#[rstest]
+#[tokio::test]
+async fn link_of_a_type_the_site_lacks_sends_nothing(#[future(awt)] server: MockServer) {
+    mount_link_types(&server).await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(201))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    assert_matches!(
+        client(&server).link(&key(), &other_key(), "Clones").await,
+        Err(JiraError::UnknownLinkType { requested, available })
+            if requested == "Clones" && available == ["Blocks", "Relates"]
+    );
+}
+
+#[rstest]
+#[case::link_limit(413, "too_many")]
+#[case::missing_issue_or_permission(404, "not_found")]
+#[case::forbidden(403, "forbidden")]
+#[case::other(400, "status")]
+#[tokio::test]
+async fn link_failures_are_named(
+    #[future(awt)] server: MockServer,
+    #[case] status: u16,
+    #[case] expected: &str,
+) {
+    mount_link_types(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issueLink"))
+        .respond_with(
+            ResponseTemplate::new(status)
+                .set_body_json(json!({ "errorMessages": ["Jira said no"], "errors": {} })),
+        )
+        .mount(&server)
+        .await;
+
+    let error = client(&server)
+        .link(&key(), &other_key(), "Blocks")
+        .await
+        .unwrap_err();
+
+    let named = match &error {
+        JiraError::TooManyLinks(_) => "too_many",
+        JiraError::NotFound(_) => "not_found",
+        JiraError::Forbidden(_) => "forbidden",
+        JiraError::Status { .. } => "status",
+        _ => "other",
+    };
+    assert_eq!(named, expected, "{error:?}");
+    assert!(error.to_string().ends_with("Jira said no"), "{error}");
+}
+
+#[rstest]
+#[tokio::test]
+async fn set_parent_puts_only_the_parent_key(#[future(awt)] server: MockServer) {
+    Mock::given(method("PUT"))
+        .and(path("/rest/api/3/issue/DEMO-42"))
+        .and(header("authorization", BASIC_AUTH))
+        .and(body_json(
+            json!({ "fields": { "parent": { "key": "DEMO-43" } } }),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    assert_ok!(client(&server).set_parent(&key(), &other_key()).await);
+}
+
+#[rstest]
+#[case::hierarchy(400, json!({ "parentId": "Given parent issue does not belong to appropriate hierarchy." }), "rejected")]
+#[case::parent_field(400, json!({ "parent": "Could not find issue by id or key." }), "rejected")]
+#[case::unprocessable(422, json!({}), "rejected")]
+#[case::other_field(400, json!({ "summary": "Field 'summary' cannot be set." }), "status")]
+#[case::forbidden(403, json!({}), "forbidden")]
+#[case::missing_issue(404, json!({}), "not_found")]
+#[tokio::test]
+async fn set_parent_failures_are_named(
+    #[future(awt)] server: MockServer,
+    #[case] status: u16,
+    #[case] errors: Value,
+    #[case] expected: &str,
+) {
+    Mock::given(method("PUT"))
+        .respond_with(
+            ResponseTemplate::new(status)
+                .set_body_json(json!({ "errorMessages": [], "errors": errors })),
+        )
+        .mount(&server)
+        .await;
+
+    let error = client(&server)
+        .set_parent(&key(), &other_key())
+        .await
+        .unwrap_err();
+
+    let named = match &error {
+        JiraError::ParentRejected { key, parent, .. }
+            if key.as_str() == "DEMO-42" && parent.as_str() == "DEMO-43" =>
+        {
+            "rejected"
+        }
+        JiraError::Status { .. } => "status",
+        JiraError::Forbidden(_) => "forbidden",
+        JiraError::NotFound(_) => "not_found",
+        _ => "other",
+    };
+    assert_eq!(named, expected, "{error:?}");
+}
+
+#[rstest]
+#[tokio::test]
+async fn rate_limiting_reports_the_requested_wait(#[future(awt)] server: MockServer) {
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "30"))
+        .mount(&server)
+        .await;
+
+    assert_matches!(
+        client(&server).assigned_tickets(14).await,
+        Err(JiraError::RateLimited { retry_after: Some(wait) })
+            if wait == Duration::from_secs(30)
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn missing_issue_reports_jira_messages(#[future(awt)] server: MockServer) {
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(fixture_json("error_not_found.json")),
+        )
+        .mount(&server)
+        .await;
+
+    assert_matches!(
+        client(&server).transition(&key(), "Done").await,
+        Err(JiraError::NotFound(body)) if body.error_messages
+            == ["Issue does not exist or you do not have permission to see it."]
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn rejected_credentials_are_reported(#[future(awt)] server: MockServer) {
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+
+    assert_matches!(
+        client(&server).assigned_tickets(14).await,
+        Err(JiraError::Unauthorized(_))
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn unexpected_success_bodies_are_decode_errors(#[future(awt)] server: MockServer) {
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>login</html>"))
+        .mount(&server)
+        .await;
+
+    assert_matches!(
+        client(&server).assigned_tickets(14).await,
+        Err(JiraError::Decode(_))
+    );
+}
+
+fn keys(raw: &[&str]) -> Vec<TicketKey> {
+    raw.iter()
+        .map(|key| assert_some!(TicketKey::parse(key)))
+        .collect()
+}
+
+async fn mount_myself(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/myself"))
+        .and(header("authorization", BASIC_AUTH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "accountId": "557058:me" })))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+fn summary(ticket: &Ticket) -> (&str, bool, Option<&str>) {
+    (
+        ticket.key.as_str(),
+        ticket.not_mine,
+        ticket.unavailable.as_deref(),
+    )
+}
+
+const MISSING: &str =
+    "Jira did not return DEMO-7. It may not exist, or this account may not see it.";
+
+#[rstest]
+#[tokio::test]
+async fn tickets_searches_the_keys_and_marks_others_and_missing_ones(
+    #[future(awt)] server: MockServer,
+) {
+    mount_myself(&server).await;
+    let mut page = fixture_json("search_page_1.json");
+    page["isLast"] = json!(true);
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/search/jql"))
+        .and(header("authorization", BASIC_AUTH))
+        .and(body_json(json!({
+            "jql": "key in (DEMO-57, DEMO-7, DEMO-42)",
+            "fields": search::FIELDS,
+            "maxResults": 100,
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    let requested = keys(&["DEMO-57", "DEMO-7", "DEMO-42"]);
+
+    let tickets = assert_ok!(client.tickets(&requested).await);
+    assert_ok!(client.tickets(&requested).await);
+
+    let summaries = tickets.iter().map(summary).collect::<Vec<_>>();
+    assert_eq!(
+        summaries,
+        [
+            ("DEMO-57", true, None),
+            ("DEMO-7", true, Some(MISSING)),
+            ("DEMO-42", false, None),
+        ]
+    );
+    assert_eq!(tickets[1].url, format!("{}/browse/DEMO-7", server.uri()));
+    assert!(
+        tickets[2]
+            .discussion
+            .comments
+            .iter()
+            .any(|comment| comment.from_me)
+    );
+}
+
+#[rstest]
+#[case::not_found(404)]
+#[case::forbidden(403)]
+#[tokio::test]
+async fn tickets_reads_each_key_when_the_search_names_a_missing_one(
+    #[future(awt)] server: MockServer,
+    #[case] missing_status: u16,
+) {
+    mount_myself(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/search/jql"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "errorMessages": ["An issue with key 'DEMO-7' does not exist for field 'key'."],
+            "errors": {},
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let page = fixture_json("search_page_1.json");
+    let issue = assert_some!(page.pointer("/issues/0")).clone();
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/DEMO-42"))
+        .and(query_param("fields", search::FIELDS.join(",")))
+        .and(header("authorization", BASIC_AUTH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(issue))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/DEMO-7"))
+        .respond_with(
+            ResponseTemplate::new(missing_status)
+                .set_body_json(fixture_json("error_not_found.json")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let tickets = assert_ok!(client(&server).tickets(&keys(&["DEMO-42", "DEMO-7"])).await);
+
+    let summaries = tickets.iter().map(summary).collect::<Vec<_>>();
+    assert_eq!(
+        summaries,
+        [("DEMO-42", false, None), ("DEMO-7", true, Some(MISSING))]
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn tickets_fails_when_jira_fails(#[future(awt)] server: MockServer) {
+    mount_myself(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/search/jql"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+
+    assert_matches!(
+        client(&server).tickets(&keys(&["DEMO-42"])).await,
+        Err(JiraError::Status { status, .. }) if status == StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn tickets_sends_nothing_without_keys(#[future(awt)] server: MockServer) {
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    assert_eq!(assert_ok!(client(&server).tickets(&[]).await), []);
+}
