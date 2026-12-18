@@ -65,12 +65,11 @@ jobs:
         if: matrix.build || matrix.rust_env
         env:
           IS_BUILD: ${{ matrix.build || false }}
+        # Inside the checkout, rustup auto-installs every component and target
+        # in rust-toolchain.toml, so the runner's default is read from outside it.
         run: |
-          default_toolchain="$(rustup toolchain list | awk '/default\)/ { print $1; exit }')"
-          if [[ -z "$default_toolchain" ]]; then
-            default_toolchain="$(rustup toolchain list | awk 'NR == 1 { print $1 }')"
-          fi
-          host="$(RUSTUP_TOOLCHAIN="$default_toolchain" rustc -vV | sed -n 's/^host: //p')"
+          default_toolchain="$(cd "$RUNNER_TEMP" && { rustup default 2> /dev/null || rustup toolchain list; } | awk 'NR == 1 { print $1 }')"
+          host="$(cd "$RUNNER_TEMP" && RUSTUP_TOOLCHAIN="$default_toolchain" rustc -vV | sed -n 's/^host: //p')"
           if [[ "$IS_BUILD" == "true" ]]; then
             channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
             if [[ -z "$channel" ]]; then
@@ -143,8 +142,11 @@ jobs:
         if: matrix.desktop
         env:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        # Cargo's build-dir layout keeps a build script's output in
+        # build/<crate>/<hash>/run/stdout, and the older one in build/<crate>-<hash>/output.
         run: |
-          if [[ "$CACHE_HIT" == "true" ]] && compgen -G 'target/debug/build/webkit2gtk-sys-*/output' > /dev/null; then
+          marker="$(find target/debug/build -path '*/webkit2gtk-sys[-/]*' \( -name output -o -path '*/run/stdout' \) -print -quit 2> /dev/null || true)"
+          if [[ "$CACHE_HIT" == "true" && -n "$marker" ]]; then
             echo "Dependency cache already holds the WebKitGTK build script output"
             exit 0
           fi
