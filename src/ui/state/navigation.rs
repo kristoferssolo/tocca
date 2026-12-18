@@ -70,13 +70,6 @@ impl AppState {
         self.focus.write().show(view);
     }
 
-    /// Keeps the expanded item `id` in an unread list after it is read.
-    pub(super) fn hold(mut self, id: ThreadId) {
-        if self.expanded.peek().contains(&id) && !self.held.peek().contains(&id) {
-            self.held.write().insert(id);
-        }
-    }
-
     fn release_held(mut self) {
         if !self.held.peek().is_empty() {
             self.held.write().clear();

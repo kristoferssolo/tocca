@@ -87,22 +87,29 @@ impl AppState {
 
     /// Holds the open items with a context in `seen`, so an unread list
     /// keeps them while the user still reads them.
-    pub(in crate::ui) fn hold_seen(self, seen: &[(String, Option<Timestamp>)]) {
-        let touched = self
-            .inbox
-            .peek()
-            .threads
-            .iter()
-            .filter(|thread| {
-                thread.contexts.iter().any(|context| {
-                    let key = context.context.key();
-                    seen.iter().any(|(seen, _)| *seen == key)
+    pub(in crate::ui) fn hold_seen(mut self, seen: &[(String, Option<Timestamp>)]) {
+        let expanded = self.expanded.peek();
+        if expanded.is_empty() {
+            return;
+        }
+        let touched = {
+            let held = self.held.peek();
+            self.inbox
+                .peek()
+                .threads
+                .iter()
+                .filter(|thread| expanded.contains(&thread.id) && !held.contains(&thread.id))
+                .filter(|thread| {
+                    thread.contexts.iter().any(|context| {
+                        let key = context.context.key();
+                        seen.iter().any(|(seen, _)| *seen == key)
+                    })
                 })
-            })
-            .map(|thread| thread.id.clone())
-            .collect::<Vec<_>>();
-        for id in touched {
-            self.hold(id);
+                .map(|thread| thread.id.clone())
+                .collect::<Vec<_>>()
+        };
+        if !touched.is_empty() {
+            self.held.write().extend(touched);
         }
     }
 
