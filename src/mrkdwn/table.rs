@@ -30,7 +30,7 @@ pub(super) fn table(rows: &[&str]) -> Block {
 
 /// Whether the trimmed `cells` of a row are a rule of dashes, such as
 /// `| --- | :-: |`, which marks the row above as a table's head.
-pub(crate) fn is_rule<S: AsRef<str>>(cells: &[S]) -> bool {
+pub fn is_rule<S: AsRef<str>>(cells: &[S]) -> bool {
     cells.iter().all(|cell| {
         let dashes = cell.as_ref().trim_start_matches(':').trim_end_matches(':');
         !dashes.is_empty() && dashes.bytes().all(|byte| byte == b'-')
@@ -75,7 +75,7 @@ pub(super) fn table_cells(row: &str) -> Vec<String> {
 /// `cells`, each one line of mrkdwn, as a pipe row that [`crate::mrkdwn::parse`] reads back
 /// as a table row. A `|` outside a `<...>` reference is escaped as `\|`.
 #[cfg(any(feature = "jira", feature = "github"))]
-pub(crate) fn table_row<S: AsRef<str>>(cells: &[S]) -> String {
+pub fn table_row<S: AsRef<str>>(cells: &[S]) -> String {
     let mut row = String::from("|");
     for cell in cells {
         row.push(' ');
@@ -96,7 +96,7 @@ pub(crate) fn table_row<S: AsRef<str>>(cells: &[S]) -> String {
 
 /// The `| --- |` rule that marks the row above it as a table's head
 #[cfg(any(feature = "jira", feature = "github"))]
-pub(crate) fn table_rule(columns: usize) -> String {
+pub fn table_rule(columns: usize) -> String {
     let mut rule = String::with_capacity(columns.saturating_mul(6).saturating_add(1));
     rule.push('|');
     for _ in 0..columns {

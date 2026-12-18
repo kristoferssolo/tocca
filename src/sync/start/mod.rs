@@ -209,6 +209,7 @@ impl SyncService {
                 }
             }
         }
+        drop(state);
         handed_back
     }
 

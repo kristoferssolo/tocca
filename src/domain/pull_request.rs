@@ -112,7 +112,7 @@ impl PullRequest {
 
 /// Reads the repository and number from a GitHub pull request URL, including
 /// links to subpages, queries, or fragments.
-pub(crate) fn pull_request_url(url: &str) -> Option<(&str, u64)> {
+pub fn pull_request_url(url: &str) -> Option<(&str, u64)> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
