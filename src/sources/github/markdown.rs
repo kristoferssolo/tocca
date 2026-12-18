@@ -4,10 +4,12 @@
 //! Paragraphs, headings, lists, task lists, quotes, code, tables, links, and
 //! the text styles carry over, and images become links. HTML, such as the
 //! comments in pull request templates, is dropped. GitHub shows single line
-//! breaks in descriptions, so they stay line breaks. Text is escaped, so `&`,
-//! `<`, and `>` read as written.
+//! breaks in descriptions, so they stay line breaks, except inside a table
+//! cell, which stays on one line. Tables become the pipe rows
+//! [`crate::mrkdwn`] reads as tables. Text is escaped, so `&`, `<`, and `>`
+//! read as written.
 
-use crate::mrkdwn::push_escaped;
+use crate::mrkdwn::{push_escaped, table_row, table_rule};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 /// The description `markdown` as mrkdwn, with an empty line between blocks.
@@ -36,6 +38,10 @@ struct Writer {
     links: Vec<(usize, String)>,
     /// The text of the code block being read
     code: Option<String>,
+    /// The rows read so far of the table being read, its head first
+    rows: Option<Vec<Vec<String>>>,
+    /// The cells read so far of the table row being read
+    cells: Option<Vec<String>>,
 }
 
 impl Writer {
@@ -52,8 +58,8 @@ impl Writer {
                 push_escaped(&mut self.line, &code);
                 self.line.push('`');
             }
-            Event::SoftBreak | Event::HardBreak => self.flush(),
-            Event::InlineHtml(html) if html.trim_start().starts_with("<br") => self.flush(),
+            Event::SoftBreak | Event::HardBreak => self.line_break(),
+            Event::InlineHtml(html) if html.trim_start().starts_with("<br") => self.line_break(),
             Event::TaskListMarker(done) => self.line.push_str(if done { "☑ " } else { "☐ " }),
             _ => {}
         }
@@ -61,7 +67,11 @@ impl Writer {
 
     fn start(&mut self, tag: Tag<'_>) {
         match tag {
-            Tag::Paragraph | Tag::Heading { .. } | Tag::Table(_) => self.flush(),
+            Tag::Paragraph | Tag::Heading { .. } => self.flush(),
+            Tag::Table(_) => {
+                self.flush();
+                self.rows = Some(Vec::new());
+            }
             Tag::BlockQuote(_) => {
                 self.flush();
                 self.quotes = self.quotes.saturating_add(1);
@@ -86,7 +96,7 @@ impl Writer {
                 };
                 self.marker = Some(marker);
             }
-            Tag::TableCell if !self.line.is_empty() => self.line.push_str(" | "),
+            Tag::TableHead | Tag::TableRow => self.cells = Some(Vec::new()),
             Tag::Emphasis => self.line.push('_'),
             Tag::Strong => self.line.push('*'),
             Tag::Strikethrough => self.line.push('~'),
@@ -143,14 +153,65 @@ impl Writer {
                     self.lines.push(String::new());
                 }
             }
-            TagEnd::Item | TagEnd::TableHead | TagEnd::TableRow => self.flush(),
-            TagEnd::Table => self.lines.push(String::new()),
+            TagEnd::Item => self.flush(),
+            TagEnd::TableCell => {
+                let cell = std::mem::take(&mut self.line);
+                if let Some(cells) = self.cells.as_mut() {
+                    cells.push(cell);
+                }
+            }
+            TagEnd::TableHead | TagEnd::TableRow => {
+                let cells = self.cells.take().unwrap_or_default();
+                if let Some(rows) = self.rows.as_mut() {
+                    rows.push(cells);
+                }
+            }
+            TagEnd::Table => self.end_table(),
             TagEnd::Emphasis => self.line.push('_'),
             TagEnd::Strong => self.line.push('*'),
             TagEnd::Strikethrough => self.line.push('~'),
             TagEnd::Link => self.close_link("link"),
             TagEnd::Image => self.close_link("image"),
             _ => {}
+        }
+    }
+
+    /// Writes the table whose rows were just read as pipe rows, with a rule
+    /// under the head. The parser reads quoted lines as quotes, list lines as
+    /// items, and code fences before rows, so in a quote or list, or with a
+    /// fence in a cell, each row's cells stay on a line of their own.
+    fn end_table(&mut self) {
+        let rows = self.rows.take().unwrap_or_default();
+        let flat = self.quotes > 0
+            || !self.lists.is_empty()
+            || rows.iter().flatten().any(|cell| cell.contains("```"));
+        for (index, cells) in rows.iter().enumerate() {
+            if flat {
+                self.line = cells
+                    .iter()
+                    .map(|cell| cell.trim())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                self.flush();
+                continue;
+            }
+            self.line = table_row(cells);
+            self.flush();
+            if index == 0 {
+                self.line = table_rule(cells.len());
+                self.flush();
+            }
+        }
+        self.lines.push(String::new());
+    }
+
+    /// Ends the line, or inside a table cell, which must stay on one line,
+    /// leaves a space.
+    fn line_break(&mut self) {
+        if self.cells.is_some() {
+            self.line.push(' ');
+        } else {
+            self.flush();
         }
     }
 
@@ -262,11 +323,37 @@ mod tests {
         "![shot](https://x.test/a.png) and [](https://x.test)",
         "<https://x.test/a.png|shot> and <https://x.test|link>"
     )]
-    #[case::table("| Case | Result |\n|---|---|\n| LV | ok |", "Case | Result\nLV | ok")]
+    #[case::table(
+        "Before\n\n| Case | Result |\n|---|--:|\n| LV | a<br>b |\n| `x\\|y` | [c](https://x.test) |\n\nAfter",
+        "Before\n\n| Case | Result |\n| --- | --- |\n| LV | a b |\n| `x\\|y` | <https://x.test|c> |\n\nAfter"
+    )]
+    #[case::quoted_table(
+        "> | Case | Result |\n> |---|---|\n> | LV | ok |",
+        "&gt; Case | Result\n&gt; LV | ok"
+    )]
+    #[case::table_opening_an_item(
+        "- | Case | Result |\n  | --- | --- |\n  | LV | ok |",
+        "• Case | Result\n    LV | ok"
+    )]
+    #[case::fence_in_a_cell(
+        "| Marker |\n| --- |\n| \\`\\`\\` |\n| \\`\\`\\` |",
+        "Marker\n```\n```"
+    )]
     #[case::quote_and_break("> Careful<br>here", "&gt; Careful\n&gt; here")]
     #[case::empty("", "")]
     fn markdown_becomes_mrkdwn(#[case] markdown: &str, #[case] expected: &str) {
         assert_eq!(to_mrkdwn(markdown), expected);
+    }
+
+    #[test]
+    fn tables_parse_as_tables() {
+        let blocks = mrkdwn::parse(&to_mrkdwn(
+            "| Page | Queries |\n|---|---|\n| System product | 88 |",
+        ));
+        let [Block::Table { head, rows }] = blocks.as_slice() else {
+            panic!("expected one table in {blocks:?}");
+        };
+        assert_eq!((head.as_ref().map(Vec::len), rows.len()), (Some(2), 1));
     }
 
     #[test]

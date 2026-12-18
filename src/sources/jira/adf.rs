@@ -13,7 +13,10 @@
 //! media. Media that matches nothing shows its `alt` text, usually the file
 //! name, as `[name]`, or `[attachment]` without one.
 
-use crate::{domain::Attachment, mrkdwn::push_escaped};
+use crate::{
+    domain::Attachment,
+    mrkdwn::{is_rule, push_escaped, table_row, table_rule},
+};
 use jiff::Timestamp;
 use serde_json::Value;
 use std::{
@@ -133,6 +136,55 @@ pub fn mentions(doc: &Value, account_id: &str) -> bool {
             .any(|child| mentions(child, account_id))
 }
 
+/// Appends the table `node` as pipe rows, with a rule under a first row of
+/// header cells. Its cells stay lines of text, as before tables showed, when
+/// the rows would not parse back as this table: a lone row without a head, a
+/// second row of dashes that would read as a rule, or a code block, whose
+/// fences the parser reads before rows.
+fn table(node: &Value, files: &Files, out: &mut Vec<String>) {
+    let rows = children(node)
+        .iter()
+        .filter(|row| !children(row).is_empty())
+        .collect::<Vec<_>>();
+    let headed = rows
+        .first()
+        .is_some_and(|row| children(row).iter().all(|cell| kind(cell) == "tableHeader"));
+    let mut fenced = false;
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            children(row)
+                .iter()
+                .map(|cell| {
+                    let mut lines = Vec::new();
+                    blocks(children(cell), files, &mut lines);
+                    // A hard break would end the row early.
+                    let lines = lines
+                        .iter()
+                        .flat_map(|line| line.split('\n'))
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .collect::<Vec<_>>();
+                    fenced |= lines.iter().any(|line| line.contains("```"));
+                    lines.join(" ")
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let flat =
+        fenced || (!headed && (rows.len() == 1 || rows.get(1).is_some_and(|row| is_rule(row))));
+    for (index, cells) in rows.iter().enumerate() {
+        if flat {
+            out.push(cells.join(" | "));
+            continue;
+        }
+        out.push(table_row(cells));
+        if index == 0 && headed {
+            out.push(table_rule(cells.len()));
+        }
+    }
+}
+
 fn children(node: &Value) -> &[Value] {
     node.get("content")
         .and_then(Value::as_array)
@@ -175,24 +227,7 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
                     out.push(format!("&gt; {line}"));
                 }
             }
-            "table" => {
-                for row in children(node) {
-                    let cells = children(row)
-                        .iter()
-                        .map(|cell| {
-                            let mut lines = Vec::new();
-                            blocks(children(cell), files, &mut lines);
-                            lines
-                                .iter()
-                                .map(|line| line.trim())
-                                .filter(|line| !line.is_empty())
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
-                        .collect::<Vec<_>>();
-                    out.push(cells.join(" | "));
-                }
-            }
+            "table" => table(node, files, out),
             "rule" => {}
             "mediaSingle" | "mediaGroup" => {
                 for child in children(node) {
@@ -543,13 +578,63 @@ mod tests {
     }
 
     #[test]
-    fn tables_become_one_line_per_row() {
+    fn tables_become_pipe_rows() {
+        let cell = |kind: &str, value: &str| json!({ "type": kind, "content": [paragraph(json!([text(value)]))] });
+        let table = |head: &str| {
+            doc(json!([{ "type": "table", "content": [
+                { "type": "tableRow", "content": [cell(head, "Country"), cell(head, "Prefix")] },
+                { "type": "tableRow", "content": [cell("tableCell", "LV"), cell("tableCell", "+371 | 2")] },
+            ]}]))
+        };
+        assert_eq!(
+            render(&table("tableHeader")),
+            "| Country | Prefix |\n| --- | --- |\n| LV | +371 \\| 2 |"
+        );
+        assert_eq!(
+            render(&table("tableCell")),
+            "| Country | Prefix |\n| LV | +371 \\| 2 |"
+        );
+    }
+
+    #[test]
+    fn a_hard_break_keeps_its_cell_on_the_row() {
+        let cell = json!({ "type": "tableCell", "content": [paragraph(json!([
+            text("a"), { "type": "hardBreak" }, text("b"),
+        ]))] });
+        let table = doc(json!([{ "type": "table", "content": [
+            { "type": "tableRow", "content": [cell, cell] },
+            { "type": "tableRow", "content": [cell, cell] },
+        ]}]));
+        assert_eq!(render(&table), "| a b | a b |\n| a b | a b |");
+    }
+
+    #[rstest]
+    #[case::code_in_a_cell(json!({ "type": "codeBlock", "content": [text("a | b")] }))]
+    #[case::quoted_code_in_a_cell(json!({ "type": "blockquote", "content": [
+        { "type": "codeBlock", "content": [text("a | b")] },
+    ]}))]
+    #[case::dashes_under_the_first_row(paragraph(json!([text("-")])))]
+    fn rows_that_would_not_parse_back_stay_text(#[case] content: Value) {
+        let cell = |content: Value| json!({ "type": "tableCell", "content": [content] });
+        let table = doc(json!([{ "type": "table", "content": [
+            { "type": "tableRow", "content": [cell(paragraph(json!([text("LV")]))), cell(paragraph(json!([text("ok")])))] },
+            { "type": "tableRow", "content": [cell(paragraph(json!([text("-")]))), cell(content)] },
+        ]}]));
+        let rendered = render(&table);
+        assert!(rendered.starts_with("LV | ok\n- | "), "{rendered}");
+        assert!(!rendered.contains("\\|"), "{rendered}");
+    }
+
+    #[test]
+    fn a_lone_row_without_a_head_stays_a_line() {
         let cell = |value: &str| json!({ "type": "tableCell", "content": [paragraph(json!([text(value)]))] });
         let table = doc(json!([{ "type": "table", "content": [
-            { "type": "tableRow", "content": [cell("Country"), cell("Prefix")] },
-            { "type": "tableRow", "content": [cell("LV"), cell("+371")] },
+            { "type": "tableRow", "content": [cell("LV"), cell("+371 | 2")] },
         ]}]));
-        assert_eq!(render(&table), "Country | Prefix\nLV | +371");
+        assert_eq!(
+            mrkdwn::parse(&render(&table)),
+            mrkdwn::parse("LV | +371 | 2")
+        );
     }
 
     #[test]

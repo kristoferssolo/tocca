@@ -1307,6 +1307,44 @@ fn MessageBlock(block: Block, #[props(default)] attachments: Arc<[Attachment]>) 
                 "{code}"
             }
         },
+        Block::Table { head, rows } => rsx! {
+            div { class: "my-0.5 overflow-x-auto rounded-lg border border-selected",
+                table { class: "w-max min-w-full border-collapse text-[13px] tabular-nums",
+                    if let Some(head) = head {
+                        thead { class: "border-b border-selected bg-hover text-left",
+                            tr {
+                                for (index, cell) in head.into_iter().enumerate() {
+                                    th {
+                                        key: "{index}",
+                                        class: "px-3 py-1.5 font-semibold text-title",
+                                        Spans {
+                                            spans: cell,
+                                            attachments: Arc::clone(&attachments),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    tbody { class: "divide-y divide-selected",
+                        for (index, row) in rows.into_iter().enumerate() {
+                            tr { key: "{index}",
+                                for (column, cell) in row.into_iter().enumerate() {
+                                    td {
+                                        key: "{column}",
+                                        class: "px-3 py-1.5 align-top",
+                                        Spans {
+                                            spans: cell,
+                                            attachments: Arc::clone(&attachments),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         Block::Attachment { id, label } => {
             match attachments.iter().find(|file| file.id == id).cloned() {
                 Some(file) if file.shows_inline() => rsx! {
