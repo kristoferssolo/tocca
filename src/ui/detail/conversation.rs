@@ -33,15 +33,21 @@ pub(super) fn Description(
     if blocks.is_empty() {
         return rsx! {};
     }
-    let folded = if review {
-        view::review_preview(&blocks)
+    let folds = if review {
+        let preview = view::review_preview(&blocks);
+        let folds = preview.is_some();
+        if let (Some(preview), false) = (preview, unfolded) {
+            blocks = preview;
+        }
+        folds
+    } else if let Some(len) = view::folded_len(&blocks) {
+        if !unfolded {
+            blocks.truncate(len);
+        }
+        true
     } else {
-        view::folded_len(&blocks).map(|len| blocks.iter().take(len).cloned().collect())
+        false
     };
-    let folds = folded.is_some();
-    if let (Some(folded), false) = (folded, unfolded) {
-        blocks = folded;
-    }
     rsx! {
         div { class: "flex max-w-[75ch] flex-col gap-1.5 pt-3 text-[14px] leading-[1.6] [overflow-wrap:anywhere]",
             for (index, block) in blocks.into_iter().enumerate() {
