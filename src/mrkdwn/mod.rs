@@ -218,12 +218,9 @@ fn line_block(line: &str) -> Block {
         return Block::Quote(spans(quoted.trim_start()));
     }
     if line.contains("<attachment:")
-        && let [Span::Attachment { id, label }] = spans(line.trim()).as_slice()
+        && let Ok([Span::Attachment { id, label }]) = <[Span; 1]>::try_from(spans(line.trim()))
     {
-        return Block::Attachment {
-            id: id.clone(),
-            label: label.clone(),
-        };
+        return Block::Attachment { id, label };
     }
     let unindented = line.trim_start();
     if let Some((marker, rest, nested)) = list_item(unindented, unindented.len() < line.len()) {

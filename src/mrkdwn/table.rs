@@ -9,14 +9,22 @@ pub(super) fn is_table_row(line: &str) -> bool {
 /// The pipe `rows` as a table, with the first as its head when a rule of
 /// dashes, such as `| --- | :-: |`, follows it.
 pub(super) fn table(rows: &[&str]) -> Block {
-    let headed = rows.get(1).is_some_and(|row| is_rule(&table_cells(row)));
-    let mut cells = rows
-        .iter()
-        .map(|row| table_cells(row).iter().map(|cell| spans(cell)).collect());
-    let head = if headed { cells.next() } else { None };
-    Block::Table {
-        head,
-        rows: cells.skip(usize::from(headed)).collect(),
+    let parse_row = |row: &&str| table_cells(row).iter().map(|cell| spans(cell)).collect();
+    if rows.get(1).is_some_and(|row| is_rule(&table_cells(row))) {
+        Block::Table {
+            head: rows.first().map(parse_row),
+            rows: rows
+                .get(2..)
+                .unwrap_or_default()
+                .iter()
+                .map(parse_row)
+                .collect(),
+        }
+    } else {
+        Block::Table {
+            head: None,
+            rows: rows.iter().map(parse_row).collect(),
+        }
     }
 }
 
@@ -89,7 +97,8 @@ pub(crate) fn table_row<S: AsRef<str>>(cells: &[S]) -> String {
 /// The `| --- |` rule that marks the row above it as a table's head
 #[cfg(any(feature = "jira", feature = "github"))]
 pub(crate) fn table_rule(columns: usize) -> String {
-    let mut rule = String::from("|");
+    let mut rule = String::with_capacity(columns.saturating_mul(6).saturating_add(1));
+    rule.push('|');
     for _ in 0..columns {
         rule.push_str(" --- |");
     }
