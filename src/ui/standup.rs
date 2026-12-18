@@ -2,7 +2,7 @@
 //! it for later. It is never posted anywhere.
 
 use crate::{
-    api::{self, SavedStandup, StandupDraft},
+    api::{self, DraftedStandup, SavedStandup, StandupDraft, StandupId},
     ui::{
         AppState,
         shortcuts::{focus, keymap::Command},
@@ -49,16 +49,18 @@ pub fn use_standup_state() -> StandupState {
 /// The draft as the user has edited it so far
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandupEdit {
+    /// The standup that saving keeps it as
+    id: StandupId,
     text: String,
     /// Why the reply it came from did not have the expected items
     problem: Option<String>,
 }
 
 impl StandupEdit {
-    /// Whether saving `self` over `saved` would change nothing. A save trims
-    /// the text.
+    /// Whether `saved` is this standup as it reads now, so that saving would
+    /// change nothing. A save trims the text.
     fn matches(&self, saved: &SavedStandup) -> bool {
-        self.text.trim() == saved.text
+        self.id == saved.id && self.text.trim() == saved.text
     }
 
     /// Whether there is text that `saved` does not hold yet
@@ -67,20 +69,21 @@ impl StandupEdit {
     }
 }
 
-impl From<StandupDraft> for StandupEdit {
-    fn from(draft: StandupDraft) -> Self {
+impl From<DraftedStandup> for StandupEdit {
+    fn from(DraftedStandup { id, draft }: DraftedStandup) -> Self {
         let text = draft.text();
         let problem = match draft {
             StandupDraft::Items { .. } => None,
             StandupDraft::Unparsed { problem, .. } => Some(problem),
         };
-        Self { text, problem }
+        Self { id, text, problem }
     }
 }
 
 impl From<&SavedStandup> for StandupEdit {
     fn from(saved: &SavedStandup) -> Self {
         Self {
+            id: saved.id,
             text: saved.text.clone(),
             problem: None,
         }
@@ -150,7 +153,7 @@ impl AppState {
         mut self,
         request: u64,
         previous: Standup,
-        result: Result<StandupDraft, ServerFnError>,
+        result: Result<DraftedStandup, ServerFnError>,
     ) {
         if *self.standup.shown.peek() != Standup::Drafting
             || *self.standup.request.peek() != request
@@ -169,12 +172,12 @@ impl AppState {
         }
     }
 
-    /// Saves the standup as edited, replacing the one saved before, unless
-    /// that would change nothing.
+    /// Saves the standup as edited, unless that would change nothing. The
+    /// standups saved before are kept.
     pub fn save_standup(mut self) {
-        let text = match &*self.standup.shown.peek() {
+        let (id, text) = match &*self.standup.shown.peek() {
             Standup::Ready(edit) if edit.can_save(self.standup.saved.peek().as_ref()) => {
-                edit.text.clone()
+                (edit.id, edit.text.clone())
             }
             _ => return,
         };
@@ -182,15 +185,28 @@ impl AppState {
             return;
         }
         spawn_forever(async move {
-            match api::save_standup(text).await {
+            match api::save_standup(id, text).await {
                 Ok(saved) => {
                     self.notice.set(None);
-                    self.standup.saved.set(Some(saved));
+                    self.keep_saved(id, saved);
                 }
                 Err(error) => self.fail(&error),
             }
             self.standup.saving.set(false);
         });
+    }
+
+    /// Keeps `saved` as the last saved standup. The draft saved as `id` is
+    /// that standup from now on, also when it was saved as a new one because
+    /// a later draft had replaced it.
+    fn keep_saved(mut self, id: StandupId, saved: SavedStandup) {
+        if let Standup::Ready(edit) = &mut *self.standup.shown.write()
+            && edit.id == id
+            && id != saved.id
+        {
+            edit.id = saved.id;
+        }
+        self.standup.saved.set(Some(saved));
     }
 
     /// Copies the standup as edited to the clipboard.
@@ -401,10 +417,13 @@ mod tests {
         let mut screen = Screen::new();
         let html = screen.after(|mut state| {
             state.standup.shown.set(Standup::Ready(
-                StandupDraft::Items {
-                    since_last_meeting: "Shipped the export".to_owned(),
-                    next_work: "Phone numbers".to_owned(),
-                    blockers: "None".to_owned(),
+                DraftedStandup {
+                    id: StandupId(2),
+                    draft: StandupDraft::Items {
+                        since_last_meeting: "Shipped the export".to_owned(),
+                        next_work: "Phone numbers".to_owned(),
+                        blockers: "None".to_owned(),
+                    },
                 }
                 .into(),
             ));
@@ -418,6 +437,19 @@ mod tests {
         let html = screen.after(|mut state| {
             type_text(state, "1. Shipped the CSV export\n");
             state.standup.saved.set(Some(SavedStandup {
+                id: StandupId(1),
+                text: "1. Shipped the CSV export".to_owned(),
+                saved_at: assert_ok!("2026-12-07T07:30:00Z".parse()),
+            }));
+        });
+        assert!(
+            can_save(&html),
+            "an earlier standup that reads the same is another one: {html}"
+        );
+
+        let html = screen.after(|mut state| {
+            state.standup.saved.set(Some(SavedStandup {
+                id: StandupId(2),
                 text: "1. Shipped the CSV export".to_owned(),
                 saved_at: assert_ok!("2026-12-10T07:30:00Z".parse()),
             }));
@@ -439,6 +471,7 @@ mod tests {
     fn keys_act_only_where_the_panel_offers_their_button() {
         let edits = || {
             Standup::Ready(StandupEdit {
+                id: StandupId(1),
                 text: "1. Shipped it".to_owned(),
                 problem: None,
             })
@@ -465,6 +498,7 @@ mod tests {
             let mut state = state;
             state.standup.shown.set(edits());
             state.standup.saved.set(Some(SavedStandup {
+                id: StandupId(1),
                 text: "1. Shipped it".to_owned(),
                 saved_at: assert_ok!("2026-12-10T07:30:00Z".parse()),
             }));
@@ -489,6 +523,7 @@ mod tests {
     fn a_failed_draft_restores_only_the_edits_it_replaced() {
         let ready = |text: &str| {
             Standup::Ready(StandupEdit {
+                id: StandupId(1),
                 text: text.to_owned(),
                 problem: None,
             })

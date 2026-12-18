@@ -86,9 +86,22 @@ impl StandupDraft {
     }
 }
 
-/// A standup the user edited and saved for later
+/// Identifies one standup, from its first draft on
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StandupId(pub i64);
+
+/// A draft just written, and the standup that saving it will keep
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftedStandup {
+    pub id: StandupId,
+    pub draft: StandupDraft,
+}
+
+/// A standup the user edited and saved. Later drafts leave out what it
+/// reported as done.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedStandup {
+    pub id: StandupId,
     pub text: String,
     pub saved_at: Timestamp,
 }
@@ -425,7 +438,7 @@ pub async fn mark_unread(contexts: Vec<String>) -> Result<Inbox, ServerFnError> 
 ///
 /// Fails when the app is not set up or the CLI does not return a reply.
 #[post("/api/standup")]
-pub async fn draft_standup() -> Result<StandupDraft, ServerFnError> {
+pub async fn draft_standup() -> Result<DraftedStandup, ServerFnError> {
     backend::shared()
         .await
         .draft_standup()
@@ -447,16 +460,16 @@ pub async fn saved_standup() -> Result<Option<SavedStandup>, ServerFnError> {
         .map_err(backend::failed("saved_standup"))
 }
 
-/// Saves `text` as the standup, replacing the one saved before
+/// Saves `text` as the standup drafted as `id`, keeping the ones saved before
 ///
 /// # Errors
 ///
 /// Fails when the text is blank or the standup cannot be saved.
 #[post("/api/standup/save")]
-pub async fn save_standup(text: String) -> Result<SavedStandup, ServerFnError> {
+pub async fn save_standup(id: StandupId, text: String) -> Result<SavedStandup, ServerFnError> {
     backend::shared()
         .await
-        .save_standup(&text)
+        .save_standup(id, &text)
         .await
         .map_err(backend::failed("save_standup"))
 }

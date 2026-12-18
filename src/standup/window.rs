@@ -67,6 +67,25 @@ impl MeetingSchedule {
     }
 }
 
+impl MeetingWindow {
+    /// Whether a draft made at `drafted_at` was for a meeting before the one
+    /// this window is for. Drafts for the same meeting report from the same
+    /// preceding meeting, however often the user drafts again. Both are
+    /// placed by `schedule` as it is now, so after a change of schedule an
+    /// earlier draft can count as one for the same meeting.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a scheduled meeting is outside the supported calendar.
+    pub fn follows_draft(
+        &self,
+        drafted_at: Timestamp,
+        schedule: &MeetingSchedule,
+    ) -> Result<bool, ScheduleError> {
+        Ok(meeting_window(drafted_at, schedule)?.recent_start < self.recent_start)
+    }
+}
+
 /// Failure to configure or evaluate a meeting schedule
 #[derive(Debug, Error)]
 pub enum ScheduleError {
@@ -193,6 +212,26 @@ mod tests {
                 recent_start: assert_ok!(start.parse()),
                 recent_end: assert_ok!(end.parse()),
             }
+        );
+    }
+
+    #[rstest]
+    #[case::before_the_last_meeting("2026-12-10T07:50:00Z", true)]
+    #[case::late_on_the_day_of_the_last_meeting("2026-12-10T13:00:00Z", true)]
+    #[case::earlier_for_the_same_meeting("2026-12-11T12:00:00Z", false)]
+    #[case::on_the_day_of_the_same_meeting("2026-12-14T07:00:00Z", false)]
+    fn tells_a_draft_for_an_earlier_meeting_from_one_drafted_again(
+        riga: MeetingSchedule,
+        #[case] drafted_at: &str,
+        #[case] expected: bool,
+    ) {
+        let monday = assert_ok!(meeting_window(
+            assert_ok!("2026-12-14T07:30:00Z".parse()),
+            &riga
+        ));
+        assert_ok_eq!(
+            monday.follows_draft(assert_ok!(drafted_at.parse()), &riga),
+            expected
         );
     }
 

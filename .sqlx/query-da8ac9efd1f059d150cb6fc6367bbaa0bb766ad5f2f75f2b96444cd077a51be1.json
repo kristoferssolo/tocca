@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                SELECT\n                    count(*)\n                FROM\n                    standups\n                WHERE\n                    saved_at IS NULL\n                ",
+  "describe": {
+    "columns": [
+      {
+        "name": "count(*)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "da8ac9efd1f059d150cb6fc6367bbaa0bb766ad5f2f75f2b96444cd077a51be1"
+}

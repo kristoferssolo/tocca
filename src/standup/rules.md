@@ -7,9 +7,11 @@ heading, introduction, code fence, or explanation.
 
 The facts are the JSON inside the standup-data tags, in these sections:
 
-- "Since the last meeting": recently settled work. It can still have open parts,
-  and a merged pull request alone does not mean the whole task is complete.
-  Report reviewing a colleague's code as a review.
+- "Since the last meeting": recently finished work that my earlier standups have
+  not reported. It can still have open parts, and a merged pull request alone
+  does not mean the whole task is complete. Report reviewing a colleague's code
+  as a review. When the list is empty I finished nothing new: item 1 then says
+  what I worked on from "Working on now", without calling it finished.
 - "Working on now": my current work.
 - "Up next": tasks I could pick up. They are not commitments and have no order.
 - "Blockers": everything that waits on someone else, including tasks I have not

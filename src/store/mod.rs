@@ -21,6 +21,7 @@ pub use crate::store::{
     error::{Result, StoreError},
     snapshot::{SourceSyncWrite, StartupSnapshot},
     source::Source,
+    standup::StandupReport,
     sync_state::SyncState,
 };
 #[cfg(test)]
@@ -274,7 +275,8 @@ mod tests {
                 Some("placements".to_owned()),
                 Some("read_baseline".to_owned()),
                 Some("shared_prs".to_owned()),
-                Some("standup_draft".to_owned()),
+                Some("standup_reports".to_owned()),
+                Some("standups".to_owned()),
                 Some("sync_state".to_owned()),
                 Some("thread_marks".to_owned()),
                 Some("thread_waits".to_owned()),
