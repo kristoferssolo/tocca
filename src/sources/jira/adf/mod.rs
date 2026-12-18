@@ -128,10 +128,8 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
             "bulletList" | "orderedList" => list(node, 0, files, out),
             "codeBlock" => {
                 out.push("```".to_owned());
-                let mut raw = String::new();
-                push_plain(node, &mut raw);
-                let mut escaped = String::with_capacity(raw.len());
-                push_escaped(&mut escaped, &raw);
+                let mut escaped = String::new();
+                push_plain_escaped(node, &mut escaped);
                 out.push(escaped);
                 out.push("```".to_owned());
             }
@@ -357,13 +355,13 @@ fn push_marked(node: &Value, out: &mut String) {
     out.push_str(trail);
 }
 
-/// The text of every node under `node`, for code blocks.
-fn push_plain(node: &Value, out: &mut String) {
+/// The escaped text of every node under `node`, for code blocks.
+fn push_plain_escaped(node: &Value, out: &mut String) {
     if let Some(text) = node.get("text").and_then(Value::as_str) {
-        out.push_str(text);
+        push_escaped(out, text);
         return;
     }
     for child in children(node) {
-        push_plain(child, out);
+        push_plain_escaped(child, out);
     }
 }
