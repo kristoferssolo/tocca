@@ -38,14 +38,14 @@ pub fn SnoozeMenu(
     let open = use_memo(move || app.snooze_menu.read().as_deref() == Some(open_for.as_str()))();
     let toggle_for = menu_id.clone();
     let label = kind.label();
-    let tip = app.shortcuts.tip(label, Command::Snooze);
+    let tip = (!labelled).then(|| app.shortcuts.tip(label, Command::Snooze));
     rsx! {
         span { class: "snooze-anchor",
             button {
                 r#type: "button",
                 id: "{menu_id}-trigger",
                 class: if labelled { "btn-icon btn-label" } else { "btn-icon" },
-                "data-tip": (!labelled).then_some(tip),
+                "data-tip": tip,
                 "data-open": if open { "" },
                 aria_label: (!labelled).then_some(label),
                 aria_haspopup: "menu",

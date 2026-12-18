@@ -54,7 +54,7 @@ impl RowPreview {
 /// [`resolve_all`].
 #[must_use]
 pub fn previews(presets: &[SnoozePreset], now: &ZonedDateTime) -> Vec<RowPreview> {
-    let mut seen_ids = HashSet::new();
+    let mut seen_presets = HashSet::new();
     let mut seen_wakes = HashSet::new();
     presets
         .iter()
@@ -62,14 +62,15 @@ pub fn previews(presets: &[SnoozePreset], now: &ZonedDateTime) -> Vec<RowPreview
             let Some(option) = resolve(preset, now) else {
                 return RowPreview::Passed;
             };
-            if seen_ids.contains(&option.id) {
+            if seen_presets.contains(&preset) {
                 return RowPreview::Duplicate;
             }
-            if seen_wakes.contains(&wake_minute(option.until)) {
+            let wake = wake_minute(option.until);
+            if seen_wakes.contains(&wake) {
                 return RowPreview::SameTime;
             }
-            seen_ids.insert(option.id);
-            seen_wakes.insert(wake_minute(option.until));
+            seen_presets.insert(preset);
+            seen_wakes.insert(wake);
             RowPreview::Menu {
                 label: option.label,
                 when: option.when,
@@ -112,27 +113,50 @@ pub fn sort_rows<K>(rows: &mut [(K, SnoozePreset)], now: &ZonedDateTime) {
     });
 }
 
+const fn preset_sort_key(preset: SnoozePreset) -> (u8, u32, i8, i8) {
+    match preset {
+        SnoozePreset::After { minutes } => (0, minutes, 0, 0),
+        SnoozePreset::At { day, time } => {
+            let day = match day {
+                PresetDay::Today => 0,
+                PresetDay::Tomorrow => 1,
+                PresetDay::Monday => 2,
+                PresetDay::Tuesday => 3,
+                PresetDay::Wednesday => 4,
+                PresetDay::Thursday => 5,
+                PresetDay::Friday => 6,
+                PresetDay::Saturday => 7,
+                PresetDay::Sunday => 8,
+            };
+            (1, day, time.hour, time.minute)
+        }
+    }
+}
+
 /// Whether two lists offer the same presets. Order is only display order.
 #[must_use]
 pub fn same_presets(left: &[SnoozePreset], right: &[SnoozePreset]) -> bool {
-    let ids = |presets: &[SnoozePreset]| {
-        let mut ids = presets.iter().map(|preset| preset.id()).collect::<Vec<_>>();
-        ids.sort_unstable();
-        ids
+    if left.len() != right.len() {
+        return false;
+    }
+    let keys = |presets: &[SnoozePreset]| {
+        let mut keys = presets
+            .iter()
+            .copied()
+            .map(preset_sort_key)
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        keys
     };
-    ids(left) == ids(right)
+    keys(left) == keys(right)
 }
 
 /// The preset an added row starts as: the first suggestion not yet listed.
 #[must_use]
 pub fn next_candidate(presets: &[SnoozePreset]) -> SnoozePreset {
-    let used = presets
-        .iter()
-        .map(|preset| preset.id())
-        .collect::<HashSet<_>>();
     ADD_CANDIDATES
         .into_iter()
-        .find(|candidate| !used.contains(&candidate.id()))
+        .find(|candidate| !presets.contains(candidate))
         .unwrap_or(SnoozePreset::After { minutes: 60 })
 }
 
