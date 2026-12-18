@@ -190,6 +190,65 @@ update:
 audit:
     cargo audit
 
+# The `[package]` version in Cargo.toml; release.yml reads it the same way
+package_version := `awk -F'"' '/^\[/ { in_package = ($0 == "[package]") } in_package && /^version *= *"/ { print $2; exit }' Cargo.toml`
+
+# Regenerate CHANGELOG.md; pass --tag vX.Y.Z to name unreleased changes
+[group("release")]
+changelog *ARGS:
+    git cliff --output CHANGELOG.md {{ ARGS }}
+
+# Run on a branch from main, then merge the pull request and run `just release`.
+# Set the version in Cargo.toml and Cargo.lock and add it to CHANGELOG.md
+[group("release")]
+bump VERSION:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ ! {{ quote(VERSION) }} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "VERSION must look like 1.2.3, without a leading v" >&2
+        exit 1
+    fi
+    git fetch --quiet origin --tags
+    if git rev-parse --quiet --verify "refs/tags/v{{ VERSION }}" >/dev/null; then
+        echo "v{{ VERSION }} is already released" >&2
+        exit 1
+    fi
+    perl -0777 -pi -e 's/^(\[package\]\n(?:(?!\[).*\n)*?version = ")[^"]*"/${1}{{ VERSION }}"/m' Cargo.toml
+    if [[ "$(just --evaluate package_version)" != {{ quote(VERSION) }} ]]; then
+        echo "Could not set the [package] version in Cargo.toml" >&2
+        exit 1
+    fi
+    cargo update --workspace --offline --quiet
+    just changelog --tag v{{ VERSION }}
+
+# The tag starts the release workflow, which publishes the notes from git-cliff.
+# Tag main at the version in Cargo.toml and push the tag
+[group("release")]
+release:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version={{ quote(package_version) }}
+    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "Cargo.toml has no [package] version like 1.2.3" >&2
+        exit 1
+    fi
+    tag="v$version"
+    git fetch --quiet origin main --tags
+    if [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+        echo "Check out the latest main before releasing" >&2
+        exit 1
+    fi
+    if [[ -n "$(git status --porcelain)" ]]; then
+        echo "Commit or remove local changes before releasing" >&2
+        exit 1
+    fi
+    if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
+        echo "$tag already exists; run \`just bump\` with a new version first" >&2
+        exit 1
+    fi
+    git tag --annotate "$tag" --message "tocca $version"
+    git push origin "$tag"
+
 # Remove build artifacts
 [group("maintenance")]
 clean:
