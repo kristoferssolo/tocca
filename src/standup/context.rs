@@ -116,18 +116,21 @@ impl<'a> Scope<'a> {
         if found.is_empty() && has_other_work {
             return found;
         }
-        for context in &thread.contexts {
-            if let Context::Slack(slack) = &context.context
-                && let Some(said) = said_in_slack(slack, start, settled_at)
-                && self.is_new(&said)
-            {
-                found.push(said);
-            }
-        }
         let mut settled = Finished::new(
             format!("settled:{}", thread.id.as_str()),
             "Thread marked settled".to_owned(),
         );
+        for context in &thread.contexts {
+            if let Context::Slack(slack) = &context.context
+                && let Some(mut said) = said_in_slack(slack, start, settled_at)
+                && self.is_new(&said)
+            {
+                // Dismissing the item again later, with nothing new said,
+                // is not new work
+                said.covers.push(settled.evidence.clone());
+                found.push(said);
+            }
+        }
         if found.is_empty() && self.is_new(&settled) {
             settled.covers = tickets()
                 .map(|ticket| ticket_evidence(&ticket.key))
@@ -491,6 +494,24 @@ mod tests {
             details(vec![conversation], settled(AFTER)),
             Vec::<String>::new()
         );
+    }
+
+    #[rstest]
+    fn a_reported_conversation_dismissed_again_is_not_new_work(conversation: Context) {
+        let first = found(
+            vec![conversation.clone()],
+            settled(DURING),
+            &Reported::default(),
+        );
+        let reported = first
+            .into_iter()
+            .flat_map(|finished| {
+                let mut evidence = finished.covers;
+                evidence.push(finished.evidence);
+                evidence
+            })
+            .collect::<Reported>();
+        assert_eq!(found(vec![conversation], settled(CUTOFF), &reported), []);
     }
 
     #[rstest]
