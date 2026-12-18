@@ -7,6 +7,8 @@ pub mod backend;
 #[cfg(test)]
 mod bench;
 #[cfg(feature = "config")]
+pub mod cli;
+#[cfg(feature = "config")]
 pub mod config;
 pub mod domain;
 pub mod engine;

@@ -3,37 +3,16 @@ use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 use dioxus::desktop::{LogicalPosition, tao::platform::macos::WindowBuilderExtMacOS};
 use dioxus::prelude::*;
+#[cfg(feature = "config")]
+use std::env;
 use std::process::ExitCode;
 #[cfg(feature = "config")]
-use std::{env, ffi::OsStr};
+use tocca::cli::{Command, InvalidCommand, parse_command};
 #[cfg(feature = "config")]
 use tocca::config::TokenKind;
 #[cfg(all(feature = "config", unix))]
 use tocca::config::{authenticate, open_store};
 use tocca::ui::App;
-
-#[cfg(feature = "config")]
-#[derive(Debug)]
-enum Command {
-    Ui,
-    Auth(TokenKind),
-}
-
-#[cfg(feature = "config")]
-fn parse_command(mut args: impl Iterator<Item = impl AsRef<OsStr>>) -> Result<Command, ()> {
-    let Some(command) = args.next() else {
-        return Ok(Command::Ui);
-    };
-    if command.as_ref() != "auth" {
-        return Err(());
-    }
-    let kind = args.next().ok_or(())?;
-    if args.next().is_some() {
-        return Err(());
-    }
-    let kind = kind.as_ref().to_str().ok_or(())?;
-    kind.parse().map(Command::Auth).map_err(|_| ())
-}
 
 #[cfg(all(feature = "config", unix))]
 fn run_auth(kind: TokenKind) -> ExitCode {
@@ -57,7 +36,7 @@ fn main() -> ExitCode {
     match parse_command(env::args_os().skip(1)) {
         Ok(Command::Ui) => {}
         Ok(Command::Auth(kind)) => return run_auth(kind),
-        Err(()) => {
+        Err(InvalidCommand) => {
             eprintln!("Usage: tocca [auth <jira|github|slack>]");
             return ExitCode::FAILURE;
         }
@@ -85,35 +64,4 @@ fn main() -> ExitCode {
         })
         .launch(App);
     ExitCode::SUCCESS
-}
-
-#[cfg(all(test, feature = "config"))]
-mod tests {
-    use super::*;
-    use claims::{assert_err, assert_ok};
-    use rstest::rstest;
-    use std::{assert_matches, iter};
-
-    #[test]
-    fn no_arguments_launch_the_ui() {
-        assert_matches!(
-            assert_ok!(parse_command(iter::empty::<&str>())),
-            Command::Ui
-        );
-    }
-
-    #[test]
-    fn auth_selects_the_source() {
-        let command = assert_ok!(parse_command(["auth", "jira"].into_iter()));
-        assert_matches!(command, Command::Auth(TokenKind::Jira));
-    }
-
-    #[rstest]
-    #[case::unknown_command(&["login", "jira"])]
-    #[case::missing_source(&["auth"])]
-    #[case::unknown_source(&["auth", "gitlab"])]
-    #[case::extra_argument(&["auth", "slack", "extra"])]
-    fn rejects_invalid_arguments(#[case] args: &[&str]) {
-        assert_err!(parse_command(args.iter().copied()));
-    }
 }
