@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                id,\n                text AS \"text!\",\n                saved_at AS \"saved_at!\"\n            FROM\n                standups\n            WHERE\n                saved_at IS NOT NULL\n            ORDER BY\n                saved_at DESC,\n                id DESC\n            LIMIT\n                1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "text!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "text"
+          }
+        }
+      },
+      {
+        "name": "saved_at!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "saved_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "23cce60bafda155ff6b121292746d7936320c7c7aad4a0f8c3c22f470f767790"
+}

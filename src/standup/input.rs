@@ -3,6 +3,7 @@ use crate::{
     standup::{
         context::{MyWork, awaited_detail, blocking_detail, my_work, settled_details},
         references::{Redactor, ThreadReference, ticket_projects},
+        reported::Reported,
         window::MeetingWindow,
     },
 };
@@ -34,10 +35,11 @@ pub struct StandupFacts {
 }
 
 /// Redacted facts for drafting, alongside the original source references for the UI
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StandupInput {
     facts: StandupFacts,
     references: Vec<ThreadReference>,
+    reports: Reported,
 }
 
 impl StandupInput {
@@ -50,32 +52,44 @@ impl StandupInput {
     pub fn references(&self) -> &[ThreadReference] {
         &self.references
     }
+
+    /// What the facts report as done, for later standups to leave out
+    #[must_use]
+    pub const fn reports(&self) -> &Reported {
+        &self.reports
+    }
 }
 
 /// Summarize the current threads and those that settled in the reporting window.
 ///
 /// The sources supply current states. A thread the user works on while it
 /// waits on someone else appears both in a work section and in the blockers.
+/// Settled work that `reported` holds is left out, as an earlier standup
+/// already said it.
 #[must_use]
-pub fn build_input(threads: &[impl Borrow<Thread>], window: &MeetingWindow) -> StandupInput {
+pub fn build_input(
+    threads: &[impl Borrow<Thread>],
+    window: &MeetingWindow,
+    reported: &Reported,
+) -> StandupInput {
     let projects = ticket_projects(threads);
     let mut sorted = threads.iter().map(Borrow::borrow).collect::<Vec<_>>();
     sorted.sort_unstable_by_key(|thread| &thread.id);
-    let mut facts = StandupFacts::default();
-    let mut references = Vec::new();
+    let mut input = StandupInput::default();
     for thread in sorted {
         let mut redactor = Redactor::new(thread, &projects);
-        if add_thread(&mut facts, thread, window, &mut redactor) {
-            references.push(redactor.finish(thread));
+        if add_thread(&mut input, thread, window, reported, &mut redactor) {
+            input.references.push(redactor.finish(thread));
         }
     }
-    StandupInput { facts, references }
+    input
 }
 
 fn add_thread(
-    facts: &mut StandupFacts,
+    input: &mut StandupInput,
     thread: &Thread,
     window: &MeetingWindow,
+    reported: &Reported,
     redactor: &mut Redactor<'_>,
 ) -> bool {
     match thread.state {
@@ -84,17 +98,22 @@ fn add_thread(
             if at <= window.recent_start || at > window.recent_end {
                 return false;
             }
-            let details = settled_details(thread, window.recent_start, at);
+            let mut details = settled_details(thread, window.recent_start, at);
+            details.retain(|detail| !reported.contains(&thread.id, detail));
             if details.is_empty() {
                 return false;
             }
-            facts
+            input
+                .facts
                 .settled
                 .push(fact(thread, &details, window.recent_end, redactor));
+            for detail in details {
+                input.reports.insert(thread.id.clone(), detail);
+            }
             true
         }
         ThreadState::Inbox | ThreadState::Todo | ThreadState::Waiting => {
-            add_open_work(facts, thread, window.now, redactor)
+            add_open_work(&mut input.facts, thread, window.now, redactor)
         }
     }
 }
@@ -281,7 +300,7 @@ mod tests {
         ticket.category = category;
         context.turn = turn;
         thread.state = state;
-        let input = build_input(&[thread], &window);
+        let input = build_input(&[thread], &window, &Reported::default());
         let facts = input.facts();
         assert_eq!(
             [
@@ -311,7 +330,7 @@ mod tests {
                 ("In review", StatusCategory::InProgress),
             )),
         )];
-        let input = build_input(&[thread], &window);
+        let input = build_input(&[thread], &window, &Reported::default());
         let facts = input.facts();
         assert_eq!(facts.in_progress.len(), 1);
         assert_eq!(
@@ -331,8 +350,15 @@ mod tests {
             title: "Check import errors".to_owned(),
             ..thread.clone()
         };
-        let ordered = build_input(&[earlier.clone(), thread.clone()], &window);
-        assert_eq!(ordered, build_input(&[thread, earlier], &window));
+        let ordered = build_input(
+            &[earlier.clone(), thread.clone()],
+            &window,
+            &Reported::default(),
+        );
+        assert_eq!(
+            ordered,
+            build_input(&[thread, earlier], &window, &Reported::default())
+        );
         assert_eq!(
             assert_some!(ordered.facts().in_progress.first()).title,
             "Check import errors",
@@ -364,7 +390,7 @@ mod tests {
         thread
             .contexts
             .push(pull_request(&thread, PrState::Open, Turn::Theirs));
-        let input = build_input(&[thread], &window);
+        let input = build_input(&[thread], &window, &Reported::default());
         let facts = input.facts();
         assert_eq!(facts.in_progress.len(), 1);
         assert_eq!(
@@ -384,7 +410,7 @@ mod tests {
             repo: "studio/app".to_owned(),
             number: 42,
         }];
-        let input = build_input(&[thread], &window);
+        let input = build_input(&[thread], &window, &Reported::default());
         let facts = input.facts();
         assert_eq!(
             assert_some!(facts.in_progress.first()).details,
@@ -404,7 +430,7 @@ mod tests {
         thread
             .contexts
             .push(pull_request(&thread, PrState::Open, Turn::Theirs));
-        let input = build_input(&[thread], &window);
+        let input = build_input(&[thread], &window, &Reported::default());
         assert_eq!(
             assert_some!(input.facts().blockers.first()).details,
             ["My pull request is pending review: Avoid retrying after validation errors"],
@@ -442,7 +468,7 @@ mod tests {
             at: window.now,
             remind_at: None,
         });
-        let input = build_input(&[thread], &window);
+        let input = build_input(&[thread], &window, &Reported::default());
         assert_eq!(
             assert_some!(input.facts().blockers.first()).details,
             expected
@@ -460,7 +486,7 @@ mod tests {
         thread.state = ThreadState::Settled {
             at: window.recent_end,
         };
-        let input = build_input(&[thread], &window);
+        let input = build_input(&[thread], &window, &Reported::default());
         assert_eq!(
             assert_some!(input.facts().settled.first()).details,
             ["My pull request was merged: Avoid retrying after validation errors"],
@@ -472,6 +498,39 @@ mod tests {
                 url: "https://github.example.test/studio/app/pull/42".to_owned(),
             },
         ));
+    }
+
+    #[rstest]
+    fn work_an_earlier_standup_reported_is_left_out(mut thread: Thread, window: MeetingWindow) {
+        thread
+            .contexts
+            .push(pull_request(&thread, PrState::Merged, Turn::Done));
+        thread.state = ThreadState::Settled {
+            at: window.recent_end,
+        };
+        let first = build_input(slice::from_ref(&thread), &window, &Reported::default());
+        assert_eq!(
+            first.reports().iter().collect::<Vec<_>>(),
+            [(
+                &thread.id,
+                "My pull request was merged: Avoid retrying after validation errors",
+            )],
+        );
+
+        let mut follow_up = pull_request(&thread, PrState::Merged, Turn::Done);
+        if let Context::PullRequest(pr) = &mut follow_up.context {
+            pr.number = 43;
+            "Log each retry".clone_into(&mut pr.title);
+        }
+        let repeated = build_input(slice::from_ref(&thread), &window, first.reports());
+        assert_eq!(repeated, StandupInput::default());
+
+        thread.contexts.push(follow_up);
+        let next = build_input(&[thread], &window, first.reports());
+        assert_eq!(
+            assert_some!(next.facts().settled.first()).details,
+            ["My pull request was merged: Log each retry"],
+        );
     }
 
     #[rstest]
@@ -492,7 +551,7 @@ mod tests {
             placed: None,
             unread: None,
         });
-        let input = build_input(slice::from_ref(&thread), &window);
+        let input = build_input(slice::from_ref(&thread), &window, &Reported::default());
         let data = include_str!("../../tests/fixtures/standup/prompt-data.txt");
         assert_eq!(
             assert_ok!(render_prompt("Keep it short.\n", &input)),

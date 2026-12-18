@@ -4,6 +4,7 @@ mod context;
 mod input;
 mod references;
 mod reply;
+mod reported;
 mod runner;
 mod window;
 
@@ -11,6 +12,7 @@ pub use crate::standup::{
     input::{Fact, StandupFacts, StandupInput, build_input},
     references::{SourceReference, ThreadReference},
     reply::{Draft, ParseError, ParseErrorKind, parse_reply},
+    reported::Reported,
     runner::{Cli, RunError},
     window::{MeetingSchedule, MeetingWindow, ScheduleError, meeting_window},
 };

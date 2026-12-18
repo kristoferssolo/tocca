@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                INSERT INTO\n                    standup_reports (standup_id, thread_id, detail)\n                VALUES\n                    (?1, ?2, ?3) ON CONFLICT DO NOTHING\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "c5cbedf8e7a6d21c703b73b00c5573bb1827630b10a94ab296ce2eeff8c6057b"
+}

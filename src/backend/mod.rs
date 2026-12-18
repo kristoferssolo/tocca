@@ -21,7 +21,7 @@ pub use crate::backend::{
     standup::StandupError,
 };
 use crate::{
-    api::{Inbox, NoteAdded, SavedStandup, SourceStatus, StandupDraft},
+    api::{DraftedStandup, Inbox, NoteAdded, SavedStandup, SourceStatus, StandupId},
     config::{SecretError, SecretStore, StandupConfig, open_store},
     domain::{Action, Context, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
     failure::FailureKind,
@@ -725,23 +725,36 @@ impl Backend {
         Ok(live.inbox(&snapshot))
     }
 
-    /// Drafts a standup update from the current threads with the configured CLI
+    /// Drafts a standup update from the current threads with the configured
+    /// CLI, leaving out what the standups saved for earlier meetings reported
     ///
     /// # Errors
     ///
     /// Fails without a live backend or when the CLI gives no usable reply.
-    pub async fn draft_standup(&self) -> Result<StandupDraft, ApiError> {
+    pub async fn draft_standup(&self) -> Result<DraftedStandup, ApiError> {
         let live = self.live()?;
         let cli = standup::cli(&live.standup);
         let snapshot = live.service.snapshot();
-        let draft = standup::draft(
+        let saved = live
+            .store
+            .standup_reports()
+            .await
+            .map_err(SyncError::from)?;
+        let now = Timestamp::now();
+        let (draft, reports) = standup::draft(
             &snapshot.threads,
             &live.standup,
-            Timestamp::now(),
+            saved,
+            now,
             |prompt| async move { cli.run(&prompt).await },
         )
         .await?;
-        Ok(draft)
+        let id = live
+            .store
+            .record_standup_draft(now, reports.iter())
+            .await
+            .map_err(SyncError::from)?;
+        Ok(DraftedStandup { id, draft })
     }
 
     /// The standup the user last saved, if any
@@ -754,27 +767,21 @@ impl Backend {
         Ok(saved.map_err(SyncError::from)?)
     }
 
-    /// Saves `text` as the standup, replacing the one saved before
+    /// Saves `text` as the standup drafted as `id`, keeping the ones saved
+    /// before. Later drafts then leave out what it reported as done.
     ///
     /// # Errors
     ///
     /// Fails for blank text, without a live backend, or when the standup
     /// cannot be saved.
-    pub async fn save_standup(&self, text: &str) -> Result<SavedStandup, ApiError> {
+    pub async fn save_standup(&self, id: StandupId, text: &str) -> Result<SavedStandup, ApiError> {
         let live = self.live()?;
         let text = text.trim();
         if text.is_empty() {
             return Err(ApiError::BlankStandup);
         }
-        let standup = SavedStandup {
-            text: text.to_owned(),
-            saved_at: Timestamp::now(),
-        };
-        live.store
-            .save_standup(&standup)
-            .await
-            .map_err(SyncError::from)?;
-        Ok(standup)
+        let saved = live.store.save_standup(id, text, Timestamp::now()).await;
+        Ok(saved.map_err(SyncError::from)?)
     }
 }
 
@@ -931,11 +938,15 @@ mod tests {
     #[tokio::test]
     async fn a_blank_standup_keeps_the_saved_one(#[future(awt)] live: Fixture) {
         let backend = &live.backend;
-        let saved = assert_ok!(backend.save_standup("  1. Shipped the export\n").await);
+        let saved = assert_ok!(
+            backend
+                .save_standup(StandupId(1), "  1. Shipped the export\n")
+                .await
+        );
         assert_eq!(saved.text, "1. Shipped the export");
 
         assert_matches!(
-            assert_err!(backend.save_standup(" \n").await),
+            assert_err!(backend.save_standup(saved.id, " \n").await),
             ApiError::BlankStandup
         );
 

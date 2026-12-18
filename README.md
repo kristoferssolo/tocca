@@ -52,7 +52,8 @@ the system or focus needs, such as Cmd+Q, Tab, and Enter, cannot be assigned.
 
 While a standup draft is open, Cmd+S saves it, Cmd+Shift+C copies it,
 Cmd+Shift+D drafts it again, and Cmd+Shift+X closes it, also while you type in
-it. Opening the draft has no key until you set one.
+it. Opening the draft has no key until you set one. Every standup you save is
+kept, and a draft for a later meeting leaves out the finished work it reported.
 
 ### Logs
 

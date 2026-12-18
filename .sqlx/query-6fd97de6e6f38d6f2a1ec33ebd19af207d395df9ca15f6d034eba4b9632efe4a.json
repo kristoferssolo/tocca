@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                INSERT INTO\n                    standups (drafted_at, text, saved_at)\n                VALUES\n                    (?2, ?1, ?2)\n                RETURNING\n                    id\n                ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6fd97de6e6f38d6f2a1ec33ebd19af207d395df9ca15f6d034eba4b9632efe4a"
+}
