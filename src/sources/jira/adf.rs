@@ -13,7 +13,10 @@
 //! media. Media that matches nothing shows its `alt` text, usually the file
 //! name, as `[name]`, or `[attachment]` without one.
 
-use crate::{domain::Attachment, mrkdwn::push_escaped};
+use crate::{
+    domain::Attachment,
+    mrkdwn::{push_escaped, table_row, table_rule},
+};
 use jiff::Timestamp;
 use serde_json::Value;
 use std::{
@@ -176,7 +179,7 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
                 }
             }
             "table" => {
-                for row in children(node) {
+                for (index, row) in children(node).iter().enumerate() {
                     let cells = children(row)
                         .iter()
                         .map(|cell| {
@@ -190,7 +193,12 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
                                 .join(" ")
                         })
                         .collect::<Vec<_>>();
-                    out.push(cells.join(" | "));
+                    out.push(table_row(&cells));
+                    let headed = !cells.is_empty()
+                        && children(row).iter().all(|cell| kind(cell) == "tableHeader");
+                    if index == 0 && headed {
+                        out.push(table_rule(cells.len()));
+                    }
                 }
             }
             "rule" => {}
@@ -543,13 +551,22 @@ mod tests {
     }
 
     #[test]
-    fn tables_become_one_line_per_row() {
-        let cell = |value: &str| json!({ "type": "tableCell", "content": [paragraph(json!([text(value)]))] });
-        let table = doc(json!([{ "type": "table", "content": [
-            { "type": "tableRow", "content": [cell("Country"), cell("Prefix")] },
-            { "type": "tableRow", "content": [cell("LV"), cell("+371")] },
-        ]}]));
-        assert_eq!(render(&table), "Country | Prefix\nLV | +371");
+    fn tables_become_pipe_rows() {
+        let cell = |kind: &str, value: &str| json!({ "type": kind, "content": [paragraph(json!([text(value)]))] });
+        let table = |head: &str| {
+            doc(json!([{ "type": "table", "content": [
+                { "type": "tableRow", "content": [cell(head, "Country"), cell(head, "Prefix")] },
+                { "type": "tableRow", "content": [cell("tableCell", "LV"), cell("tableCell", "+371 | 2")] },
+            ]}]))
+        };
+        assert_eq!(
+            render(&table("tableHeader")),
+            "| Country | Prefix |\n| --- | --- |\n| LV | +371 \\| 2 |"
+        );
+        assert_eq!(
+            render(&table("tableCell")),
+            "| Country | Prefix |\n| LV | +371 \\| 2 |"
+        );
     }
 
     #[test]

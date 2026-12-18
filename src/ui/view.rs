@@ -1605,10 +1605,12 @@ pub fn review_preview(blocks: &[Block]) -> Option<Vec<Block>> {
     (!preview.is_empty() && preview.len() < blocks.len()).then_some(preview)
 }
 
-/// Lines of source text in `block`: each line of a code block, none for a gap.
+/// Lines of source text in `block`: each line of a code block, each row of
+/// a table, none for a gap.
 fn block_lines(block: &Block) -> usize {
     match block {
         Block::Code(code) => code.lines().count().max(1),
+        Block::Table { head, rows } => rows.len().saturating_add(usize::from(head.is_some())),
         Block::Gap => 0,
         Block::Line(_) | Block::Quote(_) | Block::Item { .. } | Block::Attachment { .. } => 1,
     }

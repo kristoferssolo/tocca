@@ -9,6 +9,8 @@
 //!
 //! tocca adds one reference of its own, `<attachment:ID|name>`, for a Jira
 //! attachment. Alone on a line, it is a block the panel can show an image in.
+//! It also reads two or more lines of Markdown pipe rows, such as
+//! `| a | b |`, as a table, so the Jira and GitHub converters can keep one.
 
 /// One line or code block of a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +25,12 @@ pub enum Block {
         nested: bool,
     },
     Code(String),
+    /// Rows of cells, each cell a run of spans. `head` is the first row when
+    /// a `| --- |` rule follows it.
+    Table {
+        head: Option<Vec<Vec<Span>>>,
+        rows: Vec<Vec<Vec<Span>>>,
+    },
     /// A line holding only an attachment reference
     Attachment {
         id: String,
@@ -95,6 +103,19 @@ pub fn plain(text: &str) -> String {
                 push_spans_text(&mut line, &spans);
             }
             Block::Attachment { label, .. } => line.push_str(&label),
+            Block::Table { head, rows } => {
+                for row in head.iter().chain(&rows) {
+                    if !line.is_empty() {
+                        line.push(' ');
+                    }
+                    for (index, cell) in row.iter().enumerate() {
+                        if index > 0 {
+                            line.push_str(" | ");
+                        }
+                        push_spans_text(&mut line, cell);
+                    }
+                }
+            }
             Block::Code(code) => {
                 for word in code.split_whitespace() {
                     if !line.is_empty() {
@@ -126,9 +147,109 @@ fn push_spans_text(out: &mut String, spans: &[Span]) {
 }
 
 fn push_plain_part(blocks: &mut Vec<Block>, part: &str) {
-    for line in part.split('\n') {
-        push_block(blocks, line_block(line));
+    let mut lines = part.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        if is_table_row(line) && lines.peek().is_some_and(|next| is_table_row(next)) {
+            let mut rows = vec![line];
+            while let Some(row) = lines.next_if(|next| is_table_row(next)) {
+                rows.push(row);
+            }
+            push_block(blocks, table(&rows));
+        } else {
+            push_block(blocks, line_block(line));
+        }
     }
+}
+
+/// A line that starts and ends with `|`, like a Markdown table row
+fn is_table_row(line: &str) -> bool {
+    let line = line.trim();
+    line.len() > 1 && line.starts_with('|') && line.ends_with('|')
+}
+
+/// The pipe `rows` as a table, with the first as its head when a rule of
+/// dashes, such as `| --- | :-: |`, follows it.
+fn table(rows: &[&str]) -> Block {
+    let headed = rows.get(1).is_some_and(|row| {
+        table_cells(row).iter().all(|cell| {
+            let dashes = cell.trim_start_matches(':').trim_end_matches(':');
+            !dashes.is_empty() && dashes.bytes().all(|byte| byte == b'-')
+        })
+    });
+    let mut cells = rows
+        .iter()
+        .map(|row| table_cells(row).iter().map(|cell| spans(cell)).collect());
+    let head = if headed { cells.next() } else { None };
+    Block::Table {
+        head,
+        rows: cells.skip(usize::from(headed)).collect(),
+    }
+}
+
+/// The trimmed cells of a pipe `row`. A `|` inside a `<...>` reference or
+/// escaped as `\|` belongs to its cell.
+fn table_cells(row: &str) -> Vec<String> {
+    let row = row.trim();
+    let row = row.strip_prefix('|').unwrap_or(row);
+    let row = row.strip_suffix('|').unwrap_or(row);
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut in_reference = false;
+    let mut chars = row.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.as_str().starts_with('|') => {
+                chars.next();
+                cell.push('|');
+            }
+            '|' if !in_reference => {
+                cells.push(cell.trim().to_owned());
+                cell.clear();
+            }
+            _ => {
+                if c == '<' {
+                    in_reference = true;
+                } else if c == '>' {
+                    in_reference = false;
+                }
+                cell.push(c);
+            }
+        }
+    }
+    cells.push(cell.trim().to_owned());
+    cells
+}
+
+/// `cells`, each one line of mrkdwn, as a pipe row that [`parse`] reads back
+/// as a table row. A `|` outside a `<...>` reference is escaped as `\|`.
+#[cfg(any(feature = "jira", feature = "github"))]
+pub(crate) fn table_row<S: AsRef<str>>(cells: &[S]) -> String {
+    let mut row = String::from("|");
+    for cell in cells {
+        row.push(' ');
+        let mut in_reference = false;
+        for c in cell.as_ref().trim().chars() {
+            match c {
+                '<' => in_reference = true,
+                '>' => in_reference = false,
+                '|' if !in_reference => row.push('\\'),
+                _ => {}
+            }
+            row.push(c);
+        }
+        row.push_str(" |");
+    }
+    row
+}
+
+/// The `| --- |` rule that marks the row above it as a table's head
+#[cfg(any(feature = "jira", feature = "github"))]
+pub(crate) fn table_rule(columns: usize) -> String {
+    let mut rule = String::from("|");
+    for _ in 0..columns {
+        rule.push_str(" --- |");
+    }
+    rule
 }
 
 fn push_code_part(blocks: &mut Vec<Block>, part: &str) {
@@ -144,7 +265,13 @@ fn push_code_part(blocks: &mut Vec<Block>, part: &str) {
 fn push_block(blocks: &mut Vec<Block>, block: Block) {
     let after_content = matches!(
         blocks.last(),
-        Some(Block::Line(_) | Block::Quote(_) | Block::Item { .. } | Block::Attachment { .. })
+        Some(
+            Block::Line(_)
+                | Block::Quote(_)
+                | Block::Item { .. }
+                | Block::Table { .. }
+                | Block::Attachment { .. }
+        )
     );
     if block == Block::Gap && !after_content {
         return;
@@ -590,6 +717,72 @@ mod tests {
                 Span::Code("*raw*".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn pipe_rows_under_a_rule_are_a_table_with_a_head() {
+        let blocks = parse(
+            "Measured:\n\n| Page | Time |\n| :--- | ---: |\n| *System* | <https://x.test|a \\| b> |\n| `a\\|b` |  |\nAfter",
+        );
+        assert_eq!(
+            blocks,
+            [
+                Block::Line(vec![text("Measured:")]),
+                Block::Gap,
+                Block::Table {
+                    head: Some(vec![vec![text("Page")], vec![text("Time")]]),
+                    rows: vec![
+                        vec![
+                            vec![bold("System")],
+                            vec![Span::Link {
+                                label: "a | b".to_owned(),
+                                url: "https://x.test".to_owned(),
+                            }],
+                        ],
+                        vec![vec![Span::Code("a|b".to_owned())], vec![]],
+                    ],
+                },
+                Block::Line(vec![text("After")]),
+            ]
+        );
+        assert_eq!(
+            plain("| Page | Time |\n| --- | --- |\n| LV | 47 ms |"),
+            "Page | Time LV | 47 ms"
+        );
+    }
+
+    #[rstest]
+    #[case::one_row("| alone |")]
+    #[case::open_end("| a | b\n| c | d")]
+    fn lone_or_open_pipe_rows_stay_text(#[case] text: &str) {
+        assert!(
+            parse(text)
+                .iter()
+                .all(|block| matches!(block, Block::Line(_)))
+        );
+    }
+
+    #[test]
+    fn pipe_rows_without_a_rule_have_no_head() {
+        assert_eq!(
+            parse("| a | b |\n| c | d |"),
+            [Block::Table {
+                head: None,
+                rows: vec![
+                    vec![vec![text("a")], vec![text("b")]],
+                    vec![vec![text("c")], vec![text("d")]],
+                ],
+            }]
+        );
+    }
+
+    #[cfg(any(feature = "jira", feature = "github"))]
+    #[test]
+    fn written_rows_read_back_as_cells() {
+        let row = table_row(&["a | b", "<https://x.test|c | d>", ""]);
+        assert_eq!(row, "| a \\| b | <https://x.test|c | d> |  |");
+        assert_eq!(table_cells(&row), ["a | b", "<https://x.test|c | d>", ""]);
+        assert_eq!(table_rule(2), "| --- | --- |");
     }
 
     #[test]
