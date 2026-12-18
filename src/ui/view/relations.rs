@@ -5,7 +5,7 @@ use crate::{
         Context, LinkDirection, LinkType, NewRelation, RELATES, RelatedTicket, Relations,
         StatusCategory, Thread, ThreadId, ThreadState, Ticket, TicketKey,
     },
-    ui::view::search::contains_ascii_ci,
+    ui::view::search::contains_ci,
 };
 use std::sync::Arc;
 
@@ -291,13 +291,9 @@ pub fn move_targets(threads: &[Arc<Thread>], from: &ThreadId, query: &str) -> Ve
         .filter(|thread| !matches!(thread.state, ThreadState::Settled { .. }))
         .filter(|thread| {
             words.iter().all(|word| {
-                let matches = |text: &str| {
-                    if text.is_ascii() {
-                        contains_ascii_ci(text.as_bytes(), word.as_bytes())
-                    } else {
-                        text.to_lowercase().contains(word)
-                    }
-                };
+                // A non-ASCII text can lowercase to an ASCII word, such as
+                // the Kelvin sign to `k`, so the text picks the comparison.
+                let matches = |text: &str| contains_ci(text, word, text.is_ascii());
                 matches(&thread.title)
                     || thread.project.as_deref().is_some_and(matches)
                     || matches(thread.id.as_str())
@@ -596,6 +592,24 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(found, titles);
+    }
+
+    #[test]
+    fn move_targets_lowercase_non_ascii_titles_for_ascii_words() {
+        let mut threads = fixture_threads();
+        let thread = threads
+            .iter_mut()
+            .find(|thread| thread.title == "Payment holds API")
+            .expect("fixture has the payment holds item");
+        Arc::make_mut(thread).title = "\u{212a}elvin payment holds".to_owned();
+        let from = ThreadId::from_stored("none".to_owned());
+
+        let found = move_targets(&threads, &from, "kelvin")
+            .into_iter()
+            .map(|target| target.title)
+            .collect::<Vec<_>>();
+
+        assert_eq!(found, ["\u{212a}elvin payment holds"]);
     }
 
     #[rstest]

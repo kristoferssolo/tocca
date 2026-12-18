@@ -1,6 +1,7 @@
 //! Case-insensitive search across work items.
 
 use crate::domain::{Context, Message, Thread};
+use std::io::Write;
 
 /// A normalized search query that can be matched against many threads without
 /// re-lowercasing the query or allocating per field for ASCII searches.
@@ -33,11 +34,20 @@ impl SearchQuery {
     }
 
     fn contains(&self, text: &str) -> bool {
-        if self.ascii {
-            contains_ascii_ci(text.as_bytes(), self.needle.as_bytes())
-        } else {
-            text.to_lowercase().contains(&self.needle)
+        contains_ci(text, &self.needle, self.ascii)
+    }
+
+    fn matches_pr_number(&self, number: u64) -> bool {
+        if !self.may_match_pr_number {
+            return false;
         }
+        let mut buf = [0_u8; 24];
+        let mut cursor = buf.as_mut_slice();
+        let _ = write!(cursor, "#{number}");
+        let remaining = cursor.len();
+        let len = buf.len().saturating_sub(remaining);
+        buf.get(..len)
+            .is_some_and(|formatted| contains_ascii_ci(formatted, self.needle.as_bytes()))
     }
 
     /// Whether `thread` mentions this query, ignoring case, in its title,
@@ -63,7 +73,7 @@ impl SearchQuery {
                             || in_messages(&ticket.discussion.comments)
                     }
                     Context::PullRequest(pr) => {
-                        (self.may_match_pr_number && found(&format!("#{}", pr.number)))
+                        self.matches_pr_number(pr.number)
                             || found(&pr.repo)
                             || (pr.title != thread.title && found(&pr.title))
                             || found(&pr.description)
@@ -80,7 +90,15 @@ impl SearchQuery {
     }
 }
 
-pub(super) fn contains_ascii_ci(text: &[u8], needle: &[u8]) -> bool {
+pub(super) fn contains_ci(text: &str, needle: &str, ascii: bool) -> bool {
+    if ascii {
+        contains_ascii_ci(text.as_bytes(), needle.as_bytes())
+    } else {
+        text.to_lowercase().contains(needle)
+    }
+}
+
+fn contains_ascii_ci(text: &[u8], needle: &[u8]) -> bool {
     let Some((&first, rest)) = needle.split_first() else {
         return true;
     };
@@ -108,6 +126,8 @@ mod tests {
 
     #[rstest]
     #[case::ticket_key("orb-2108", true)]
+    #[case::pr_number("#214", true)]
+    #[case::pr_digits("214", true)]
     #[case::review_comment_author("Rihards", true)]
     #[case::message_text("sek accounts", true)]
     #[case::channel("proj-payments", true)]
