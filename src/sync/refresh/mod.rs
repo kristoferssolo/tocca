@@ -235,10 +235,7 @@ impl SyncServiceInner {
                     let changed = !state.contexts_match(source, &fetch.contexts);
                     if source == Source::Jira {
                         let (left, returned) = if changed {
-                            (
-                                state.tickets_left_to_do(&fetch.contexts),
-                                state.tickets_returned_to_do(&fetch.contexts),
-                            )
+                            state.ticket_to_do_moves(&fetch.contexts)
                         } else {
                             (Vec::new(), Vec::new())
                         };

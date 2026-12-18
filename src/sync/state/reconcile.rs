@@ -6,7 +6,10 @@ use crate::{
     engine::{incoming_at, slack_turn},
     sync::state::CachedInputs,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 impl CachedInputs {
     /// Context keys whose stored mark no longer holds in `threads`. Contexts
@@ -116,29 +119,15 @@ impl CachedInputs {
         carried
     }
 
-    /// The tickets Start would move by the cache that `incoming` Jira
-    /// contexts show past to do and still the user's, such as after a move
-    /// made in Jira itself.
-    /// A ticket the cache lacks, or that is a placeholder on either side,
-    /// has no known move.
-    pub(in crate::sync) fn tickets_left_to_do(&self, incoming: &[Context]) -> Vec<TicketKey> {
-        self.moved_tickets(incoming, |category| category == StatusCategory::ToDo)
-    }
-
-    /// The user's tickets that are past to do by the cache and that
-    /// `incoming` Jira contexts show back in to do, under the same conditions
-    /// as [`Self::tickets_left_to_do`]
-    pub(in crate::sync) fn tickets_returned_to_do(&self, incoming: &[Context]) -> Vec<TicketKey> {
-        self.moved_tickets(incoming, |category| category != StatusCategory::ToDo)
-    }
-
-    /// The user's tickets whose cached category is on the `from` side and
-    /// whose category in `incoming` is not
-    fn moved_tickets(
+    /// The user's tickets that left to do and returned to to do between the
+    /// cached contexts and `incoming` Jira contexts, in one pass.
+    ///
+    /// A ticket the cache lacks, or that is a placeholder or not the user's
+    /// on either side, has no known move.
+    pub(in crate::sync) fn ticket_to_do_moves(
         &self,
         incoming: &[Context],
-        from: impl Fn(StatusCategory) -> bool,
-    ) -> Vec<TicketKey> {
+    ) -> (Vec<TicketKey>, Vec<TicketKey>) {
         fn mine(contexts: &[Context]) -> impl Iterator<Item = &Ticket> {
             contexts.iter().filter_map(|context| match context {
                 Context::Ticket(ticket) if !ticket.not_mine && ticket.unavailable.is_none() => {
@@ -148,16 +137,25 @@ impl CachedInputs {
             })
         }
         let before = mine(&self.contexts)
-            .filter(|ticket| from(ticket.category))
-            .map(|ticket| &ticket.key)
-            .collect::<HashSet<_>>();
+            .map(|ticket| (&ticket.key, ticket.category == StatusCategory::ToDo))
+            .collect::<HashMap<_, _>>();
         if before.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
-        mine(incoming)
-            .filter(|ticket| !from(ticket.category) && before.contains(&ticket.key))
-            .map(|ticket| ticket.key.clone())
-            .collect()
+        let mut left = Vec::new();
+        let mut returned = Vec::new();
+        for ticket in mine(incoming) {
+            let Some(&was_to_do) = before.get(&ticket.key) else {
+                continue;
+            };
+            let is_to_do = ticket.category == StatusCategory::ToDo;
+            if was_to_do && !is_to_do {
+                left.push(ticket.key.clone());
+            } else if !was_to_do && is_to_do {
+                returned.push(ticket.key.clone());
+            }
+        }
+        (left, returned)
     }
 }
 
