@@ -29,6 +29,11 @@ const SENTENCES: [(&[&str], JiraNotice); 9] = [
     (&["created"], JiraNotice::Assignment),
 ];
 
+/// Whether `name` is the name the Jira app posts under
+pub fn is_jira_app(name: &str) -> bool {
+    name == JIRA
+}
+
 /// What a direct message that the bot `author` posted reports, if it is a
 /// known Jira notice. Only the words before the first ticket key or issue
 /// type count, as a ticket's title can hold any of the verbs.
