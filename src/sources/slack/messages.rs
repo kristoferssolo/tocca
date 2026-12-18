@@ -253,7 +253,6 @@ pub fn message(
         at,
         url: None,
         mentions_me,
-        notice: None,
     })
 }
 

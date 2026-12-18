@@ -22,7 +22,6 @@
 mod conversations;
 mod error;
 mod messages;
-mod notices;
 mod review;
 #[cfg(feature = "sync")]
 mod sync;

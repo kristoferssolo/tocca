@@ -1,8 +1,7 @@
 use crate::{
     domain::{
-        Context, ContextMark, ContextStatus, Mark, Message, Note, NoteId, Placement, PullRequest,
-        ReadMark, ReadState, StatusCategory, Thread, ThreadId, ThreadState, Ticket, TicketKey,
-        Turn, Wait,
+        Context, ContextMark, ContextStatus, Mark, Note, NoteId, Placement, PullRequest, ReadMark,
+        ReadState, StatusCategory, Thread, ThreadId, ThreadState, Ticket, TicketKey, Turn, Wait,
     },
     engine::{Input, WorkflowConfig, build_threads, incoming_at, slack_turn},
     store::{Source, Store, SyncState},
@@ -615,8 +614,7 @@ impl CachedInputs {
                     continue;
                 }
                 let auto = slack_turn(slack);
-                let news = |message: &Message| !message.is_informational() && message.at > cutoff;
-                if auto == Turn::Done || slack.messages.iter().any(news) {
+                if auto == Turn::Done || slack.messages.iter().any(|message| message.at > cutoff) {
                     continue;
                 }
                 let key = split.key();

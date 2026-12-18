@@ -74,7 +74,6 @@ pub fn message(author: &Person, text: &str, at: Timestamp) -> Message {
         at,
         url: None,
         mentions_me: author.id != me().id && text.contains(&format!("@{}", me().name)),
-        notice: None,
     }
 }
 

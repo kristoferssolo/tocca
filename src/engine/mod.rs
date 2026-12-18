@@ -18,16 +18,7 @@
 //! ask until the user has posted in it, then the user's move; it is done when
 //! the user spoke last or it is empty. A direct message, or a message that
 //! mentions the user, after the user's last reply makes it a new ask again.
-//! A direct message from Jira's Slack app that reports a change of status,
-//! description, or attachments, or a comment that does not mention the user,
-//! is informational: it stays visible, but is passed over here as if it were
-//! not there, reopens no settled item, ends no wait, and is unread only when
-//! the user marks it so. The ticket shows the comment itself. One that reports
-//! an assigned or new ticket is a new ask until that ticket is done, and one
-//! that reports a comment mentioning the user is a new ask until the user
-//! comments on that ticket after it or the ticket is done. Any wording tocca
-//! does not know is an ordinary message. Attached notes are informational.
-//! Standalone notes are the user's move.
+//! Attached notes are informational. Standalone notes are the user's move.
 //!
 //! The user can place a context by hand, which overrides the grouping above. A
 //! moved ticket takes its whole work item along: everything grouped under it,
@@ -136,10 +127,10 @@ mod waits;
 pub use crate::engine::waits::wait_signals;
 use crate::{
     domain::{
-        Action, ChannelKind, Checks, Context, ContextMark, ContextStatus, JiraNotice, Mark,
-        Message, Placed, Placement, PrRole, PrState, PullRequest, ReadMark, ReadState,
-        ReviewDecision, SlackThread, Staging, StatusCategory, Thread, ThreadContext, ThreadId,
-        ThreadState, Ticket, TicketKey, Turn, Wait,
+        Action, ChannelKind, Checks, Context, ContextMark, ContextStatus, Mark, Message, Placed,
+        Placement, PrRole, PrState, PullRequest, ReadMark, ReadState, ReviewDecision, SlackThread,
+        Staging, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, Ticket, TicketKey,
+        Turn, Wait,
     },
     engine::{
         grouping::group_contexts,
@@ -219,20 +210,9 @@ pub struct Input<'a> {
 pub fn build_threads(input: &Input<'_>, now: Timestamp) -> Vec<Thread> {
     let mut key_buf = String::new();
     let share_stacks = share_stack_actions(input.contexts, input.shared_for_review);
-    let done_tickets = DoneTickets::new(input);
     let mut threads = group_contexts(input.contexts, input.jira_projects, input.placements)
         .into_iter()
-        .map(|(id, contexts)| {
-            build_thread(
-                id,
-                &contexts,
-                input,
-                &share_stacks,
-                &done_tickets,
-                now,
-                &mut key_buf,
-            )
-        })
+        .map(|(id, contexts)| build_thread(id, &contexts, input, &share_stacks, now, &mut key_buf))
         .collect::<Vec<_>>();
     threads.sort_unstable_by(|a, b| {
         b.updated_at
@@ -344,7 +324,6 @@ fn build_thread(
     contexts: &[&Context],
     input: &Input<'_>,
     share_stacks: &HashMap<(&str, u64), Action>,
-    done_tickets: &DoneTickets<'_>,
     now: Timestamp,
     key_buf: &mut String,
 ) -> Thread {
@@ -368,7 +347,7 @@ fn build_thread(
             }
             _ => &TicketStep::None,
         };
-        let auto = context_turn(context, &id, authored.has_open_pr(), own_step, done_tickets);
+        let auto = context_turn(context, &id, authored.has_open_pr(), own_step);
         let (mark, placement, read) = lookup_context_state(context, input, key_buf);
         let mut activity = MessageActivity::of(context);
         latest_others = latest_others.max(activity.others);
@@ -563,63 +542,7 @@ fn with_merge_settle(
     }
 }
 
-/// What the fetched tickets answer of Jira's direct messages, whichever work
-/// item holds them, since the user can move a direct message away from its
-/// ticket
-struct DoneTickets<'a> {
-    /// The tickets that are done
-    keys: HashSet<&'a TicketKey>,
-    /// The user's last comment on each ticket they commented on
-    commented: HashMap<&'a TicketKey, Timestamp>,
-    projects: &'a [&'a str],
-}
-
-impl<'a> DoneTickets<'a> {
-    fn new(input: &Input<'a>) -> Self {
-        let mut keys = HashSet::new();
-        let mut commented = HashMap::new();
-        for context in input.contexts {
-            let Context::Ticket(ticket) = context else {
-                continue;
-            };
-            if ticket.category == StatusCategory::Done {
-                keys.insert(&ticket.key);
-            }
-            let mine = ticket.discussion.comments.iter();
-            if let Some(at) = mine.filter(|comment| comment.from_me).map(|c| c.at).max() {
-                commented.insert(&ticket.key, at);
-            }
-        }
-        Self {
-            keys,
-            commented,
-            projects: input.jira_projects,
-        }
-    }
-
-    /// Whether `message` reports the assignment of a ticket that is done, or
-    /// a mention on a ticket that is done or that the user commented on since
-    fn finished(&self, slack: &SlackThread, message: &Message) -> bool {
-        let Some(notice @ (JiraNotice::Assignment | JiraNotice::Mention)) = message.notice else {
-            return false;
-        };
-        let found = TicketKey::find_in(&message.text, self.projects);
-        let Some(key) = found.as_ref().or(slack.ticket.as_ref()) else {
-            return false;
-        };
-        self.keys.contains(key)
-            || notice == JiraNotice::Mention
-                && self.commented.get(key).is_some_and(|&at| at > message.at)
-    }
-}
-
-fn context_turn(
-    context: &Context,
-    id: &ThreadId,
-    has_open_pr: bool,
-    step: &TicketStep,
-    done_tickets: &DoneTickets<'_>,
-) -> Turn {
+fn context_turn(context: &Context, id: &ThreadId, has_open_pr: bool, step: &TicketStep) -> Turn {
     match context {
         Context::Ticket(ticket) => match (ticket.category, step) {
             (StatusCategory::Done, _) => Turn::Done,
@@ -630,9 +553,7 @@ fn context_turn(
             _ => Turn::Theirs,
         },
         Context::PullRequest(pr) => pr_turn(pr),
-        Context::Slack(slack) => {
-            slack_turn_without(slack, |message| done_tickets.finished(slack, message))
-        }
+        Context::Slack(slack) => slack_turn(slack),
         Context::Note(note) if id.as_str().strip_prefix("note:") == Some(note.id.0.as_str()) => {
             Turn::Mine
         }
@@ -640,22 +561,12 @@ fn context_turn(
     }
 }
 
-/// The derived turn of a Slack conversation, taking every ticket as not done
-/// yet. Having the last word is not waiting on anyone; a reply makes it the
-/// user's move, unless it asks the user directly.
+/// The derived turn of a Slack conversation. Having the last word is not
+/// waiting on anyone; a reply makes it the user's move, unless it asks the
+/// user directly.
 #[must_use]
 pub fn slack_turn(slack: &SlackThread) -> Turn {
-    slack_turn_without(slack, |_| false)
-}
-
-/// [`slack_turn`] passing over informational messages and those that are
-/// `finished`
-fn slack_turn_without(slack: &SlackThread, finished: impl Fn(&Message) -> bool) -> Turn {
-    let last = slack
-        .messages
-        .iter()
-        .rfind(|message| !message.is_informational() && !finished(message));
-    match last {
+    match slack.messages.last() {
         Some(message) if message.from_me => Turn::Done,
         None => Turn::Done,
         Some(_) if slack.kind == ChannelKind::DirectMessage => Turn::New,
@@ -719,20 +630,13 @@ fn ask_at(context: &Context, auto: Turn, placement: Option<&Placement>) -> Optio
             .then_some(pr.updated_at)
             .max(unanswered_mention(&pr.unanswered)),
         Context::Slack(slack) => new
-            .then(|| {
-                slack
-                    .messages
-                    .iter()
-                    .rfind(|message| !message.is_informational())
-                    .map(|message| message.at)
-            })
+            .then(|| slack.messages.last().map(|message| message.at))
             .flatten(),
         Context::Note(_) => None,
     }
 }
 
-/// The latest message someone else wrote in `context`, apart from
-/// informational ones
+/// The latest message someone else wrote in `context`
 #[must_use]
 pub fn incoming_at(context: &Context) -> Option<Timestamp> {
     MessageActivity::of(context).incoming
@@ -768,9 +672,6 @@ impl MessageActivity {
         let mut incoming: Option<Timestamp> = None;
         let mut outgoing: Option<Timestamp> = None;
         for message in messages {
-            if message.is_informational() {
-                continue;
-            }
             if !message.from_me {
                 incoming = incoming.max(Some(message.at));
             } else if track_outgoing {
@@ -817,12 +718,10 @@ fn unread_since(
 /// Whether `slack` has a direct mention from someone else after `at`
 fn has_mention_after(slack: &SlackThread, at: Timestamp) -> bool {
     slack.skipped_mention_at.is_some_and(|mention| mention > at)
-        || slack.messages.iter().any(|message| {
-            message.mentions_me
-                && !message.from_me
-                && !message.is_informational()
-                && message.at > at
-        })
+        || slack
+            .messages
+            .iter()
+            .any(|message| message.mentions_me && !message.from_me && message.at > at)
 }
 
 /// Only explicit dismissals silence a channel. Slack retains the root even
@@ -2102,182 +2001,5 @@ mod tests {
             &[(&tower, mark(ContextStatus::Done, auto, 11))],
         );
         assert_eq!(thread.state, expected);
-    }
-
-    /// A Jira app direct message about `key`, as the Slack source maps it
-    fn jira_dm(second: i64, notice: Option<JiraNotice>, key: &str) -> Context {
-        let text = match notice {
-            Some(JiraNotice::Update) => format!("Ann transitioned {key} from Review ⟶ Done"),
-            Some(JiraNotice::Assignment) => format!("Ann assigned {key} from Unassigned ⟶ you"),
-            Some(JiraNotice::Mention) => format!("Ann mentioned you in a comment on {key}"),
-            None => format!("Ann updated {key}"),
-        };
-        let message = Message {
-            text,
-            notice,
-            ..message(false, second)
-        };
-        slack(
-            ChannelKind::DirectMessage,
-            &format!("{second}.0"),
-            vec![message],
-        )
-    }
-
-    #[rstest]
-    #[case::update(Some(JiraNotice::Update), ThreadState::Settled { at: time(MERGED_AT) })]
-    #[case::assignment(Some(JiraNotice::Assignment), ThreadState::Settled { at: time(MERGED_AT) })]
-    #[case::mention(Some(JiraNotice::Mention), ThreadState::Settled { at: time(MERGED_AT) })]
-    #[case::unknown(None, ThreadState::Todo)]
-    fn jira_notices_keep_a_finished_item_settled(
-        #[case] notice: Option<JiraNotice>,
-        #[case] expected: ThreadState,
-    ) {
-        let contexts = [
-            ticket(&tower_key(), "Done", StatusCategory::Done),
-            merged_pr(1, Staging::Untracked),
-            jira_dm(15, notice, "TWR-17"),
-        ];
-        let mark = Some(Mark::Settled {
-            at: time(MERGED_AT),
-        });
-        for mark in [None, mark] {
-            let thread = ticket_thread(&contexts, mark, None, true);
-            assert_eq!(thread.state, expected);
-            assert_eq!(thread.contexts.len(), 3, "the message stays visible");
-        }
-    }
-
-    #[rstest]
-    #[case::update(Some(JiraNotice::Update), ThreadState::Settled { at: time(15) })]
-    #[case::unknown(None, ThreadState::Todo)]
-    fn a_jira_update_does_not_bring_back_an_ask_settled_before_it(
-        #[case] notice: Option<JiraNotice>,
-        #[case] expected: ThreadState,
-    ) {
-        let contexts = [
-            ticket(&tower_key(), "Done", StatusCategory::Done),
-            dm("1.0", 10, Some("TWR-17")),
-            jira_dm(18, notice, "TWR-17"),
-        ];
-        let mark = Some(Mark::Settled { at: time(15) });
-        let thread = ticket_thread(&contexts, mark, None, true);
-        assert_eq!(thread.state, expected);
-    }
-
-    #[rstest]
-    #[case::update(Some(JiraNotice::Update), None)]
-    #[case::assignment(Some(JiraNotice::Assignment), Some(5))]
-    #[case::mention(Some(JiraNotice::Mention), Some(5))]
-    #[case::unknown(None, Some(5))]
-    fn jira_updates_never_count_as_unread(
-        #[case] notice: Option<JiraNotice>,
-        #[case] expected: Option<i64>,
-    ) {
-        let unread = unread_in(&jira_dm(12, notice, "TWR-17"), None);
-        assert_eq!(unread, expected.map(time));
-    }
-
-    #[rstest]
-    #[case::unanswered(&[], true)]
-    #[case::commented_before_it(&[(true, 11)], true)]
-    #[case::someone_else_commented(&[(false, 13)], true)]
-    #[case::commented_after_it(&[(true, 11), (false, 12), (true, 13)], false)]
-    fn a_jira_mention_asks_until_the_user_comments_on_its_ticket(
-        #[case] comments: &[(bool, i64)],
-        #[case] asks: bool,
-    ) {
-        let comments = comments
-            .iter()
-            .map(|&(from_me, second)| message(from_me, second))
-            .collect();
-        let mut ticket = ticket(&tower_key(), "In Progress", StatusCategory::InProgress);
-        if let Context::Ticket(ticket) = &mut ticket {
-            ticket.discussion.comments = comments;
-        }
-        let contexts = [ticket, jira_dm(12, Some(JiraNotice::Mention), "TWR-17")];
-        let thread = ticket_thread(&contexts, None, None, true);
-        let mention = assert_some!(
-            thread
-                .contexts
-                .iter()
-                .find(|context| matches!(context.context, Context::Slack(_)))
-        );
-        let turn = if asks { Turn::New } else { Turn::Done };
-        assert_eq!((mention.turn, mention.ask.is_some()), (turn, asks));
-    }
-
-    #[rstest]
-    #[case::own_ticket_open(StatusCategory::InProgress, StatusCategory::Done, true)]
-    #[case::own_ticket_done(StatusCategory::Done, StatusCategory::InProgress, false)]
-    fn an_assignment_asks_until_its_own_ticket_is_done(
-        #[case] own: StatusCategory,
-        #[case] other: StatusCategory,
-        #[case] asks: bool,
-    ) {
-        let other_key = assert_some!(TicketKey::parse("TWR-18"));
-        // The thread is filed under TWR-17, but the message is about TWR-18
-        let assigned = jira_dm(12, Some(JiraNotice::Assignment), "TWR-18");
-        let contexts = [
-            ticket(&tower_key(), "Building", other),
-            ticket(&other_key, "Building", own),
-            assigned.clone(),
-        ];
-        let build = |context_marks: &HashMap<String, ContextMark>| {
-            let threads = build_threads(
-                &Input {
-                    contexts: &contexts,
-                    marks: &HashMap::new(),
-                    waits: &HashMap::new(),
-                    context_marks,
-                    shared_for_review: &HashSet::new(),
-                    jira_projects: &["TWR"],
-                    workflow: &WorkflowConfig::default(),
-                    auto_transitions: &HashMap::new(),
-                    auto_settle_on_merge: true,
-                    placements: &HashMap::new(),
-                    reads: &ReadState::default(),
-                },
-                time(20),
-            );
-            assert_some!(
-                threads
-                    .into_iter()
-                    .flat_map(|thread| thread.contexts)
-                    .find(|context| context.context == assigned)
-            )
-        };
-
-        let context = build(&HashMap::new());
-        let turn = if asks { Turn::New } else { Turn::Done };
-        assert_eq!((context.turn, context.ask.is_some()), (turn, asks));
-
-        // Start marked it as needing a reply while the ticket was open
-        let started = mark(ContextStatus::NeedsReply, Turn::New, 13);
-        let context = build(&HashMap::from([(assigned.key(), started)]));
-        let turn = if asks { Turn::Mine } else { Turn::Done };
-        assert_eq!((context.turn, context.manual.is_some()), (turn, asks));
-    }
-
-    #[rstest]
-    #[case::reply_after_it(&[(false, true), (false, false)], Turn::New, Some(11))]
-    #[case::reply_before_it(&[(false, false), (false, true)], Turn::New, Some(10))]
-    #[case::own_reply_before_it(&[(true, false), (false, true)], Turn::Done, None)]
-    fn people_still_ask_in_a_thread_with_a_jira_update(
-        #[case] messages: &[(bool, bool)],
-        #[case] expected: Turn,
-        #[case] ask: Option<i64>,
-    ) {
-        let messages = (10..)
-            .zip(messages)
-            .map(|(second, &(from_me, update))| Message {
-                notice: update.then_some(JiraNotice::Update),
-                ..message(from_me, second)
-            })
-            .collect();
-        let context = slack(ChannelKind::DirectMessage, "1.0", messages);
-        let thread = marked_thread(&[context], &[]);
-        assert_eq!(thread.contexts[0].turn, expected);
-        assert_eq!(thread.contexts[0].ask, ask.map(time));
     }
 }

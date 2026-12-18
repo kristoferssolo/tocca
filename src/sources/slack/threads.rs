@@ -22,7 +22,6 @@ use crate::{
         conversations::{self, Conversation, ConversationPage},
         error,
         messages::{self, MessagePage, SlackMessage},
-        notices,
         review::SharedPullRequests,
     },
 };
@@ -31,6 +30,9 @@ use jiff::Timestamp;
 use std::collections::HashSet;
 
 const REPLIES: &str = "conversations.replies";
+
+/// The name the Jira app posts under
+const JIRA_APP: &str = "Jira";
 
 /// How many of a thread's most recent messages a [`SlackThread`] keeps.
 const MAX_MESSAGES: usize = 20;
@@ -235,19 +237,26 @@ impl SlackClient {
     async fn conversation_threads(
         &self,
         conversation: &Conversation,
-        history: Vec<SlackMessage>,
+        mut history: Vec<SlackMessage>,
         projects: &[&str],
     ) -> Result<Vec<SlackThread>, SlackError> {
-        let Plan {
-            top_level,
-            single,
-            threads: parents,
-        } = plan(conversation.is_direct(), history, &self.user_id);
         let other_person = match &conversation.user {
             Some(user) if conversation.is_direct() => Some(self.name(user).await?),
             _ => None,
         };
         let channel_name = conversation.display_name(other_person);
+        // The ticket itself shows what the Jira app reports, so its messages
+        // never start or join a conversation.
+        let jira_app =
+            conversation.kind() == ChannelKind::DirectMessage && channel_name == JIRA_APP;
+        if jira_app {
+            history.retain(|message| !message.is_from_bot());
+        }
+        let Plan {
+            top_level,
+            single,
+            threads: parents,
+        } = plan(conversation.is_direct(), history, &self.user_id);
         let mut threads = Vec::new();
         let roots = dm_roots(top_level, &self.user_id, projects);
         for messages in roots
@@ -268,7 +277,10 @@ impl SlackClient {
                 ("ts", parent.as_str()),
                 ("limit", PAGE_SIZE),
             ];
-            let replies = self.get_all::<MessagePage>(REPLIES, &query).await?;
+            let mut replies = self.get_all::<MessagePage>(REPLIES, &query).await?;
+            if jira_app {
+                replies.retain(|message| !message.is_from_bot());
+            }
             let involved = conversation.is_direct()
                 || replies
                     .iter()
@@ -334,14 +346,7 @@ impl SlackClient {
         )?;
         let messages = messages
             .into_iter()
-            .map(|message| {
-                let may_be_notice = kind == ChannelKind::DirectMessage && message.is_from_bot();
-                let mut message = messages::message(message, &names, &self.user_id)?;
-                if may_be_notice {
-                    message.notice = notices::jira_notice(&message.author.name, &message.text);
-                }
-                Ok(message)
-            })
+            .map(|message| messages::message(message, &names, &self.user_id))
             .collect::<Result<_, SlackError>>()?;
         Ok(Some(SlackThread {
             channel_id: conversation.id.clone(),
@@ -374,7 +379,7 @@ fn unreadable(error: &SlackError) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        domain::{JiraNotice, Message, Person},
+        domain::{Message, Person},
         sources::slack::{
             Page,
             tests::{ME, client, fixture_json, ok_json, server},
@@ -615,7 +620,6 @@ mod tests {
             at: at.parse().unwrap(),
             url: None,
             mentions_me: false,
-            notice: None,
         }
     }
 
@@ -654,33 +658,48 @@ mod tests {
     }
 
     #[rstest]
-    #[case::jira_app(
+    #[case::jira_update(
         json!({ "is_im": true, "user": "U0JIRA" }),
         json!({ "user": "U0JIRA", "bot_id": "B0JIRA" }),
-        Some(JiraNotice::Update)
+        "Ann transitioned DEMO-42 Export totals from Review ⟶ Done",
+        false
+    )]
+    #[case::jira_mention(
+        json!({ "is_im": true, "user": "U0JIRA" }),
+        json!({ "user": "U0JIRA", "bot_id": "B0JIRA" }),
+        "Ann mentioned you in a comment on DEMO-42 Export totals",
+        false
+    )]
+    #[case::jira_assignment(
+        json!({ "is_im": true, "user": "U0JIRA" }),
+        json!({ "user": "U0JIRA", "bot_id": "B0JIRA" }),
+        "Ann assigned DEMO-42 Export totals from Unassigned ⟶ you",
+        false
     )]
     #[case::person_named_jira(
         json!({ "is_im": true, "user": "U0JIRA" }),
         json!({ "user": "U0JIRA" }),
-        None
+        "Ann mentioned you in a comment on DEMO-42 Export totals",
+        true
     )]
     #[case::group(
         json!({ "is_mpim": true, "name": "mpdm-sam--ada-1" }),
         json!({ "user": "U0JIRA", "bot_id": "B0JIRA" }),
-        None
+        "Ann mentioned you in a comment on DEMO-42 Export totals",
+        true
     )]
     #[tokio::test]
-    async fn only_direct_messages_from_the_jira_app_are_notices(
+    async fn direct_messages_from_the_jira_app_are_ignored(
         #[future(awt)] server: MockServer,
         #[case] mut conversation: Value,
         #[case] mut notice: Value,
-        #[case] expected: Option<JiraNotice>,
+        #[case] fallback: &str,
+        #[case] kept: bool,
     ) {
         let ts = "1796988600.000800";
         conversation["id"] = json!("D0JIRA");
         notice["text"] = json!("");
-        notice["attachments"] =
-            json!([{ "fallback": "Ann transitioned DEMO-42 Export totals from Review ⟶ Done" }]);
+        notice["attachments"] = json!([{ "fallback": fallback }]);
         notice["ts"] = json!(ts);
         conversations()
             .respond_with(ok_json(&json!({ "ok": true, "channels": [conversation] })))
@@ -694,17 +713,75 @@ mod tests {
             .respond_with(ok_json(&user("U0JIRA", "Jira")))
             .mount(&server)
             .await;
-        mount_permalink(&server, "D0JIRA", ts).await;
+        if kept {
+            mount_permalink(&server, "D0JIRA", ts).await;
+        }
 
         let oldest = assert_ok!(Timestamp::from_second(0));
         let threads = assert_ok!(client(&server).threads_since(oldest).await);
 
-        let notices = threads
+        let texts = threads
             .iter()
             .flat_map(|thread| &thread.messages)
-            .map(|message| message.notice)
+            .map(|message| message.text.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(notices, [expected]);
+        let expected: &[&str] = if kept { &[fallback] } else { &[] };
+        assert_eq!(texts, expected);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn jira_app_replies_in_a_thread_of_its_direct_message_are_ignored(
+        #[future(awt)] server: MockServer,
+    ) {
+        let root = "1796988600.000800";
+        let mine = json!({
+            "user": ME,
+            "text": "Muting these",
+            "ts": root,
+            "thread_ts": root,
+            "reply_count": 1,
+            "reply_users": ["U0JIRA"],
+            "reply_users_count": 1,
+        });
+        let reply = json!({
+            "user": "U0JIRA",
+            "bot_id": "B0JIRA",
+            "text": "Ann mentioned you in a comment on DEMO-42 Export totals",
+            "ts": "1796988601.000800",
+            "thread_ts": root,
+        });
+        conversations()
+            .respond_with(ok_json(&json!({
+                "ok": true,
+                "channels": [{ "id": "D0JIRA", "is_im": true, "user": "U0JIRA" }],
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/conversations.history"))
+            .respond_with(ok_json(&json!({ "ok": true, "messages": [mine] })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/conversations.replies"))
+            .respond_with(ok_json(&json!({ "ok": true, "messages": [mine, reply] })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/users.info"))
+            .respond_with(ok_json(&user("U0JIRA", "Jira")))
+            .mount(&server)
+            .await;
+        mount_permalink(&server, "D0JIRA", root).await;
+
+        let oldest = assert_ok!(Timestamp::from_second(0));
+        let threads = assert_ok!(client(&server).threads_since(oldest).await);
+
+        let texts = threads
+            .iter()
+            .flat_map(|thread| &thread.messages)
+            .map(|message| message.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["Muting these"]);
     }
 
     #[rstest]
