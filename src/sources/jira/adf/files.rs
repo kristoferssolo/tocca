@@ -67,25 +67,42 @@ impl Files {
     /// Whether a `file` media node in `doc` matches no attachment, or
     /// several, by `alt`, so only its Media Services id could tell which one
     /// it shows
+    #[cfg(test)]
     #[must_use]
     pub fn needs_media_ids(&self, doc: &Value) -> bool {
-        let is_media = matches!(kind(doc), "media" | "mediaInline");
-        let named_once = |alt: &str| {
+        needs_media_ids_with(doc, &|id| self.by_media_id.contains_key(id), &|alt| {
             self.attachments
                 .iter()
                 .filter(|file| file.filename == alt)
                 .count()
                 == 1
-        };
-        if is_media
-            && attr(doc, "type").is_none_or(|kind| kind == "file")
-            && !attr(doc, "id").is_some_and(|id| self.by_media_id.contains_key(id))
-            && !attr(doc, "alt").is_some_and(named_once)
-        {
-            return true;
-        }
-        children(doc)
-            .iter()
-            .any(|child| self.needs_media_ids(child))
+        })
     }
+}
+
+/// Whether a `file` media node in `doc` cannot be uniquely matched by `alt`
+/// against `filenames`, when no Media Services ids are known yet
+#[must_use]
+pub fn needs_media_ids_for_names(doc: &Value, filenames: &[&str]) -> bool {
+    needs_media_ids_with(doc, &|_| false, &|alt| {
+        filenames.iter().filter(|&&name| name == alt).count() == 1
+    })
+}
+
+fn needs_media_ids_with(
+    doc: &Value,
+    has_media_id: &impl Fn(&str) -> bool,
+    named_once: &impl Fn(&str) -> bool,
+) -> bool {
+    let is_media = matches!(kind(doc), "media" | "mediaInline");
+    if is_media
+        && attr(doc, "type").is_none_or(|kind| kind == "file")
+        && !attr(doc, "id").is_some_and(has_media_id)
+        && !attr(doc, "alt").is_some_and(named_once)
+    {
+        return true;
+    }
+    children(doc)
+        .iter()
+        .any(|child| needs_media_ids_with(child, has_media_id, named_once))
 }

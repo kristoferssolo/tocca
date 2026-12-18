@@ -17,29 +17,16 @@ use std::collections::HashMap;
 /// How many of a ticket's latest comments the panel shows
 pub(super) const COMMENTS_SHOWN: usize = 10;
 
-/// An issue's attachments on `site`, skipping and logging malformed ones. An id
-/// must be a decimal number, since it becomes part of a path.
-pub(super) fn attachments(site: &str, entries: Option<&[Box<RawValue>]>) -> Vec<Attachment> {
+/// An issue's validated attachments on `site`
+fn attachments(site: &str, entries: Vec<AttachmentEntry>) -> Vec<Attachment> {
     entries
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|raw| {
-            let entry = serde_json::from_str::<AttachmentEntry>(raw.get())
-                .ok()
-                .filter(|entry| {
-                    !entry.id.is_empty() && entry.id.bytes().all(|byte| byte.is_ascii_digit())
-                });
-            let Some(entry) = entry else {
-                warn!("Skipping a malformed Jira attachment");
-                return None;
-            };
-            Some(Attachment {
-                url: format!("{site}/rest/api/3/attachment/content/{}", entry.id),
-                id: entry.id,
-                filename: entry.filename,
-                mime_type: entry.mime_type,
-                size: entry.size,
-            })
+        .into_iter()
+        .map(|entry| Attachment {
+            url: format!("{site}/rest/api/3/attachment/content/{}", entry.id),
+            id: entry.id,
+            filename: entry.filename,
+            mime_type: entry.mime_type,
+            size: entry.size,
         })
         .collect()
 }
@@ -83,7 +70,7 @@ pub fn ticket(
     let url = format!("{site}/browse/{key}");
     let assignee = fields.assignee.map(|user| user.account_id);
     let not_mine = me.is_some_and(|me| assignee.as_deref() != Some(me));
-    let files = Files::new(attachments(site, fields.attachment.as_deref()), by_media_id);
+    let files = Files::new(attachments(site, fields.attachment), by_media_id);
     let discussion = discussion(
         &url,
         &fields.description,

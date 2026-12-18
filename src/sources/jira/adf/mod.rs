@@ -18,7 +18,7 @@ mod files;
 mod tests;
 
 use crate::mrkdwn::{is_rule, push_escaped, table_row, table_rule};
-pub use crate::sources::jira::adf::files::Files;
+pub use crate::sources::jira::adf::files::{Files, needs_media_ids_for_names};
 use jiff::Timestamp;
 use serde_json::Value;
 use std::{fmt::Write, slice};

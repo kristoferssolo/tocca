@@ -1,14 +1,11 @@
 use crate::{
     domain::LinkType,
-    sources::jira::{
-        adf::Files,
-        search::map::{attachments, shown},
-    },
+    sources::jira::{adf::needs_media_ids_for_names, search::map::shown},
 };
+use dioxus::logger::tracing::warn;
 use jiff::Timestamp;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, value::RawValue};
-use std::collections::HashMap;
 
 #[derive(Debug, Deserialize)]
 pub struct Issue {
@@ -21,22 +18,33 @@ impl Issue {
     /// attachment when a file shown in the description or the shown
     /// comments has no name that matches one, otherwise none.
     pub fn attachments_to_identify(&self) -> Vec<String> {
-        let attachments = attachments("", self.fields.attachment.as_deref());
-        if attachments.is_empty() {
+        if self.fields.attachment.is_empty() {
             return Vec::new();
         }
-        let ids = attachments.iter().map(|file| file.id.clone()).collect();
-        let files = Files::new(attachments, HashMap::new());
+        let filenames = self
+            .fields
+            .attachment
+            .iter()
+            .map(|file| file.filename.as_str())
+            .collect::<Vec<_>>();
         let comments = self
             .fields
             .comment
             .as_ref()
             .map_or(&[][..], |page| shown(&page.comments));
-        let needed = files.needs_media_ids(&self.fields.description)
+        let needed = needs_media_ids_for_names(&self.fields.description, &filenames)
             || comments
                 .iter()
-                .any(|comment| files.needs_media_ids(&comment.body));
-        if needed { ids } else { Vec::new() }
+                .any(|comment| needs_media_ids_for_names(&comment.body, &filenames));
+        if needed {
+            self.fields
+                .attachment
+                .iter()
+                .map(|file| file.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -59,8 +67,33 @@ pub(super) struct IssueFields {
     pub(super) subtasks: Option<Vec<Box<RawValue>>>,
     #[serde(default)]
     pub(super) issuelinks: Option<Vec<Box<RawValue>>>,
-    #[serde(default)]
-    pub(super) attachment: Option<Vec<Box<RawValue>>>,
+    #[serde(default, deserialize_with = "deserialize_attachments")]
+    pub(super) attachment: Vec<AttachmentEntry>,
+}
+
+/// Decodes valid attachment entries once on issue decode, skipping and logging
+/// malformed ones. An id must be a decimal number, since it becomes part of a
+/// path.
+fn deserialize_attachments<'de, D>(deserializer: D) -> Result<Vec<AttachmentEntry>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let entries = Option::<Vec<Box<RawValue>>>::deserialize(deserializer)?;
+    Ok(entries
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|raw| {
+            let entry = serde_json::from_str::<AttachmentEntry>(raw.get())
+                .ok()
+                .filter(|entry| {
+                    !entry.id.is_empty() && entry.id.bytes().all(|byte| byte.is_ascii_digit())
+                });
+            if entry.is_none() {
+                warn!("Skipping a malformed Jira attachment");
+            }
+            entry
+        })
+        .collect())
 }
 
 /// One entry of `attachment` (`AttachmentJsonBean`)
