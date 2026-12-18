@@ -4,7 +4,7 @@ mod tests;
 
 use crate::{
     backend::{
-        AttachmentImages, Backend, FIXTURES_VAR, Live,
+        AttachmentImages, Backend, FIXTURES_VAR, Live, capitalize,
         connect::sources::{github_source, jira_client, jira_source, slack_source},
         with_credentials,
     },
@@ -335,11 +335,4 @@ pub(super) fn shared_http_client() -> Result<Client, reqwest::Error> {
         .redirect(Policy::none())
         .timeout(HTTP_TIMEOUT)
         .build()
-}
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }

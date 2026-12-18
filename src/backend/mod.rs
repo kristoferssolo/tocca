@@ -210,3 +210,10 @@ pub async fn restart() -> Result<Inbox, String> {
             format!("the restart failed: {error}")
         })?
 }
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}

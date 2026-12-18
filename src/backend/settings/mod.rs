@@ -5,7 +5,7 @@
 mod tests;
 
 use crate::{
-    backend::{self, connect::shared_http_client, with_credentials},
+    backend::{self, capitalize, connect::shared_http_client, with_credentials},
     config::{
         Config, ConfigError, ConfigFile, SaveError, SecretError, SecretStore, SecretToken,
         TokenKind, default_database_path, field_error,
@@ -194,13 +194,6 @@ fn token_state(store: &dyn SecretStore, service: Service) -> TokenState {
         Err(SecretError::Missing { .. }) => TokenState::Missing,
         Err(error) => TokenState::Unreadable(capitalize(&error.to_string())),
     }
-}
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 fn config_path() -> Result<PathBuf, SettingsError> {
