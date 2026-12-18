@@ -7,6 +7,8 @@
 just = "1.59.0"
 cargo-binstall = "1.28.0"
 cargo-nextest = "0.9.152"
+# Writes release notes and CHANGELOG.md from the commit history
+git-cliff = "2.14.2"
 "cargo:bacon" = "3.26.0"
 "cargo:cargo-audit" = "0.23.0"
 # `dx`: serves, builds, and bundles the app, and formats `rsx!` markup
