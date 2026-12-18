@@ -9,7 +9,6 @@ use crate::{
     },
 };
 use dioxus::prelude::*;
-use std::collections::HashSet;
 
 const WEEKDAYS: [(&str, &str); 7] = [
     ("monday", "Mon"),
@@ -55,7 +54,7 @@ fn FieldRow(field: Field, read_only: Option<String>) -> Element {
     let app = use_context::<AppState>();
     let settings = app.settings;
     let value = use_memo(move || settings.draft.read().get(field).to_owned())();
-    let error = settings.error(field);
+    let error = use_memo(move || settings.error(field))();
     let id = format!("setting-{}", field.key().replace('.', "-"));
     let invalid = error.is_some();
     let label = if field.required() {
@@ -92,11 +91,7 @@ fn FieldRow(field: Field, read_only: Option<String>) -> Element {
             } else {
                 value.to_lowercase()
             };
-            let chosen = shown
-                .split(',')
-                .map(|day| day.trim().to_owned())
-                .filter(|day| !day.is_empty())
-                .collect::<HashSet<_>>();
+            let chosen = WEEKDAYS.map(|(day, _)| shown.split(',').any(|part| part.trim() == day));
             rsx! {
                 div {
                     id: "{id}",
@@ -104,23 +99,20 @@ fn FieldRow(field: Field, read_only: Option<String>) -> Element {
                     role: "group",
                     aria_label: "{field.label()}",
                     aria_invalid: invalid,
-                    for (day, short) in WEEKDAYS {
+                    for ((day, short), selected) in WEEKDAYS.into_iter().zip(chosen) {
                         button {
                             key: "{day}",
                             r#type: "button",
-                            aria_pressed: chosen.contains(day),
+                            aria_pressed: selected,
                             aria_label: "{day}",
-                            onclick: {
-                                let chosen = chosen.clone();
-                                move |_| {
-                                    let next = WEEKDAYS
-                                        .iter()
-                                        .map(|(name, _)| *name)
-                                        .filter(|name| chosen.contains(*name) != (*name == day))
-                                        .collect::<Vec<_>>();
-                                    settings.edit(field, next.join(", "));
-                                    settings.commit(field);
-                                }
+                            onclick: move |_| {
+                                let next = WEEKDAYS
+                                    .into_iter()
+                                    .zip(chosen)
+                                    .filter_map(|((name, _), was)| { (was != (name == day)).then_some(name) })
+                                    .collect::<Vec<_>>();
+                                settings.edit(field, next.join(", "));
+                                settings.commit(field);
                             },
                             "{short}"
                         }

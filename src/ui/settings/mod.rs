@@ -54,13 +54,15 @@ fn SettingsScreen() -> Element {
     });
     let page = *settings.page.read();
     let view = settings.view.read();
-    let general = settings
-        .errors
-        .read()
-        .iter()
-        .filter(|error| error.field.is_none())
-        .map(|error| error.message.clone())
-        .collect::<Vec<_>>();
+    let general = use_memo(move || {
+        settings
+            .errors
+            .read()
+            .iter()
+            .filter(|error| error.field.is_none())
+            .map(|error| error.message.clone())
+            .collect::<Vec<_>>()
+    });
     rsx! {
         div {
             class: "settings-backdrop",
@@ -116,7 +118,7 @@ fn SettingsScreen() -> Element {
                         for line in view.restart.iter() {
                             p { key: "{line}", class: "text-text", "{line}" }
                         }
-                        for line in general.iter() {
+                        for line in general.read().iter() {
                             p { key: "{line}", class: "settings-error", "{line}" }
                         }
                     }
