@@ -60,14 +60,7 @@ pub(super) fn RowActions(
                         labelled: false,
                     }
                 }
-                button {
-                    r#type: "button",
-                    class: "btn-icon btn-label",
-                    "data-tip": app.shortcuts.tip("Settle", Command::Settle),
-                    onclick: move |_| app.settle(id.clone()),
-                    Icon { glyph: Glyph::Check }
-                    "Settle"
-                }
+                SettleButton { id }
             }
         };
     }
@@ -97,14 +90,22 @@ pub(super) fn RowActions(
                 labelled: false,
             }
             WaitButton { id: id.clone(), labelled: false, suggested: asked }
-            button {
-                r#type: "button",
-                class: "btn-icon btn-label",
-                "data-tip": app.shortcuts.tip("Settle", Command::Settle),
-                onclick: move |_| app.settle(id.clone()),
-                Icon { glyph: Glyph::Check }
-                "Settle"
-            }
+            SettleButton { id }
+        }
+    }
+}
+
+#[component]
+fn SettleButton(id: ThreadId) -> Element {
+    let app = use_context::<AppState>();
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn-icon btn-label",
+            "data-tip": app.shortcuts.tip("Settle", Command::Settle),
+            onclick: move |_| app.settle(id.clone()),
+            Icon { glyph: Glyph::Check }
+            "Settle"
         }
     }
 }
@@ -242,14 +243,7 @@ pub(super) fn MarkButtons(
                     labelled: true,
                 }
             }
-            button {
-                r#type: "button",
-                class: "btn-icon btn-label",
-                "data-tip": app.shortcuts.tip("Settle", Command::Settle),
-                onclick: move |_| app.settle(id.clone()),
-                Icon { glyph: Glyph::Check }
-                "Settle"
-            }
+            SettleButton { id }
         };
     }
     if is_marked(state) {
@@ -272,13 +266,6 @@ pub(super) fn MarkButtons(
         if !compact {
             WaitButton { id: id.clone(), labelled: true, suggested: asked }
         }
-        button {
-            r#type: "button",
-            class: "btn-icon btn-label",
-            "data-tip": app.shortcuts.tip("Settle", Command::Settle),
-            onclick: move |_| app.settle(id.clone()),
-            Icon { glyph: Glyph::Check }
-            "Settle"
-        }
+        SettleButton { id }
     }
 }

@@ -220,16 +220,13 @@ pub struct TicketForm {
 impl TicketForm {
     #[must_use]
     pub const fn sending(&self) -> bool {
-        matches!(self.phase, LinkPhase::Sending)
+        self.phase.is_sending()
     }
 
     /// The message to show, if the last try failed
     #[must_use]
     pub fn problem(&self) -> Option<&str> {
-        match &self.phase {
-            LinkPhase::Invalid(message) | LinkPhase::Failed(message) => Some(message),
-            LinkPhase::Editing | LinkPhase::Sending => None,
-        }
+        self.phase.problem()
     }
 
     /// Takes new text, clearing the last problem
@@ -329,6 +326,19 @@ pub enum LinkPhase {
     Failed(String),
 }
 
+impl LinkPhase {
+    const fn is_sending(&self) -> bool {
+        matches!(self, Self::Sending)
+    }
+
+    fn problem(&self) -> Option<&str> {
+        match self {
+            Self::Invalid(message) | Self::Failed(message) => Some(message),
+            Self::Editing | Self::Sending => None,
+        }
+    }
+}
+
 impl LinkForm {
     /// The chosen relation among `choices`
     #[must_use]
@@ -341,16 +351,13 @@ impl LinkForm {
 
     #[must_use]
     pub const fn sending(&self) -> bool {
-        matches!(self.phase, LinkPhase::Sending)
+        self.phase.is_sending()
     }
 
     /// The message to show, if the last try failed
     #[must_use]
     pub fn problem(&self) -> Option<&str> {
-        match &self.phase {
-            LinkPhase::Invalid(message) | LinkPhase::Failed(message) => Some(message),
-            LinkPhase::Editing | LinkPhase::Sending => None,
-        }
+        self.phase.problem()
     }
 
     /// Takes new text, clearing the last problem
