@@ -1,7 +1,7 @@
 use crate::{
     domain::{Context, Thread, ThreadState, Turn},
     standup::{
-        context::{MyWork, awaited_detail, blocking_detail, my_work, settled_detail},
+        context::{MyWork, awaited_detail, blocking_detail, my_work, settled_details},
         references::{Redactor, ThreadReference, ticket_projects},
         window::MeetingWindow,
     },
@@ -84,13 +84,9 @@ fn add_thread(
             if at <= window.recent_start || at > window.recent_end {
                 return false;
             }
-            let mut details = thread
-                .contexts
-                .iter()
-                .filter_map(|context| settled_detail(&context.context, window.recent_start, at))
-                .collect::<Vec<_>>();
+            let details = settled_details(thread, window.recent_start, at);
             if details.is_empty() {
-                details.push("Thread marked settled".to_owned());
+                return false;
             }
             facts
                 .settled
