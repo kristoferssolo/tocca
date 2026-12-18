@@ -22,7 +22,6 @@ use crate::{
         conversations::{self, Conversation, ConversationPage},
         error,
         messages::{self, MessagePage, SlackMessage},
-        notices,
         review::SharedPullRequests,
     },
 };
@@ -31,6 +30,9 @@ use jiff::Timestamp;
 use std::collections::HashSet;
 
 const REPLIES: &str = "conversations.replies";
+
+/// The name the Jira app posts under
+const JIRA_APP: &str = "Jira";
 
 /// How many of a thread's most recent messages a [`SlackThread`] keeps.
 const MAX_MESSAGES: usize = 20;
@@ -245,8 +247,8 @@ impl SlackClient {
         let channel_name = conversation.display_name(other_person);
         // The ticket itself shows what the Jira app reports, so its messages
         // never start or join a conversation.
-        let jira_app = conversation.kind() == ChannelKind::DirectMessage
-            && notices::is_jira_app(&channel_name);
+        let jira_app =
+            conversation.kind() == ChannelKind::DirectMessage && channel_name == JIRA_APP;
         if jira_app {
             history.retain(|message| !message.is_from_bot());
         }
@@ -344,14 +346,7 @@ impl SlackClient {
         )?;
         let messages = messages
             .into_iter()
-            .map(|message| {
-                let may_be_notice = kind == ChannelKind::DirectMessage && message.is_from_bot();
-                let mut message = messages::message(message, &names, &self.user_id)?;
-                if may_be_notice {
-                    message.notice = notices::jira_notice(&message.author.name, &message.text);
-                }
-                Ok(message)
-            })
+            .map(|message| messages::message(message, &names, &self.user_id))
             .collect::<Result<_, SlackError>>()?;
         Ok(Some(SlackThread {
             channel_id: conversation.id.clone(),
@@ -625,7 +620,6 @@ mod tests {
             at: at.parse().unwrap(),
             url: None,
             mentions_me: false,
-            notice: None,
         }
     }
 

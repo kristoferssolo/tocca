@@ -2,8 +2,8 @@
 
 use crate::{
     domain::{
-        ChannelKind, Checks, Context, ContextStatus, JiraNotice, Message, PrRole, PrState,
-        PullRequest, ReviewDecision, SlackThread, Thread, ThreadContext, Ticket, Turn,
+        ChannelKind, Checks, Context, ContextStatus, Message, PrRole, PrState, PullRequest,
+        ReviewDecision, SlackThread, Thread, ThreadContext, Ticket, Turn,
     },
     mrkdwn,
     ui::{
@@ -52,10 +52,9 @@ impl<'a> Source<'a> {
             }
         };
         // The user put the source on their list though nothing in it asks.
-        let explained = found.iter().any(|request| {
-            request.kind.group().is_immediate()
-                || matches!(request.kind, Kind::Assignment | Kind::Note)
-        });
+        let explained = found
+            .iter()
+            .any(|request| request.kind.group().is_immediate() || request.kind == Kind::Note);
         if !explained && self.entry.manual == Some(ContextStatus::NeedsReply) {
             found.push(self.unprompted_reply());
         }
@@ -152,10 +151,7 @@ impl<'a> Source<'a> {
     }
 
     fn slack(self, slack: &SlackThread) -> Request {
-        let pending = view::unanswered(slack)
-            .iter()
-            .filter(|message| matches!(message.notice, None | Some(JiraNotice::Mention)))
-            .collect::<Vec<_>>();
+        let pending = view::unanswered(slack).iter().collect::<Vec<_>>();
         // The list has room for what was asked, not for all that led to it.
         let questions = pending
             .iter()
@@ -174,19 +170,7 @@ impl<'a> Source<'a> {
             }
             return request;
         }
-        let assignment = view::unanswered(slack)
-            .iter()
-            .rfind(|message| message.notice == Some(JiraNotice::Assignment));
-        assignment.map_or_else(
-            || self.unprompted_reply(),
-            |message| {
-                let mut request =
-                    self.step(Kind::Assignment, "Assigned to you".to_owned(), message.at);
-                request.place = Some(slack_place(slack));
-                request.lines = vec![line(message, false)];
-                request
-            },
-        )
+        self.unprompted_reply()
     }
 
     /// An answer to `comments`, oldest first, gathered in one request

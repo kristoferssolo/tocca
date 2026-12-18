@@ -689,7 +689,6 @@ mod tests {
                     "https://github.com/paper-grove/relay/pull/41#discussion_r811".to_owned()
                 ),
                 mentions_me: false,
-                notice: None,
             }
         );
         assert_eq!(pull_requests[1].description, "");

@@ -71,8 +71,6 @@ pub enum Kind {
     /// Go on with a ticket in progress
     Continue,
     FinishDraft,
-    /// A ticket assigned to the user, known only from Jira's message
-    Assignment,
     Note,
 }
 
@@ -87,9 +85,7 @@ impl Kind {
             | Self::Merge
             | Self::Fix(_)
             | Self::FollowUp => Group::Act,
-            Self::Start | Self::Continue | Self::FinishDraft | Self::Assignment | Self::Note => {
-                Group::Continue
-            }
+            Self::Start | Self::Continue | Self::FinishDraft | Self::Note => Group::Continue,
         }
     }
 
@@ -106,7 +102,6 @@ impl Kind {
             Self::Start => "start",
             Self::Continue => "continue",
             Self::FinishDraft => "finish-draft",
-            Self::Assignment => "assignment",
             Self::Note => "note",
         }
     }
@@ -235,13 +230,6 @@ fn of_thread(thread: &Arc<Thread>) -> Vec<Request> {
         })?;
         fix(thread, index, action)
     }));
-    // Jira's message about a ticket adds nothing beside the ticket itself.
-    let has_ticket = found
-        .iter()
-        .any(|request| request.icon == ContextIcon::Ticket);
-    if has_ticket {
-        found.retain(|request| request.kind != Kind::Assignment);
-    }
     found
 }
 

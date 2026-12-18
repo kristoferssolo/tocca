@@ -162,8 +162,8 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, JiraNotice, Mark, Message, PullRequest, SlackThread, Thread, ThreadId,
-            Ticket, TicketKey,
+            ChannelKind, Mark, Message, PullRequest, SlackThread, Thread, ThreadId, Ticket,
+            TicketKey,
         },
         engine::{Input, ReadState, WorkflowConfig, build_threads},
         fixtures::builders,
@@ -341,19 +341,6 @@ mod tests {
         let thread = waited(&contexts, &replied, Some(100), 50);
         assert_eq!(thread.state, ThreadState::Inbox);
         assert_eq!(thread.waiting, None);
-    }
-
-    #[test]
-    fn a_jira_update_neither_ends_the_wait_nor_answers_the_question() {
-        let contexts = analysis_scenario();
-        let update = Message {
-            notice: Some(JiraNotice::Update),
-            ..said(false, 40, "Ann transitioned INV-7 from Review ⟶ Production")
-        };
-        let updated = with_slack(contexts.clone(), &update);
-        let waiting = waited(&contexts, &updated, Some(100), 50);
-        assert_eq!(waiting.state, ThreadState::Waiting);
-        assert_eq!(unwaited(&updated, 50).asked, Some(at(20)));
     }
 
     #[test]

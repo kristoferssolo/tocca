@@ -92,9 +92,7 @@ pub(super) fn context_active_at(
         Context::Slack(slack) if !slack.messages.is_empty() => slack
             .messages
             .iter()
-            .rfind(|message| {
-                !message.is_informational() && quiet_since.is_none_or(|at| message.at <= at)
-            })
+            .rfind(|message| quiet_since.is_none_or(|at| message.at <= at))
             .map(|message| message.at),
         _ => context_updated_at(context),
     }

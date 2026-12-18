@@ -540,7 +540,6 @@ fn discussion(
                 at: comment.created,
                 url: Some(format!("{url}?focusedCommentId={}", comment.id)),
                 mentions_me: !from_me && me.is_some_and(|me| adf::mentions(&comment.body, me)),
-                notice: None,
             }
         })
         .collect::<Vec<_>>();
@@ -603,7 +602,6 @@ mod tests {
                 "https://your-domain.atlassian.net/browse/DEMO-42?focusedCommentId={comment_id}"
             )),
             mentions_me: false,
-            notice: None,
         }
     }
 

@@ -266,7 +266,6 @@ impl ReviewThread {
             author: Actor::person(comment.author),
             from_me: false,
             mentions_me: mentions(&comment.body_text, login),
-            notice: None,
             text: comment.body_text,
             at: comment.created_at,
             url: Some(comment.url),
