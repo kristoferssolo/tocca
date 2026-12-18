@@ -34,7 +34,7 @@ mod tests;
 
 pub use crate::ui::snooze::presets::{
     editor::{RowPreview, menu_summary, next_candidate, previews, same_presets, sort_rows},
-    resolve::{pick, reminder_text, resolve, resolve_all, resolve_custom, snoozed_text},
+    resolve::{pick, reminder_text, resolve_all, resolve_custom, snoozed_text},
 };
 use jiff::{
     Timestamp,

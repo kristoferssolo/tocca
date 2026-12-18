@@ -27,10 +27,9 @@ pub fn sync_label(sources: &[SourceStatus], syncing: bool, now: Timestamp) -> Op
             }
             failed.push_str(&source.name);
         } else if failed.is_empty() {
-            oldest = Some(match oldest {
-                Some(current) => current.min(source.last_synced_at),
-                None => source.last_synced_at,
-            });
+            oldest = Some(oldest.map_or(source.last_synced_at, |current| {
+                current.min(source.last_synced_at)
+            }));
         }
     }
     if !failed.is_empty() {

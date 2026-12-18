@@ -488,15 +488,17 @@ impl Keymap {
 
     /// The key that runs `command`, borrowed without allocating
     fn chord_str(&self, command: Command) -> Option<&str> {
-        match self.custom.get(&command) {
-            Some(custom) => custom.as_ref().map(|chord| chord.0.as_str()),
-            None => command.default_key().filter(|default| {
-                !self
-                    .custom
-                    .values()
-                    .any(|taken| taken.as_ref().is_some_and(|taken| taken.0 == *default))
-            }),
-        }
+        self.custom.get(&command).map_or_else(
+            || {
+                command.default_key().filter(|default| {
+                    !self
+                        .custom
+                        .values()
+                        .any(|taken| taken.as_ref().is_some_and(|taken| taken.0 == *default))
+                })
+            },
+            |custom| custom.as_ref().map(|chord| chord.0.as_str()),
+        )
     }
 
     /// The key that runs `command`
