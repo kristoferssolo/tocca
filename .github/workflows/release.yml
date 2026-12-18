@@ -1,0 +1,54 @@
+name: Release
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  release:
+    name: Create GitHub release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository with full history and tags
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check the tag against Cargo.toml and main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # The same read as `package_version` in the justfile
+          version="$(awk -F'"' '/^\[/ { in_package = ($0 == "[package]") } in_package && /^version *= *"/ { print $2; exit }' Cargo.toml)"
+          if [[ -z "$version" || "$TAG" != "v$version" ]]; then
+              echo "::error::$TAG does not match version $version in Cargo.toml"
+              exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::$TAG points to $GITHUB_SHA, which is not on main"
+              exit 1
+          fi
+      - name: Install git-cliff from mise.toml
+        uses: jdx/mise-action@v5
+        with:
+          # mise.lock uses lockfile version 5, which needs mise 2026.12 or later
+          version: 2026.12.3
+          install_args: --locked git-cliff
+      - name: Generate release notes
+        env:
+          NOTES_PATH: ${{ runner.temp }}/release-notes.md
+        run: git cliff --current --strip all --output "$NOTES_PATH"
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES_PATH: ${{ runner.temp }}/release-notes.md
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --verify-tag --title "tocca ${TAG#v}" --notes-file "$NOTES_PATH" --latest
