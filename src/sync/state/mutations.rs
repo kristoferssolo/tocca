@@ -87,17 +87,18 @@ impl CachedInputs {
     pub(in crate::sync) fn mark_read(&mut self, reads: &[(String, Timestamp)]) {
         self.dirty_threads = true;
         for (key, through) in reads {
-            self.reads
-                .contexts
-                .entry(key.clone())
-                .and_modify(|read| {
-                    read.read_at = read.read_at.max(*through);
-                    read.unread = false;
-                })
-                .or_insert(ReadMark {
-                    read_at: *through,
-                    unread: false,
-                });
+            if let Some(read) = self.reads.contexts.get_mut(key.as_str()) {
+                read.read_at = read.read_at.max(*through);
+                read.unread = false;
+            } else {
+                self.reads.contexts.insert(
+                    key.clone(),
+                    ReadMark {
+                        read_at: *through,
+                        unread: false,
+                    },
+                );
+            }
         }
     }
 
@@ -106,14 +107,17 @@ impl CachedInputs {
         self.dirty_threads = true;
         let since = self.reads.since;
         for key in keys {
-            self.reads
-                .contexts
-                .entry(key.clone())
-                .and_modify(|read| read.unread = true)
-                .or_insert(ReadMark {
-                    read_at: since,
-                    unread: true,
-                });
+            if let Some(read) = self.reads.contexts.get_mut(key.as_str()) {
+                read.unread = true;
+            } else {
+                self.reads.contexts.insert(
+                    key.clone(),
+                    ReadMark {
+                        read_at: since,
+                        unread: true,
+                    },
+                );
+            }
         }
     }
 

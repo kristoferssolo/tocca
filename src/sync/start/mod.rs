@@ -176,29 +176,40 @@ impl SyncService {
         threads: &[Arc<Thread>],
         seen: &HashMap<TicketKey, SeenMove>,
     ) -> Vec<String> {
+        if !seen
+            .values()
+            .any(|seen_move| matches!(seen_move, SeenMove::Returned(_)))
+        {
+            return Vec::new();
+        }
         let state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        threads
-            .iter()
-            .filter_map(|thread| Some((thread, returned_at(thread, seen)?)))
-            .flat_map(|(thread, returned_at)| {
-                thread
-                    .contexts
-                    .iter()
-                    .map(move |context| (&context.context, returned_at))
-            })
-            .filter_map(|(context, returned_at)| {
-                let key = context.key();
-                let mark = state.context_mark(&key)?;
-                (mark.status == ContextStatus::NeedsReply
+        if !state.has_context_marks() {
+            return Vec::new();
+        }
+        let mut handed_back = Vec::new();
+        let mut key_buf = String::new();
+        for thread in threads {
+            let Some(returned_at) = returned_at(thread, seen) else {
+                continue;
+            };
+            for context in &thread.contexts {
+                context.context.write_key(&mut key_buf);
+                let Some(mark) = state.context_mark(key_buf.as_str()) else {
+                    continue;
+                };
+                if mark.status == ContextStatus::NeedsReply
                     && mark.at <= returned_at
-                    && asks(context, mark.auto))
-                .then_some(key)
-            })
-            .collect()
+                    && asks(&context.context, mark.auto)
+                {
+                    handed_back.push(key_buf.clone());
+                }
+            }
+        }
+        handed_back
     }
 
     /// Saves and applies take-up `marks` and forgets those of `handed_back`,
