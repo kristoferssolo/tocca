@@ -170,12 +170,7 @@ fn is_table_row(line: &str) -> bool {
 /// The pipe `rows` as a table, with the first as its head when a rule of
 /// dashes, such as `| --- | :-: |`, follows it.
 fn table(rows: &[&str]) -> Block {
-    let headed = rows.get(1).is_some_and(|row| {
-        table_cells(row).iter().all(|cell| {
-            let dashes = cell.trim_start_matches(':').trim_end_matches(':');
-            !dashes.is_empty() && dashes.bytes().all(|byte| byte == b'-')
-        })
-    });
+    let headed = rows.get(1).is_some_and(|row| is_rule(&table_cells(row)));
     let mut cells = rows
         .iter()
         .map(|row| table_cells(row).iter().map(|cell| spans(cell)).collect());
@@ -184,6 +179,15 @@ fn table(rows: &[&str]) -> Block {
         head,
         rows: cells.skip(usize::from(headed)).collect(),
     }
+}
+
+/// Whether the trimmed `cells` of a row are a rule of dashes, such as
+/// `| --- | :-: |`, which marks the row above as a table's head.
+pub(crate) fn is_rule<S: AsRef<str>>(cells: &[S]) -> bool {
+    cells.iter().all(|cell| {
+        let dashes = cell.as_ref().trim_start_matches(':').trim_end_matches(':');
+        !dashes.is_empty() && dashes.bytes().all(|byte| byte == b'-')
+    })
 }
 
 /// The trimmed cells of a pipe `row`. A `|` inside a `<...>` reference or

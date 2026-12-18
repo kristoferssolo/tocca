@@ -15,7 +15,7 @@
 
 use crate::{
     domain::Attachment,
-    mrkdwn::{push_escaped, table_row, table_rule},
+    mrkdwn::{is_rule, push_escaped, table_row, table_rule},
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -137,8 +137,10 @@ pub fn mentions(doc: &Value, account_id: &str) -> bool {
 }
 
 /// Appends the table `node` as pipe rows, with a rule under a first row of
-/// header cells. A lone row without one would not parse as a table, so its
-/// cells stay a line of text.
+/// header cells. Its cells stay lines of text, as before tables showed, when
+/// the rows would not parse back as this table: a lone row without a head, a
+/// second row of dashes that would read as a rule, or a code block, whose
+/// fences the parser reads before rows.
 fn table(node: &Value, files: &Files, out: &mut Vec<String>) {
     let rows = children(node)
         .iter()
@@ -147,28 +149,36 @@ fn table(node: &Value, files: &Files, out: &mut Vec<String>) {
     let headed = rows
         .first()
         .is_some_and(|row| children(row).iter().all(|cell| kind(cell) == "tableHeader"));
-    let flat = rows.len() == 1 && !headed;
-    for (index, row) in rows.into_iter().enumerate() {
-        let cells = children(row)
-            .iter()
-            .map(|cell| {
-                let mut lines = Vec::new();
-                blocks(children(cell), files, &mut lines);
-                // A hard break would end the row early.
-                lines
-                    .iter()
-                    .flat_map(|line| line.split('\n'))
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect::<Vec<_>>();
+    let mut fenced = false;
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            children(row)
+                .iter()
+                .map(|cell| {
+                    let mut lines = Vec::new();
+                    blocks(children(cell), files, &mut lines);
+                    // A hard break would end the row early.
+                    let lines = lines
+                        .iter()
+                        .flat_map(|line| line.split('\n'))
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .collect::<Vec<_>>();
+                    fenced |= lines.contains(&"```");
+                    lines.join(" ")
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let flat =
+        fenced || (!headed && (rows.len() == 1 || rows.get(1).is_some_and(|row| is_rule(row))));
+    for (index, cells) in rows.iter().enumerate() {
         if flat {
             out.push(cells.join(" | "));
             continue;
         }
-        out.push(table_row(&cells));
+        out.push(table_row(cells));
         if index == 0 && headed {
             out.push(table_rule(cells.len()));
         }
@@ -596,6 +606,20 @@ mod tests {
             { "type": "tableRow", "content": [cell, cell] },
         ]}]));
         assert_eq!(render(&table), "| a b | a b |\n| a b | a b |");
+    }
+
+    #[rstest]
+    #[case::code_in_a_cell(json!({ "type": "codeBlock", "content": [text("a | b")] }))]
+    #[case::dashes_under_the_first_row(paragraph(json!([text("-")])))]
+    fn rows_that_would_not_parse_back_stay_text(#[case] content: Value) {
+        let cell = |content: Value| json!({ "type": "tableCell", "content": [content] });
+        let table = doc(json!([{ "type": "table", "content": [
+            { "type": "tableRow", "content": [cell(paragraph(json!([text("LV")]))), cell(paragraph(json!([text("ok")])))] },
+            { "type": "tableRow", "content": [cell(paragraph(json!([text("-")]))), cell(content)] },
+        ]}]));
+        let rendered = render(&table);
+        assert!(rendered.starts_with("LV | ok\n- | "), "{rendered}");
+        assert!(!rendered.contains("\\|"), "{rendered}");
     }
 
     #[test]
