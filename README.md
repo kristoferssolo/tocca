@@ -43,7 +43,8 @@ even for the same ticket:
 The selected line shows its source beside the list. Done clears that source
 only; the menu beside it holds the other ways to put work away, each showing
 what brings it back (done with the whole work item, waiting on a reply, or
-snooze). My work and Todo list the same open work grouped by work item.
+snooze). Outside Needs attention, open work is split by work item between My
+work (what you have started) and Todo (asks you have not taken up).
 
 ### Keybindings
 
@@ -70,8 +71,8 @@ Console.app), or `$XDG_STATE_HOME/tocca/tocca.log` (when absolute) or
 
 The inbox shows each source's full error; the log adds started sources,
 failures by kind (`timeout`, `auth`, `rate_limited`, `http_503`), retry delays,
-recoveries, slow fetches, and database save errors. Successful syncs stay out
-at the default level.
+recoveries, slow fetches and saves, and database save errors. Other
+successful syncs stay out at the default level.
 
 - **Debug logging:** Restart with `TOCCA_LOG=debug`
   (`open --env TOCCA_LOG=debug -a tocca` on macOS, `TOCCA_LOG=debug tocca` on
@@ -113,10 +114,10 @@ The desktop app runs its server functions in process:
 - `dioxus/fullstack` is enabled only through `server`, `web`, and `mobile`,
   never on `dioxus`, so `dx serve` and `dx bundle` build only the desktop app
   by default.
-- Tokens (`config`), source clients (`sources`), storage (`store`), and the
-  rest of the backend (`backend`, `sync`, `standup`, `logging`, `fixtures`)
-  compile only with `server`. The webview receives rendered markup, never
-  secrets.
+- Backend modules sit behind their own features (`config` for tokens,
+  `store`, `sync`, `standup`, and the `jira`, `github`, and `slack` clients),
+  which `server` turns on together; `backend`, `logging`, and `fixtures` need
+  `server` itself. The webview receives rendered markup, never secrets.
 - Jira image attachments arrive as `data:` URLs: the backend downloads each
   with the Jira token on first display and caches it under `attachments/`
   beside the database, pruning files older than 30 days and then the oldest
