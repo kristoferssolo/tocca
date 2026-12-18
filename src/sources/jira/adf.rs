@@ -165,7 +165,7 @@ fn table(node: &Value, files: &Files, out: &mut Vec<String>) {
                         .map(str::trim)
                         .filter(|line| !line.is_empty())
                         .collect::<Vec<_>>();
-                    fenced |= lines.contains(&"```");
+                    fenced |= lines.iter().any(|line| line.contains("```"));
                     lines.join(" ")
                 })
                 .collect::<Vec<_>>()
@@ -610,6 +610,9 @@ mod tests {
 
     #[rstest]
     #[case::code_in_a_cell(json!({ "type": "codeBlock", "content": [text("a | b")] }))]
+    #[case::quoted_code_in_a_cell(json!({ "type": "blockquote", "content": [
+        { "type": "codeBlock", "content": [text("a | b")] },
+    ]}))]
     #[case::dashes_under_the_first_row(paragraph(json!([text("-")])))]
     fn rows_that_would_not_parse_back_stay_text(#[case] content: Value) {
         let cell = |content: Value| json!({ "type": "tableCell", "content": [content] });

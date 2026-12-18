@@ -190,8 +190,9 @@ pub(crate) fn is_rule<S: AsRef<str>>(cells: &[S]) -> bool {
     })
 }
 
-/// The trimmed cells of a pipe `row`. A `|` inside a `<...>` reference or
-/// escaped as `\|` belongs to its cell.
+/// The trimmed cells of a pipe `row`. A `|` inside a `<...>` reference, or
+/// escaped as `\|` outside one, belongs to its cell. A reference stays as
+/// written, as [`table_row`] leaves it.
 fn table_cells(row: &str) -> Vec<String> {
     let row = row.trim();
     let row = row.strip_prefix('|').unwrap_or(row);
@@ -202,7 +203,7 @@ fn table_cells(row: &str) -> Vec<String> {
     let mut chars = row.chars();
     while let Some(c) = chars.next() {
         match c {
-            '\\' if chars.as_str().starts_with('|') => {
+            '\\' if !in_reference && chars.as_str().starts_with('|') => {
                 chars.next();
                 cell.push('|');
             }
@@ -726,7 +727,7 @@ mod tests {
     #[test]
     fn pipe_rows_under_a_rule_are_a_table_with_a_head() {
         let blocks = parse(
-            "Measured:\n\n| Page | Time |\n| :--- | ---: |\n| *System* | <https://x.test|a \\| b> |\n| `a\\|b` |  |\nAfter",
+            "Measured:\n\n| Page | Time |\n| :--- | ---: |\n| *System* | <https://x.test|a | b> |\n| `a\\|b` |  |\nAfter",
         );
         assert_eq!(
             blocks,
@@ -783,9 +784,18 @@ mod tests {
     #[cfg(any(feature = "jira", feature = "github"))]
     #[test]
     fn written_rows_read_back_as_cells() {
-        let row = table_row(&["a | b", "<https://x.test|c | d>", ""]);
-        assert_eq!(row, "| a \\| b | <https://x.test|c | d> |  |");
-        assert_eq!(table_cells(&row), ["a | b", "<https://x.test|c | d>", ""]);
+        let cells = [
+            "a | b",
+            "<https://x.test|c | d>",
+            "<https://x.test|e\\|f>",
+            "",
+        ];
+        let row = table_row(&cells);
+        assert_eq!(
+            row,
+            "| a \\| b | <https://x.test|c | d> | <https://x.test|e\\|f> |  |"
+        );
+        assert_eq!(table_cells(&row), cells);
         assert_eq!(table_rule(2), "| --- | --- |");
     }
 
