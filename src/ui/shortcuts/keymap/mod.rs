@@ -312,12 +312,16 @@ impl Chord {
     /// Reads a chord spelled the one way `shortcuts.js` spells it.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
-        let mut parts = text.split('+').collect::<Vec<_>>();
-        let key = parts.pop()?;
-        let mut order = MODIFIERS.iter();
-        let ordered = parts
-            .iter()
-            .all(|part| order.any(|modifier| modifier == part));
+        let (ordered, key) = match text.rsplit_once('+') {
+            Some((modifiers, key)) => {
+                let mut order = MODIFIERS.iter();
+                let ordered = modifiers
+                    .split('+')
+                    .all(|part| order.any(|modifier| *modifier == part));
+                (ordered, key)
+            }
+            None => (true, text),
+        };
         let key_fits = !key.is_empty()
             && !MODIFIERS.contains(&key)
             && !key.chars().any(|c| c.is_whitespace() || c.is_uppercase());
@@ -482,17 +486,23 @@ impl Keymap {
         keymap
     }
 
-    /// The key that runs `command`
-    #[must_use]
-    pub fn chord(&self, command: Command) -> Option<Chord> {
-        self.custom.get(&command).cloned().unwrap_or_else(|| {
-            command.default_chord().filter(|default| {
+    /// The key that runs `command`, borrowed without allocating
+    fn chord_str(&self, command: Command) -> Option<&str> {
+        match self.custom.get(&command) {
+            Some(custom) => custom.as_ref().map(|chord| chord.0.as_str()),
+            None => command.default_key().filter(|default| {
                 !self
                     .custom
                     .values()
-                    .any(|taken| taken.as_ref() == Some(default))
-            })
-        })
+                    .any(|taken| taken.as_ref().is_some_and(|taken| taken.0 == *default))
+            }),
+        }
+    }
+
+    /// The key that runs `command`
+    #[must_use]
+    pub fn chord(&self, command: Command) -> Option<Chord> {
+        self.chord_str(command).map(|key| Chord(key.to_owned()))
     }
 
     /// The user changed the key of `command`
@@ -511,7 +521,7 @@ impl Keymap {
     pub fn owner(&self, chord: &Chord, command: Command) -> Option<Command> {
         Command::ALL
             .into_iter()
-            .find(|other| *other != command && self.chord(*other).as_ref() == Some(chord))
+            .find(|other| *other != command && self.chord_str(*other) == Some(chord.0.as_str()))
     }
 
     /// Gives `chord` to `command`, taking it from the action that had it.
@@ -519,7 +529,7 @@ impl Keymap {
         if let Some(owner) = self.owner(&chord, command) {
             self.unassign(owner);
         }
-        if command.default_chord().as_ref() == Some(&chord) {
+        if command.default_key() == Some(chord.0.as_str()) {
             self.custom.remove(&command);
         } else {
             self.custom.insert(command, Some(chord));
@@ -528,7 +538,7 @@ impl Keymap {
 
     /// Leaves `command` without a key.
     pub fn unassign(&mut self, command: Command) {
-        if command.default_chord().is_none() {
+        if command.default_key().is_none() {
             self.custom.remove(&command);
         } else {
             self.custom.insert(command, None);
@@ -551,9 +561,9 @@ impl Keymap {
             return true;
         }
         let chord = self.chord(command);
-        let is_key = chord.as_ref().is_some_and(|chord| {
-            chord.label(mac).to_lowercase() == query || chord.to_string() == query
-        });
+        let is_key = chord
+            .as_ref()
+            .is_some_and(|chord| chord.label(mac).to_lowercase() == query || chord.0 == query);
         is_key || command.label().to_lowercase().contains(&query)
     }
 }
