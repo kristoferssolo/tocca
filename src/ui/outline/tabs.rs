@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use dioxus::prelude::*;
-use std::{iter, sync::Arc};
+use std::sync::Arc;
 
 /// The side tab `key` of item `id`
 pub fn tab_id(id: &ThreadId, key: &str) -> String {
@@ -92,10 +92,10 @@ pub(super) fn TabButton(
     let enter_all = Arc::clone(&all);
     let enter_saved = saved.clone();
     let menu_keys = tab.readable_keys();
-    let keys = iter::once("Alt+ArrowUp Alt+ArrowDown".to_owned())
-        .chain(state.shortcuts.aria(Command::ToggleRead))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let keys = state.shortcuts.aria(Command::ToggleRead).map_or_else(
+        || "Alt+ArrowUp Alt+ArrowDown".to_owned(),
+        |toggle| format!("Alt+ArrowUp Alt+ArrowDown {toggle}"),
+    );
     let unread = tab.unread;
     let is_dragged = drag.dragging.read().as_deref() == Some(tab.key.as_str());
     let hint = if tab.title == tab.label {

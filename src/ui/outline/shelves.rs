@@ -47,16 +47,19 @@ pub fn Shelves() -> Element {
     rsx! {
         div { class: "shrink-0 border-t border-border",
             if !shown.is_empty() {
-                div {
-                    class: "max-h-[38vh] overflow-y-auto",
-                    "data-motion-scroll": "",
-                    div { class: "work-outline mx-auto w-full max-w-[1100px] px-5",
-                        for shelf in shown.iter().copied() {
-                            ShelfList {
-                                key: "{shelf.key()}",
-                                shelf,
-                                threads: navigator::shelf_rows(&groups, shelf, &state.listed.read()),
-                                settled_shown,
+                {
+                    let listed = state.listed.read();
+                    rsx! {
+                        div { class: "max-h-[38vh] overflow-y-auto", "data-motion-scroll": "",
+                            div { class: "work-outline mx-auto w-full max-w-[1100px] px-5",
+                                for shelf in shown.iter().copied() {
+                                    ShelfList {
+                                        key: "{shelf.key()}",
+                                        shelf,
+                                        threads: navigator::shelf_rows(&groups, shelf, &listed),
+                                        settled_shown,
+                                    }
+                                }
                             }
                         }
                     }
