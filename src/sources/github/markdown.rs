@@ -38,6 +38,8 @@ struct Writer {
     links: Vec<(usize, String)>,
     /// The text of the code block being read
     code: Option<String>,
+    /// The rows read so far of the table being read, its head first
+    rows: Option<Vec<Vec<String>>>,
     /// The cells read so far of the table row being read
     cells: Option<Vec<String>>,
 }
@@ -65,7 +67,11 @@ impl Writer {
 
     fn start(&mut self, tag: Tag<'_>) {
         match tag {
-            Tag::Paragraph | Tag::Heading { .. } | Tag::Table(_) => self.flush(),
+            Tag::Paragraph | Tag::Heading { .. } => self.flush(),
+            Tag::Table(_) => {
+                self.flush();
+                self.rows = Some(Vec::new());
+            }
             Tag::BlockQuote(_) => {
                 self.flush();
                 self.quotes = self.quotes.saturating_add(1);
@@ -154,9 +160,13 @@ impl Writer {
                     cells.push(cell);
                 }
             }
-            TagEnd::TableHead => self.end_row(true),
-            TagEnd::TableRow => self.end_row(false),
-            TagEnd::Table => self.lines.push(String::new()),
+            TagEnd::TableHead | TagEnd::TableRow => {
+                let cells = self.cells.take().unwrap_or_default();
+                if let Some(rows) = self.rows.as_mut() {
+                    rows.push(cells);
+                }
+            }
+            TagEnd::Table => self.end_table(),
             TagEnd::Emphasis => self.line.push('_'),
             TagEnd::Strong => self.line.push('*'),
             TagEnd::Strikethrough => self.line.push('~'),
@@ -166,27 +176,33 @@ impl Writer {
         }
     }
 
-    /// Writes the table row whose cells were just read, with the rule under
-    /// it when it is the `head`. The parser reads quoted lines as quotes and
-    /// list lines as items, never as table rows, so in a quote or list the
-    /// cells stay on a line of their own.
-    fn end_row(&mut self, head: bool) {
-        let cells = self.cells.take().unwrap_or_default();
-        if self.quotes > 0 || !self.lists.is_empty() {
-            self.line = cells
-                .iter()
-                .map(|cell| cell.trim())
-                .collect::<Vec<_>>()
-                .join(" | ");
+    /// Writes the table whose rows were just read as pipe rows, with a rule
+    /// under the head. The parser reads quoted lines as quotes, list lines as
+    /// items, and code fences before rows, so in a quote or list, or with a
+    /// fence in a cell, each row's cells stay on a line of their own.
+    fn end_table(&mut self) {
+        let rows = self.rows.take().unwrap_or_default();
+        let flat = self.quotes > 0
+            || !self.lists.is_empty()
+            || rows.iter().flatten().any(|cell| cell.contains("```"));
+        for (index, cells) in rows.iter().enumerate() {
+            if flat {
+                self.line = cells
+                    .iter()
+                    .map(|cell| cell.trim())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                self.flush();
+                continue;
+            }
+            self.line = table_row(cells);
             self.flush();
-            return;
+            if index == 0 {
+                self.line = table_rule(cells.len());
+                self.flush();
+            }
         }
-        self.line = table_row(&cells);
-        self.flush();
-        if head {
-            self.line = table_rule(cells.len());
-            self.flush();
-        }
+        self.lines.push(String::new());
     }
 
     /// Ends the line, or inside a table cell, which must stay on one line,
@@ -318,6 +334,10 @@ mod tests {
     #[case::table_opening_an_item(
         "- | Case | Result |\n  | --- | --- |\n  | LV | ok |",
         "• Case | Result\n    LV | ok"
+    )]
+    #[case::fence_in_a_cell(
+        "| Marker |\n| --- |\n| \\`\\`\\` |\n| \\`\\`\\` |",
+        "Marker\n```\n```"
     )]
     #[case::quote_and_break("> Careful<br>here", "&gt; Careful\n&gt; here")]
     #[case::empty("", "")]
