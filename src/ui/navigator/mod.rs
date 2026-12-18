@@ -1,0 +1,338 @@
+//! What the sidebars beside the outline show, kept apart from the components
+//! so it can be tested without rendering: which item the user works in, where
+//! an item lives in the outline, recent activity, and an item's details.
+
+mod activity;
+mod details;
+#[cfg(test)]
+mod tests;
+
+pub use crate::ui::navigator::{
+    activity::{Entry, recent_activity, wake_ups},
+    details::{Blocker, Details, Fact, Opens, Tone, details},
+};
+use crate::{
+    domain::{Thread, ThreadId, ThreadState},
+    ui::view::{self, Groups, SearchQuery, Section, Shelf},
+};
+use serde::{Deserialize, Serialize};
+use std::{cmp::Reverse, collections::HashSet, sync::Arc};
+
+/// The page the right sidebar shows while an item is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RailView {
+    #[default]
+    Activity,
+    Details,
+}
+
+/// The open items in the order the user last worked in them, and the page
+/// the right sidebar shows. Opening or focusing another item turns the page
+/// to its details; the user may turn back to activity while reading, and
+/// that holds until they move to another item. Closing the active item hands
+/// over to the one worked in before it, on the same page; closing the last
+/// one goes back to activity.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Focus {
+    /// Most recent last
+    recent: Vec<ThreadId>,
+    view: RailView,
+}
+
+impl Focus {
+    /// Starts with `open` as the active item, showing its details.
+    #[must_use]
+    pub fn new(open: impl IntoIterator<Item = ThreadId>) -> Self {
+        let recent = open.into_iter().collect::<Vec<_>>();
+        let view = if recent.is_empty() {
+            RailView::Activity
+        } else {
+            RailView::Details
+        };
+        Self { recent, view }
+    }
+
+    /// Whether [`Self::activate`] with `id` and `visible` would change
+    /// anything.
+    #[must_use]
+    pub fn activates(&self, id: &ThreadId, visible: impl Fn(&ThreadId) -> bool) -> bool {
+        self.recent.last() != Some(id)
+            || (self.view == RailView::Activity && self.active(visible) != Some(id))
+    }
+
+    /// Makes `id` the most recent item, showing its details unless it
+    /// already was the active one among those `visible` accepts. Items open
+    /// off screen do not count, so working in the item the sidebar already
+    /// follows keeps the page the user chose.
+    pub fn activate(&mut self, id: ThreadId, visible: impl Fn(&ThreadId) -> bool) {
+        if self.active(visible) != Some(&id) {
+            self.view = RailView::Details;
+        }
+        if self.recent.last() != Some(&id) {
+            self.recent.retain(|open| *open != id);
+            self.recent.push(id);
+        }
+    }
+
+    /// Forgets the closed item `id`.
+    pub fn close(&mut self, id: &ThreadId) {
+        self.recent.retain(|open| open != id);
+        if self.recent.is_empty() {
+            self.view = RailView::Activity;
+        }
+    }
+
+    pub const fn show(&mut self, view: RailView) {
+        self.view = view;
+    }
+
+    /// The item the user works in: the most recent open one that `exists`
+    /// accepts, so an item that a sync took away hands over to the one
+    /// before it without changing what the user chose.
+    pub fn active(&self, exists: impl Fn(&ThreadId) -> bool) -> Option<&ThreadId> {
+        self.recent.iter().rev().find(|id| exists(id))
+    }
+
+    /// The page to show; activity when no item is active.
+    #[must_use]
+    pub const fn view(&self, has_active: bool) -> RailView {
+        if has_active {
+            self.view
+        } else {
+            RailView::Activity
+        }
+    }
+}
+
+/// The sidebars the user shows. They last across restarts; on a narrow
+/// window both open on demand over the outline instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Panels {
+    pub left: bool,
+    pub right: bool,
+}
+
+impl Default for Panels {
+    fn default() -> Self {
+        Self {
+            left: true,
+            right: true,
+        }
+    }
+}
+
+/// A sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// What showing an item takes: the outline keeps its section and search
+/// while they list the item, and otherwise moves to where it lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Route {
+    pub close_search: bool,
+    /// Switch to this section
+    pub section: Option<Section>,
+    /// Open this shelf
+    pub shelf: Option<Shelf>,
+    /// Stop showing only unread work
+    pub show_read: bool,
+}
+
+/// How to show `thread`. `listed` says whether the outline lists it now, as
+/// [`outline_threads`] gives them, under `section`, the open search, and the
+/// unread filter.
+#[must_use]
+pub fn route(
+    thread: &Thread,
+    listed: bool,
+    section: Section,
+    searching: bool,
+    unread_only: bool,
+) -> Route {
+    if listed {
+        return Route::default();
+    }
+    let mut route = Route {
+        close_search: searching,
+        ..Route::default()
+    };
+    let home = match thread.state {
+        ThreadState::Inbox => Section::Inbox,
+        ThreadState::Todo => Section::Todo,
+        ThreadState::Waiting => {
+            route.shelf = Some(Shelf::Waiting);
+            return route;
+        }
+        ThreadState::Snoozed { .. } => {
+            route.shelf = Some(Shelf::Snoozed);
+            return route;
+        }
+        ThreadState::Settled { .. } => {
+            route.shelf = Some(Shelf::Settled);
+            return route;
+        }
+    };
+    if section != home {
+        route.section = Some(home);
+    }
+    route.show_read = unread_only && !view::is_unread(thread);
+    route
+}
+
+/// What the outline lists, before the shelves.
+#[derive(Debug, Clone, Copy)]
+pub struct Listing<'a> {
+    pub threads: &'a [Arc<Thread>],
+    pub groups: &'a Groups,
+    pub section: Section,
+    /// The open search's query, if it has one
+    pub query: Option<&'a SearchQuery>,
+    pub unread_only: bool,
+    /// Items read while open in an unread list, which stay listed until
+    /// they close or the list changes
+    pub held: &'a HashSet<ThreadId>,
+}
+
+/// The threads the outline lists: search results while a query is typed,
+/// else the section's threads, then only the unread ones when the unread
+/// filter is on. An unread list keeps the items in `held`.
+#[must_use]
+pub fn outline_threads(listing: Listing<'_>) -> Vec<Arc<Thread>> {
+    let Listing {
+        threads,
+        groups,
+        section,
+        query,
+        unread_only,
+        held,
+    } = listing;
+    let kept = |thread: &Thread| view::is_unread(thread) || held.contains(&thread.id);
+    let newest_first = |keep: &dyn Fn(&Thread) -> bool| {
+        let mut found = threads
+            .iter()
+            .filter(|thread| keep(thread))
+            .cloned()
+            .collect::<Vec<_>>();
+        found.sort_by_key(|thread| Reverse(thread.updated_at));
+        found
+    };
+    let mut shown: Vec<Arc<Thread>> = match query {
+        Some(query) => newest_first(&|thread| query.matches(thread)),
+        None if section == Section::Unread => newest_first(&kept),
+        None => groups.section(section).to_vec(),
+    };
+    if unread_only {
+        shown.retain(|thread| kept(thread));
+    }
+    shown
+}
+
+/// Settled items listed when the shelf opens, and how many more each Show
+/// more adds, as t3code pages its Settled section
+pub const SETTLED_FIRST: usize = 10;
+pub const SETTLED_PAGE: usize = 25;
+
+/// How many Settled items to list so that the one at `index` shows, keeping
+/// whole pages
+#[must_use]
+pub const fn settled_shown_for(index: usize) -> usize {
+    let past_first = index.saturating_sub(SETTLED_FIRST);
+    if index < SETTLED_FIRST {
+        return SETTLED_FIRST;
+    }
+    let pages = (past_first / SETTLED_PAGE).saturating_add(1);
+    SETTLED_FIRST.saturating_add(pages.saturating_mul(SETTLED_PAGE))
+}
+
+/// The items shelf `which` lists: its own, except those the outline above
+/// already lists, as Unread and the pull request sections may, so no item
+/// shows twice.
+#[must_use]
+pub fn shelf_rows(groups: &Groups, which: Shelf, listed: &HashSet<ThreadId>) -> Vec<Arc<Thread>> {
+    groups
+        .shelf(which)
+        .iter()
+        .filter(|thread| !listed.contains(&thread.id))
+        .cloned()
+        .collect()
+}
+
+/// The ids of the items on screen: the `listed` ones, and those on the open
+/// shelves unless the search hides them, the first `settled_shown` of
+/// Settled. Only these can be the item the user works in, so an item left
+/// open in another section, or on a closed shelf, does not take over the
+/// right sidebar.
+#[must_use]
+pub fn visible_ids(
+    groups: &Groups,
+    listed: &HashSet<ThreadId>,
+    shelves: Option<&HashSet<Shelf>>,
+    searching: bool,
+    settled_shown: usize,
+) -> HashSet<ThreadId> {
+    let mut ids = listed.clone();
+    ids.extend(shelved_ids(
+        groups,
+        listed,
+        shelves,
+        searching,
+        settled_shown,
+    ));
+    ids
+}
+
+/// The ids of the items on the open shelves in the order they show, as
+/// [`visible_ids`] counts them.
+#[must_use]
+pub fn shelved_ids(
+    groups: &Groups,
+    listed: &HashSet<ThreadId>,
+    shelves: Option<&HashSet<Shelf>>,
+    searching: bool,
+    settled_shown: usize,
+) -> Vec<ThreadId> {
+    let Some(shelves) = shelves.filter(|_| !searching) else {
+        return Vec::new();
+    };
+    Shelf::ALL
+        .into_iter()
+        .filter(|shelf| shelves.contains(shelf))
+        .flat_map(|shelf| {
+            let limit = if shelf == Shelf::Settled {
+                settled_shown
+            } else {
+                usize::MAX
+            };
+            groups
+                .shelf(shelf)
+                .iter()
+                .filter(|thread| !listed.contains(&thread.id))
+                .take(limit)
+                .map(|thread| thread.id.clone())
+        })
+        .collect()
+}
+
+/// Keeps the first of each pinned id, in pin order.
+#[must_use]
+pub fn sanitize_pins(pins: Vec<ThreadId>) -> Vec<ThreadId> {
+    let mut kept: Vec<ThreadId> = Vec::with_capacity(pins.len());
+    for pin in pins {
+        if !kept.contains(&pin) {
+            kept.push(pin);
+        }
+    }
+    kept
+}
+
+/// The pinned threads that the inbox still has, in pin order.
+#[must_use]
+pub fn pinned(pins: &[ThreadId], threads: &[Arc<Thread>]) -> Vec<Arc<Thread>> {
+    pins.iter()
+        .filter_map(|pin| threads.iter().find(|thread| thread.id == *pin))
+        .cloned()
+        .collect()
+}
