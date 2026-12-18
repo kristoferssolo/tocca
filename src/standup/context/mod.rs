@@ -67,9 +67,14 @@ impl<'a> Scope<'a> {
         let mut found = Vec::new();
         let mut has_other_work = false;
         // `at` is when it was finished, unless another work item reports it
-        let mut sort = |at: Option<Timestamp>, finished: Finished| {
-            if at.is_some_and(|at| start < at && at <= end) && self.is_new(&finished) {
-                found.push(finished);
+        let mut sort = |at: Option<Timestamp>, build: &mut dyn FnMut() -> Finished| {
+            if at.is_some_and(|at| start < at && at <= end) {
+                let finished = build();
+                if self.is_new(&finished) {
+                    found.push(finished);
+                } else {
+                    has_other_work = true;
+                }
             } else {
                 has_other_work = true;
             }
@@ -86,25 +91,29 @@ impl<'a> Scope<'a> {
         for context in &thread.contexts {
             match &context.context {
                 Context::PullRequest(pr) if is_my_merge(pr) => {
-                    let mut merge = Finished::new(
-                        pr_evidence(pr, "merged"),
-                        format!("My pull request was merged: {}", pr.title),
-                    );
-                    merge.covers = pr.ticket.iter().map(ticket_evidence).collect();
-                    sort(pr.merged_at.or(Some(pr.updated_at)), merge);
+                    sort(pr.merged_at.or(Some(pr.updated_at)), &mut || {
+                        let mut merge = Finished::new(
+                            pr_evidence(pr, "merged"),
+                            format!("My pull request was merged: {}", pr.title),
+                        );
+                        merge.covers = pr.ticket.iter().map(ticket_evidence).collect();
+                        merge
+                    });
                 }
                 Context::PullRequest(pr) => {
-                    if let Some(done) = closed_or_reviewed(pr) {
-                        sort(Some(pr.updated_at), done);
+                    if let Some(kind) = closed_or_reviewed_kind(pr) {
+                        sort(Some(pr.updated_at), &mut || kind.finish(pr));
                     }
                 }
                 Context::Ticket(ticket) if ticket.category == StatusCategory::Done => {
-                    let detail = format!(
-                        "Assigned ticket status is {}: {}",
-                        ticket.status, ticket.summary,
-                    );
                     let at = (!self.merged.contains(&ticket.key)).then_some(ticket.updated_at);
-                    sort(at, Finished::new(ticket_evidence(&ticket.key), detail));
+                    sort(at, &mut || {
+                        let detail = format!(
+                            "Assigned ticket status is {}: {}",
+                            ticket.status, ticket.summary,
+                        );
+                        Finished::new(ticket_evidence(&ticket.key), detail)
+                    });
                 }
                 _ => {}
             }
@@ -119,27 +128,32 @@ impl<'a> Scope<'a> {
         // Without finished tickets or pull requests, the item is reported as
         // settled. Dismissing it again, or its tickets closing later, is then
         // not new work.
-        let mut settled = Finished::new(
-            format!("settled:{}", thread.id.as_str()),
-            "Thread marked settled".to_owned(),
-        );
-        settled.covers = tickets()
-            .map(|ticket| ticket_evidence(&ticket.key))
-            .collect();
-        let stands_for_the_item = found.is_empty();
+        let mut settled = found.is_empty().then(|| {
+            let mut settled = Finished::new(
+                format!("settled:{}", thread.id.as_str()),
+                "Thread marked settled".to_owned(),
+            );
+            settled.covers = tickets()
+                .map(|ticket| ticket_evidence(&ticket.key))
+                .collect();
+            settled
+        });
         for context in &thread.contexts {
             if let Context::Slack(slack) = &context.context
                 && let Some(mut said) = said_in_slack(slack, start, settled_at)
                 && self.is_new(&said)
             {
-                if stands_for_the_item {
+                if let Some(settled) = &settled {
                     said.covers.push(settled.evidence.clone());
                     said.covers.extend_from_slice(&settled.covers);
                 }
                 found.push(said);
             }
         }
-        if found.is_empty() && self.is_new(&settled) {
+        if found.is_empty()
+            && let Some(settled) = settled.take()
+            && self.is_new(&settled)
+        {
             found.push(settled);
         }
         found
@@ -162,18 +176,33 @@ fn ticket_evidence(key: &TicketKey) -> String {
     format!("ticket:{key} done")
 }
 
+#[derive(Clone, Copy)]
+enum ClosedOrReviewed {
+    Closed,
+    Reviewed,
+}
+
+impl ClosedOrReviewed {
+    fn finish(self, pr: &PullRequest) -> Finished {
+        match self {
+            Self::Closed => Finished::new(
+                pr_evidence(pr, "closed"),
+                format!("My pull request was closed: {}", pr.title),
+            ),
+            Self::Reviewed => Finished::new(
+                pr_evidence(pr, "reviewed"),
+                format!("I reviewed someone else's pull request: {}", pr.title),
+            ),
+        }
+    }
+}
+
 /// GitHub does not say here when the user reviewed, or when a pull request
 /// closed, so its last change dates both
-fn closed_or_reviewed(pr: &PullRequest) -> Option<Finished> {
+const fn closed_or_reviewed_kind(pr: &PullRequest) -> Option<ClosedOrReviewed> {
     match (pr.role, pr.state) {
-        (PrRole::Author, PrState::Closed) => Some(Finished::new(
-            pr_evidence(pr, "closed"),
-            format!("My pull request was closed: {}", pr.title),
-        )),
-        (PrRole::Reviewer { requested: false }, _) => Some(Finished::new(
-            pr_evidence(pr, "reviewed"),
-            format!("I reviewed someone else's pull request: {}", pr.title),
-        )),
+        (PrRole::Author, PrState::Closed) => Some(ClosedOrReviewed::Closed),
+        (PrRole::Reviewer { requested: false }, _) => Some(ClosedOrReviewed::Reviewed),
         _ => None,
     }
 }
