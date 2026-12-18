@@ -11,7 +11,6 @@ use crate::{
 };
 use dioxus::{core::spawn_forever, prelude::*};
 use jiff::Timestamp;
-use std::future::Future;
 
 impl AppState {
     /// Sets whose move a context is, or hands it back to tocca with `None`.

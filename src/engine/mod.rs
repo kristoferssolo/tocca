@@ -419,7 +419,7 @@ mod tests {
             ChannelKind, Checks, Message,
             PrRole::{self, Author},
             PrState::{self, Draft, Merged, Open},
-            PullRequest, SlackThread, Staging, TicketKey,
+            PullRequest, SlackThread, Staging,
         },
         fixtures::builders,
     };

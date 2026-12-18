@@ -224,7 +224,7 @@ mod tests {
         bench,
         config::Config,
         domain::{Action, NewRelation, ThreadId, ThreadState, TicketKey},
-        store::{Source, Store},
+        store::Source,
     };
     use claims::{assert_err, assert_ok, assert_some};
     use rstest::{fixture, rstest};

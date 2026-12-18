@@ -343,7 +343,7 @@ mod tests {
     use reqwest::Url;
     use rstest::{fixture, rstest};
     use serde_json::json;
-    use std::{assert_matches, collections::HashMap, fs, path::Path, time::Instant};
+    use std::{assert_matches, collections::HashMap, fs, time::Instant};
     use tempfile::{TempDir, tempdir};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,

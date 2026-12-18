@@ -417,7 +417,7 @@ mod tests {
     use super::*;
     use crate::{
         bench,
-        domain::{Checks, PrState, TicketKey},
+        domain::{Checks, PrState},
         engine::wait_signals,
     };
     use claims::assert_ok;

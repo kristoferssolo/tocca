@@ -367,8 +367,7 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            Action, ChannelKind, Message, Placement, SlackThread, StatusCategory, ThreadContext,
-            ThreadState,
+            Action, ChannelKind, Message, Placement, SlackThread, StatusCategory, ThreadState,
         },
         fixtures::builders,
         store::Store,
@@ -377,7 +376,7 @@ mod tests {
     use claims::{assert_err, assert_matches, assert_ok, assert_some};
     use rstest::rstest;
     use std::{
-        future::{Future, ready},
+        future::ready,
         slice,
         sync::{
             Mutex,

@@ -329,17 +329,16 @@ mod tests {
         domain::{Context, Placement, PullRequest, StatusCategory, ThreadId, Ticket, TicketKey},
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, PullRequestRef, SourceFetch, SyncService, TicketFetcher},
+        sync::{ContextSource, PullRequestRef, SyncService, TicketFetcher},
     };
     use claims::{assert_ok, assert_some, assert_some_eq};
-    use jiff::Timestamp;
     use std::{
-        future::{Future, pending, ready},
+        future::{pending, ready},
         sync::{
             Mutex as StdMutex,
             atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
         },
-        time::{Duration, Instant},
+        time::Duration,
     };
     use tempfile::{TempDir, tempdir};
     use tokio::{

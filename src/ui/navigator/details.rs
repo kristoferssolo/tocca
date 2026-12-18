@@ -330,7 +330,7 @@ fn replies(thread: &Thread) -> Vec<Entry> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Context, Message, Person, ThreadContext},
+        domain::{Message, Person, ThreadContext},
         ui::navigator::tests::{NOW, id, pr_thread, threads, ts, with_pr},
     };
     use claims::assert_some;
