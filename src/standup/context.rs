@@ -116,25 +116,30 @@ impl<'a> Scope<'a> {
         if found.is_empty() && has_other_work {
             return found;
         }
+        // Without finished tickets or pull requests, the item is reported as
+        // settled. Dismissing it again, or its tickets closing later, is then
+        // not new work.
         let mut settled = Finished::new(
             format!("settled:{}", thread.id.as_str()),
             "Thread marked settled".to_owned(),
         );
+        settled.covers = tickets()
+            .map(|ticket| ticket_evidence(&ticket.key))
+            .collect();
+        let stands_for_the_item = found.is_empty();
         for context in &thread.contexts {
             if let Context::Slack(slack) = &context.context
                 && let Some(mut said) = said_in_slack(slack, start, settled_at)
                 && self.is_new(&said)
             {
-                // Dismissing the item again later, with nothing new said,
-                // is not new work
-                said.covers.push(settled.evidence.clone());
+                if stands_for_the_item {
+                    said.covers.push(settled.evidence.clone());
+                    said.covers.extend_from_slice(&settled.covers);
+                }
                 found.push(said);
             }
         }
         if found.is_empty() && self.is_new(&settled) {
-            settled.covers = tickets()
-                .map(|ticket| ticket_evidence(&ticket.key))
-                .collect();
             found.push(settled);
         }
         found
@@ -512,6 +517,25 @@ mod tests {
             })
             .collect::<Reported>();
         assert_eq!(found(vec![conversation], settled(CUTOFF), &reported), []);
+    }
+
+    #[rstest]
+    fn a_reported_conversation_covers_its_ticket_closing_later(conversation: Context) {
+        let open = ticket("APP-8", StatusCategory::InProgress, BEFORE);
+        let first = found(
+            vec![open, conversation.clone()],
+            settled(DURING),
+            &Reported::default(),
+        );
+        let reported = first
+            .into_iter()
+            .flat_map(|finished| finished.covers)
+            .collect::<Reported>();
+        let closed = ticket("APP-8", StatusCategory::Done, DURING);
+        assert_eq!(
+            found(vec![closed, conversation], settled(BEFORE), &reported),
+            []
+        );
     }
 
     #[rstest]
