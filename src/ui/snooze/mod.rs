@@ -14,6 +14,7 @@ use crate::{
         save_storage, send_eval,
         settings::Page,
         shortcuts::{self, keymap::Command},
+        view,
     },
 };
 use dioxus::prelude::*;
@@ -35,7 +36,8 @@ impl AppState {
     /// Hides item `id` until `until` and offers Undo.
     fn snooze(self, id: ThreadId, until: Timestamp) {
         let text = presets::snoozed_text(until, &local_now());
-        self.mark(crate::api::snooze(id.clone(), until), id, text);
+        let returns = (!presets::is_indefinite(until)).then_some(view::SNOOZE_RETURNS);
+        self.mark(crate::api::snooze(id.clone(), until), id, text, returns);
     }
 
     /// Puts item `id` in Waiting, to come back at `remind_at` unless someone
@@ -54,7 +56,8 @@ impl AppState {
             },
             |remind_at| presets::reminder_text(remind_at, &local_now()),
         );
-        self.mark(crate::api::wait(id.clone(), remind_at), id, text);
+        let returns = Some(view::WAIT_RETURNS);
+        self.mark(crate::api::wait(id.clone(), remind_at), id, text, returns);
     }
 
     /// Snoozes item `id`, or sets its reminder for `kind`, with the option
@@ -184,9 +187,20 @@ pub fn SnoozeMenu(
 /// The open menu. It resolves the presets when it opens, so each opening
 /// reads the clock afresh. Arrow keys, Home, and End move between rows;
 /// Escape closes it and returns to the button; a click outside closes it.
+///
+/// `trigger` is the button it opens from, when that is not the menu's own.
 #[component]
-fn SnoozeMenuPopup(id: ThreadId, menu_id: String, kind: MenuKind, clearable: bool) -> Element {
+pub fn SnoozeMenuPopup(
+    id: ThreadId,
+    menu_id: String,
+    kind: MenuKind,
+    clearable: bool,
+    #[props(default)] trigger: Option<String>,
+) -> Element {
     let app = use_context::<AppState>();
+    let trigger: Rc<str> = trigger
+        .unwrap_or_else(|| format!("{menu_id}-trigger"))
+        .into();
     let shown: Rc<[SnoozeOption]> = use_hook(|| {
         let mut options = presets::resolve_all(&app.snooze_presets.peek(), &local_now());
         if kind == MenuKind::Remind {
@@ -218,7 +232,7 @@ fn SnoozeMenuPopup(id: ThreadId, menu_id: String, kind: MenuKind, clearable: boo
         div {
             id: "{menu_id}",
             role: "menu",
-            aria_labelledby: "{menu_id}-trigger",
+            aria_labelledby: "{trigger}",
             class: "snooze-menu",
             for (index, option) in shown.iter().enumerate() {
                 button {
@@ -233,8 +247,10 @@ fn SnoozeMenuPopup(id: ThreadId, menu_id: String, kind: MenuKind, clearable: boo
                         move |_| app.snooze_with(id.clone(), kind, &shown, &picked)
                     },
                     onkeydown: {
-                        let menu_id = menu_id.clone();
-                        move |event: KeyboardEvent| step_focus(&app, &event, index, rows, &menu_id)
+                        let (menu_id, trigger) = (menu_id.clone(), Rc::clone(&trigger));
+                        move |event: KeyboardEvent| {
+                            step_focus(&app, &event, index, rows, &menu_id, &trigger);
+                        }
                     },
                     span { class: "truncate", "{option.label}" }
                     span { class: "snooze-when", "{option.when}" }
@@ -252,7 +268,10 @@ fn SnoozeMenuPopup(id: ThreadId, menu_id: String, kind: MenuKind, clearable: boo
                         app.wait(clear_id.clone(), None);
                         app.close_snooze_menu();
                     },
-                    onkeydown: move |event| step_focus(&app, &event, clear_index, rows, &clear_menu),
+                    onkeydown: {
+                        let trigger = Rc::clone(&trigger);
+                        move |event| step_focus(&app, &event, clear_index, rows, &clear_menu, &trigger)
+                    },
                     "No reminder"
                 }
             }
@@ -263,7 +282,9 @@ fn SnoozeMenuPopup(id: ThreadId, menu_id: String, kind: MenuKind, clearable: boo
                 class: "snooze-item",
                 tabindex: "-1",
                 onclick: move |_| app.open_custom_snooze(custom_id.clone(), kind),
-                onkeydown: move |event| step_focus(&app, &event, custom_index, rows, &custom_menu),
+                onkeydown: move |event| {
+                    step_focus(&app, &event, custom_index, rows, &custom_menu, &trigger);
+                },
                 "Custom…"
             }
         }
@@ -271,7 +292,15 @@ fn SnoozeMenuPopup(id: ThreadId, menu_id: String, kind: MenuKind, clearable: boo
 }
 
 /// Moves focus between the `rows` of menu `menu_id` from row `index`.
-fn step_focus(app: &AppState, event: &KeyboardEvent, index: usize, rows: usize, menu_id: &str) {
+/// Escape closes the menu and returns to `trigger`.
+pub fn step_focus(
+    app: &AppState,
+    event: &KeyboardEvent,
+    index: usize,
+    rows: usize,
+    menu_id: &str,
+    trigger: &str,
+) {
     let last = rows.saturating_sub(1);
     let target = match event.key() {
         Key::ArrowDown if index >= last => 0,
@@ -283,7 +312,7 @@ fn step_focus(app: &AppState, event: &KeyboardEvent, index: usize, rows: usize, 
         Key::Escape => {
             event.prevent_default();
             app.close_snooze_menu();
-            send_eval(FOCUS_AFTER_RENDER_SCRIPT, format!("{menu_id}-trigger"));
+            send_eval(FOCUS_AFTER_RENDER_SCRIPT, trigger.to_owned());
             return;
         }
         Key::Tab => {

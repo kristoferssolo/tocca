@@ -164,6 +164,21 @@
     font-size: 12px;
   }
 
+  /* An action joined to the menu of its alternatives */
+  .btn-split {
+    display: inline-flex;
+    gap: 1px;
+  }
+  .btn-split > .btn:not(:last-child) {
+    border-start-end-radius: 0;
+    border-end-end-radius: 0;
+  }
+  .btn-split > .btn:not(:first-child) {
+    padding-inline: 4px;
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+  }
+
   .work-outline.reviews-view {
     max-width: 920px;
   }
@@ -816,6 +831,28 @@
   .snooze-item:focus-visible {
     background: var(--color-control-hover);
     outline: none;
+  }
+  /* A menu row with what brings the work back under its label */
+  .menu-choice {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1px;
+    padding-block: 5px;
+  }
+  .menu-returns {
+    color: var(--color-muted);
+    font-size: 11.5px;
+  }
+  /* The Done menu opens under the start of its button, into the pane */
+  .done-anchor .snooze-menu {
+    position-area: bottom span-right;
+    min-width: 260px;
+  }
+  @supports not (position-anchor: --snooze-menu) {
+    .done-anchor .snooze-menu {
+      right: auto;
+      left: 0;
+    }
   }
   .snooze-when {
     margin-left: auto;

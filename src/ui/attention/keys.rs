@@ -3,10 +3,14 @@
 //! work item run as they do in the outline.
 
 use crate::{
-    domain::{ContextStatus, ThreadId},
+    domain::ThreadId,
     ui::{
         AppState,
-        attention::{reading, requests::Request, selection::row_id},
+        attention::{
+            reading::{self, Ending},
+            requests::Request,
+            selection::row_id,
+        },
         detail::composer_id,
         outline::row_id as item_row_id,
         shortcuts::{
@@ -81,10 +85,11 @@ impl AppState {
             }
             Command::NextTab => self.step_related(request, on, true),
             Command::PreviousTab => self.step_related(request, on, false),
-            Command::TabDone if request.kind.ends_with_source() => {
-                self.set_status(source.context.key(), Some(ContextStatus::Done));
+            Command::TabDone => {
+                if let Some(ending) = Ending::of(request) {
+                    self.end(ending);
+                }
             }
-            Command::TabDone => {}
             Command::OpenInBrowser => {
                 if let Some(url) = view::context_url(&source.context) {
                     open_in_browser(url.to_owned());

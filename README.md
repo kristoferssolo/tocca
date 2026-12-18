@@ -37,8 +37,9 @@ The app opens on every reply, review, and fix that waits on you, one line each
 even when several belong to the same ticket. Respond holds questions, Act holds
 other steps such as reviews and failing checks, and Continue holds your own
 work, which the count leaves out. The selected line shows its source beside the
-list. Done there clears that source only; Snooze, Waiting, and Settle apply to
-the whole work item. My work lists the same items by ticket.
+list. Done there clears that source only. The menu beside it holds the other
+ways to put work away, each with what brings it back: done with the whole work
+item, waiting on a reply, and snooze. My work lists the same items by ticket.
 
 ### Keybindings
 

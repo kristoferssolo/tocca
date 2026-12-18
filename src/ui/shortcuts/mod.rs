@@ -113,6 +113,14 @@ impl ShortcutsState {
         )
     }
 
+    /// The key of `command` as a menu row shows it
+    pub fn key(self, command: Command) -> Option<String> {
+        self.keymap
+            .read()
+            .chord(command)
+            .map(|chord| chord.label((self.mac)()))
+    }
+
     /// The key of `command` for `aria-keyshortcuts`
     pub fn aria(self, command: Command) -> Option<String> {
         self.keymap

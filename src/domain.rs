@@ -203,13 +203,17 @@ impl Message {
 }
 
 /// What a direct message from Jira's Slack app reports about a ticket.
-/// Comments, mentions, and wording tocca does not know are not notices.
+/// Wording tocca does not know is not a notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum JiraNotice {
-    /// The status, description, or attachments changed
+    /// The status, description, or attachments changed, or someone commented
+    /// without mentioning the user. The ticket itself shows the comment.
     Update,
     /// The ticket was assigned or created, which asks until it is done
     Assignment,
+    /// A comment mentions the user, which asks until they comment on the
+    /// ticket after it or the ticket is done
+    Mention,
 }
 
 /// Jira's status category, which stays stable when status names change.
