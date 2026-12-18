@@ -20,8 +20,13 @@ pub(super) struct Plan {
 pub(super) fn plan(direct: bool, history: Vec<SlackMessage>, me: &str) -> Plan {
     let in_window = history
         .iter()
-        .map(|message| message.ts.clone())
-        .collect::<HashSet<_>>();
+        .any(|message| message.broadcast_parent().is_some())
+        .then(|| {
+            history
+                .iter()
+                .map(|message| message.ts.clone())
+                .collect::<HashSet<_>>()
+        });
     let mut seen_threads: HashSet<String> = HashSet::new();
     let mut plan = Plan::default();
     let mut read_thread = |parent: &str| {
@@ -35,7 +40,10 @@ pub(super) fn plan(direct: bool, history: Vec<SlackMessage>, me: &str) -> Plan {
         let is_broadcast = if let Some(parent) = message.broadcast_parent() {
             // A parent in the window decides for its thread; an older one has
             // to be read to tell.
-            if !in_window.contains(parent) {
+            if !in_window
+                .as_ref()
+                .is_some_and(|timestamps| timestamps.contains(parent))
+            {
                 read_thread(parent);
             }
             true
@@ -74,11 +82,17 @@ pub(super) fn dm_roots(
     for message in top_level {
         let mine = message.user.as_deref() == Some(me);
         let unlinked = !names_work(&message, projects);
-        if mine && unlinked && !open.is_empty() {
-            for &index in &open {
+        if mine
+            && unlinked
+            && let Some((&last, rest)) = open.split_last()
+        {
+            for &index in rest {
                 if let Some(root) = roots.get_mut(index) {
                     root.push(message.clone());
                 }
+            }
+            if let Some(root) = roots.get_mut(last) {
+                root.push(message);
             }
             open.clear();
             continue;
