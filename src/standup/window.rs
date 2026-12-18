@@ -70,7 +70,9 @@ impl MeetingSchedule {
 impl MeetingWindow {
     /// Whether a draft made at `drafted_at` was for a meeting before the one
     /// this window is for. Drafts for the same meeting report from the same
-    /// preceding meeting, however often the user drafts again.
+    /// preceding meeting, however often the user drafts again. Both are
+    /// placed by `schedule` as it is now, so after a change of schedule an
+    /// earlier draft can count as one for the same meeting.
     ///
     /// # Errors
     ///

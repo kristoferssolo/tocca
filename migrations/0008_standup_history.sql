@@ -1,6 +1,6 @@
 -- Every standup the user saved, and what each one reported as done, so a
 -- later draft does not report it again. A draft that is not saved yet has no
--- text, and a later draft replaces it.
+-- text, and is dropped a day later.
 CREATE TABLE standups (
     id INTEGER PRIMARY KEY NOT NULL,
     drafted_at TEXT NOT NULL,

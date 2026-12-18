@@ -5,7 +5,12 @@ use crate::{
         time::{format_timestamp, parse_timestamp},
     },
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
+
+/// How long a draft that was never saved is kept. Until then it can still be
+/// saved with what it reported, from a window that shows it after another
+/// draft was made.
+const UNSAVED_DRAFT_KEPT: SignedDuration = SignedDuration::from_hours(24);
 
 /// Something a saved standup reported as done
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,8 +58,8 @@ impl Store {
     }
 
     /// Record a draft made at `drafted_at` and the `evidence` of what it
-    /// reports as done, in place of the earlier drafts that were never saved.
-    /// A draft made later stays, as it may have been recorded first.
+    /// reports as done. Drafts that were never saved are dropped once they
+    /// are a day older than this one.
     ///
     /// # Errors
     ///
@@ -64,7 +69,10 @@ impl Store {
         drafted_at: Timestamp,
         evidence: impl IntoIterator<Item = &'a str>,
     ) -> Result<StandupId> {
-        let drafted_at = format_timestamp(drafted_at);
+        let stale_at = drafted_at
+            .checked_sub(UNSAVED_DRAFT_KEPT)
+            .unwrap_or(Timestamp::MIN);
+        let (drafted_at, stale_at) = (format_timestamp(drafted_at), format_timestamp(stale_at));
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let id = sqlx::query_scalar!(
             r#"
@@ -79,7 +87,7 @@ impl Store {
         )
         .fetch_one(&mut *tx)
         .await?;
-        // Deleting after the insert keeps a replaced draft's id from being
+        // Deleting after the insert keeps a dropped draft's id from being
         // handed out again while a client may still hold it.
         sqlx::query!(
             r#"
@@ -87,11 +95,9 @@ impl Store {
                 standups
             WHERE
                 saved_at IS NULL
-                AND id <> ?1
-                AND drafted_at <= ?2
+                AND drafted_at <= ?1
             "#,
-            id,
-            drafted_at,
+            stale_at,
         )
         .execute(&mut *tx)
         .await?;
@@ -114,8 +120,8 @@ impl Store {
     }
 
     /// Save `text` as the standup drafted as `id`, keeping the ones saved
-    /// before. A draft that a newer one replaced is saved as a standup of
-    /// its own, without what it reported.
+    /// before. A draft dropped for its age is saved as a standup of its
+    /// own, without what it reported.
     ///
     /// # Errors
     ///
@@ -305,9 +311,9 @@ mod tests {
                 .save_standup(saved, "1. Shipped the export", at("2026-12-10T07:30:00Z"))
                 .await
         );
-        let replaced = assert_ok!(
+        let dropped = assert_ok!(
             db.store
-                .record_standup_draft(at("2026-12-14T07:00:00Z"), [NOTE])
+                .record_standup_draft(at("2026-12-13T07:10:00Z"), [NOTE])
                 .await
         );
         let shown = assert_ok!(
@@ -315,7 +321,7 @@ mod tests {
                 .record_standup_draft(at("2026-12-14T07:10:00Z"), [NOTE])
                 .await
         );
-        assert_ne!(replaced, shown, "a client may still hold the replaced id");
+        assert_ne!(dropped, shown, "a client may still hold the dropped id");
 
         assert_ok_eq!(
             db.store.standup_reports().await,
@@ -324,20 +330,18 @@ mod tests {
                 evidence: MERGE.to_owned(),
             }]
         );
-        assert_eq!(unsaved(&db.store).await, 1, "a later draft replaces it");
+        assert_eq!(unsaved(&db.store).await, 1, "a day-old draft is dropped");
     }
 
     #[tokio::test]
-    async fn a_draft_that_finishes_late_leaves_the_newer_one_its_reports() {
+    async fn a_draft_keeps_its_reports_while_others_are_drafted() {
         let db = open_temp_store().await;
         let drafted_at = at("2026-12-14T07:10:00Z");
-        // Drafted again while the first request was still running
         let shown = assert_ok!(db.store.record_standup_draft(drafted_at, [MERGE]).await);
-        assert_ok!(
-            db.store
-                .record_standup_draft(at("2026-12-14T07:00:00Z"), [NOTE])
-                .await
-        );
+        // An earlier request that finished late, and a draft in another window
+        for other in ["2026-12-14T07:00:00Z", "2026-12-14T07:15:00Z"] {
+            assert_ok!(db.store.record_standup_draft(at(other), [NOTE]).await);
+        }
 
         let saved = assert_ok!(
             db.store
@@ -355,11 +359,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_replaced_draft_is_still_saved() {
+    async fn a_dropped_draft_is_still_saved() {
         let db = open_temp_store().await;
-        let replaced = assert_ok!(
+        let dropped = assert_ok!(
             db.store
-                .record_standup_draft(at("2026-12-14T07:00:00Z"), [])
+                .record_standup_draft(at("2026-12-13T07:00:00Z"), [MERGE])
                 .await
         );
         let shown = assert_ok!(
@@ -369,10 +373,11 @@ mod tests {
         );
         let saved = assert_ok!(
             db.store
-                .save_standup(replaced, "1. Shipped", at("2026-12-14T07:20:00Z"))
+                .save_standup(dropped, "1. Shipped", at("2026-12-14T07:20:00Z"))
                 .await
         );
         assert_ne!(saved.id, shown);
         assert_some_eq!(assert_ok!(db.store.load_standup().await), saved);
+        assert_ok_eq!(db.store.standup_reports().await, []);
     }
 }

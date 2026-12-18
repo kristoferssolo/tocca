@@ -1,7 +1,7 @@
 use crate::{
     domain::{Context, Thread, ThreadState, Turn},
     standup::{
-        context::{MyWork, awaited_detail, blocking_detail, finished, my_work},
+        context::{MyWork, Scope, awaited_detail, blocking_detail, my_work},
         references::{Redactor, ThreadReference, ticket_projects},
         reported::Reported,
         window::MeetingWindow,
@@ -75,10 +75,11 @@ pub fn build_input(
     let projects = ticket_projects(threads);
     let mut sorted = threads.iter().map(Borrow::borrow).collect::<Vec<_>>();
     sorted.sort_unstable_by_key(|thread| &thread.id);
+    let scope = Scope::new(&sorted, window, reported);
     let mut input = StandupInput::default();
     for thread in sorted {
         let mut redactor = Redactor::new(thread, &projects);
-        if add_thread(&mut input, thread, window, reported, &mut redactor) {
+        if add_thread(&mut input, thread, &scope, window, &mut redactor) {
             input.references.push(redactor.finish(thread));
         }
     }
@@ -88,14 +89,14 @@ pub fn build_input(
 fn add_thread(
     input: &mut StandupInput,
     thread: &Thread,
+    scope: &Scope<'_>,
     window: &MeetingWindow,
-    reported: &Reported,
     redactor: &mut Redactor<'_>,
 ) -> bool {
     if matches!(thread.state, ThreadState::Snoozed { .. }) {
         return false;
     }
-    let finished = finished(thread, window, reported);
+    let finished = scope.finished(thread);
     let has_finished = !finished.is_empty();
     if has_finished {
         let details = finished
@@ -274,8 +275,8 @@ mod tests {
         ThreadState::Settled { at: timestamp("2026-12-10T08:00:00Z") },
         [1, 0, 0, 0],
     )]
-    #[case::settled_at_previous_meeting(
-        StatusCategory::Done, Turn::Done,
+    #[case::settled_by_hand_at_previous_meeting(
+        StatusCategory::InProgress, Turn::Done,
         ThreadState::Settled { at: timestamp("2026-12-07T08:00:00Z") },
         [0, 0, 0, 0],
     )]

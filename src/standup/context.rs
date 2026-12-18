@@ -6,15 +6,15 @@ use crate::{
     standup::{reported::Reported, window::MeetingWindow},
 };
 use jiff::Timestamp;
+use std::collections::BTreeSet;
 
 /// Something a work item shows was finished
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finished {
     /// Identifies it across standups, whatever its title becomes
     pub evidence: String,
-    /// The ticket this merge finished, which closing later would not make
-    /// new work
-    pub covers: Option<String>,
+    /// The tickets it finished, which closing later would not make new work
+    pub covers: Vec<String>,
     pub detail: String,
 }
 
@@ -22,121 +22,123 @@ impl Finished {
     const fn new(evidence: String, detail: String) -> Self {
         Self {
             evidence,
-            covers: None,
+            covers: Vec::new(),
             detail,
         }
     }
 }
 
-/// What `thread` shows was finished in the reporting `window`, without what
-/// `reported` holds.
-///
-/// A merge is dated by its own time, whatever the state of the work item. A
-/// ticket, a closed or reviewed pull request, and Slack say when they last
-/// changed, not when the work was done, so they count only in an item settled
-/// since the window started, and only up to that time. An item settles again
-/// whenever the user dismisses it, so one whose tickets and pull requests all
-/// finished before the window, or were reported, shows nothing, whatever was
-/// said in Slack since.
-pub fn finished(thread: &Thread, window: &MeetingWindow, reported: &Reported) -> Vec<Finished> {
-    let (start, end) = (window.recent_start, window.recent_end);
-    let mut work = Work {
-        start,
-        reported,
-        found: Vec::new(),
-        is_older: false,
-    };
-    let pull_requests = || {
-        thread
-            .contexts
+/// Decides which finished work is new to the standup for one meeting
+pub struct Scope<'a> {
+    window: &'a MeetingWindow,
+    reported: &'a Reported,
+    /// The tickets that merged pull requests of the user name, in any work
+    /// item. The merge reports their work, and they often close much later.
+    merged: BTreeSet<&'a TicketKey>,
+}
+
+impl<'a> Scope<'a> {
+    pub fn new(threads: &[&'a Thread], window: &'a MeetingWindow, reported: &'a Reported) -> Self {
+        let merged = threads
             .iter()
+            .flat_map(|thread| &thread.contexts)
             .filter_map(|context| match &context.context {
-                Context::PullRequest(pr) => Some(pr),
+                Context::PullRequest(pr) if is_my_merge(pr) => pr.ticket.as_ref(),
                 _ => None,
             })
-    };
-    let merged = || pull_requests().filter(|pr| is_my_merge(pr));
-    for pr in merged() {
-        let mut merge = Finished::new(
-            pr_evidence(pr, "merged"),
-            format!("My pull request was merged: {}", pr.title),
-        );
-        merge.covers = pr.ticket.as_ref().map(ticket_evidence);
-        work.add(pr.merged_at.unwrap_or(pr.updated_at), end, merge);
+            .collect();
+        Self {
+            window,
+            reported,
+            merged,
+        }
     }
-    let settled_at = match thread.state {
-        ThreadState::Settled { at } if at > start => at,
-        _ => return work.found,
-    };
-    let until = settled_at.min(end);
-    for context in &thread.contexts {
-        match &context.context {
-            // The merge reports the work, and its ticket often closes much later
-            Context::Ticket(ticket)
-                if ticket.category == StatusCategory::Done
-                    && !merged().any(|pr| pr.ticket.as_ref() == Some(&ticket.key)) =>
-            {
-                let detail = format!(
-                    "Assigned ticket status is {}: {}",
-                    ticket.status, ticket.summary,
-                );
-                let done = Finished::new(ticket_evidence(&ticket.key), detail);
-                work.add(ticket.updated_at, until, done);
+
+    /// What `thread` shows was finished in the reporting window, without
+    /// what an earlier standup reported.
+    ///
+    /// Tickets and pull requests are dated by their own times, whatever the
+    /// state of the work item: an item settles again whenever the user
+    /// dismisses it, and can stay open long after its work is done. Only an
+    /// item without any such work is reported by the time it settled, with
+    /// what was said in Slack until then.
+    pub fn finished(&self, thread: &Thread) -> Vec<Finished> {
+        let (start, end) = (self.window.recent_start, self.window.recent_end);
+        let mut found = Vec::new();
+        let mut has_other_work = false;
+        // `at` is when it was finished, unless another work item reports it
+        let mut sort = |at: Option<Timestamp>, finished: Finished| {
+            if at.is_some_and(|at| start < at && at <= end) && self.is_new(&finished) {
+                found.push(finished);
+            } else {
+                has_other_work = true;
             }
-            Context::PullRequest(pr) => {
-                if let Some(done) = closed_or_reviewed(pr) {
-                    work.add(pr.updated_at, until, done);
+        };
+        let tickets = || {
+            thread
+                .contexts
+                .iter()
+                .filter_map(|context| match &context.context {
+                    Context::Ticket(ticket) => Some(ticket),
+                    _ => None,
+                })
+        };
+        for context in &thread.contexts {
+            match &context.context {
+                Context::PullRequest(pr) if is_my_merge(pr) => {
+                    let mut merge = Finished::new(
+                        pr_evidence(pr, "merged"),
+                        format!("My pull request was merged: {}", pr.title),
+                    );
+                    merge.covers = pr.ticket.iter().map(ticket_evidence).collect();
+                    sort(pr.merged_at.or(Some(pr.updated_at)), merge);
                 }
+                Context::PullRequest(pr) => {
+                    if let Some(done) = closed_or_reviewed(pr) {
+                        sort(Some(pr.updated_at), done);
+                    }
+                }
+                Context::Ticket(ticket) if ticket.category == StatusCategory::Done => {
+                    let detail = format!(
+                        "Assigned ticket status is {}: {}",
+                        ticket.status, ticket.summary,
+                    );
+                    let at = (!self.merged.contains(&ticket.key)).then_some(ticket.updated_at);
+                    sort(at, Finished::new(ticket_evidence(&ticket.key), detail));
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
-    if work.found.is_empty() && work.is_older {
-        return work.found;
-    }
-    for context in &thread.contexts {
-        if let Context::Slack(slack) = &context.context
-            && let Some(said) = said_in_slack(slack, start, until)
-            && work.is_new(&said)
-        {
-            work.found.push(said);
+        let settled_at = match thread.state {
+            ThreadState::Settled { at } if start < at && at <= end => at,
+            _ => return found,
+        };
+        if found.is_empty() && has_other_work {
+            return found;
         }
+        for context in &thread.contexts {
+            if let Context::Slack(slack) = &context.context
+                && let Some(said) = said_in_slack(slack, start, settled_at)
+                && self.is_new(&said)
+            {
+                found.push(said);
+            }
+        }
+        let mut settled = Finished::new(
+            format!("settled:{}", thread.id.as_str()),
+            "Thread marked settled".to_owned(),
+        );
+        if found.is_empty() && self.is_new(&settled) {
+            settled.covers = tickets()
+                .map(|ticket| ticket_evidence(&ticket.key))
+                .collect();
+            found.push(settled);
+        }
+        found
     }
-    let settled = Finished::new(
-        format!("settled:{}", thread.id.as_str()),
-        "Thread marked settled".to_owned(),
-    );
-    if work.found.is_empty() && settled_at <= end && work.is_new(&settled) {
-        work.found.push(settled);
-    }
-    work.found
-}
 
-/// The tickets and pull requests of one work item, sorted into what the
-/// window reports and what an earlier standup covered
-struct Work<'a> {
-    start: Timestamp,
-    reported: &'a Reported,
-    found: Vec<Finished>,
-    is_older: bool,
-}
-
-impl Work<'_> {
     fn is_new(&self, finished: &Finished) -> bool {
         !self.reported.contains(&finished.evidence)
-    }
-
-    /// Sorts something finished at `at`. After `until` it belongs to a later
-    /// standup.
-    fn add(&mut self, at: Timestamp, until: Timestamp, finished: Finished) {
-        if at > until {
-            return;
-        }
-        if at > self.start && self.is_new(&finished) {
-            self.found.push(finished);
-        } else {
-            self.is_older = true;
-        }
     }
 }
 
@@ -296,22 +298,29 @@ mod tests {
         ThreadState::Settled { at: timestamp(at) }
     }
 
-    fn found(contexts: Vec<Context>, state: ThreadState, reported: &Reported) -> Vec<Finished> {
-        let thread = builders::thread(
-            ThreadId::for_ticket(&key("APP-8")),
-            "APP-8 Export",
-            None,
-            contexts.into_iter().map(builders::theirs).collect(),
-            state,
-        );
-        let window = MeetingWindow {
+    fn window() -> MeetingWindow {
+        MeetingWindow {
             previous: timestamp(START),
             next: timestamp(CUTOFF),
             recent_start: timestamp(START),
             recent_end: timestamp(CUTOFF),
             now: timestamp(CUTOFF),
-        };
-        finished(&thread, &window, reported)
+        }
+    }
+
+    fn item(contexts: Vec<Context>, state: ThreadState) -> Thread {
+        builders::thread(
+            ThreadId::for_ticket(&key("APP-8")),
+            "APP-8 Export",
+            None,
+            contexts.into_iter().map(builders::theirs).collect(),
+            state,
+        )
+    }
+
+    fn found(contexts: Vec<Context>, state: ThreadState, reported: &Reported) -> Vec<Finished> {
+        let thread = item(contexts, state);
+        Scope::new(&[&thread], &window(), reported).finished(&thread)
     }
 
     fn details(contexts: Vec<Context>, state: ThreadState) -> Vec<String> {
@@ -399,10 +408,6 @@ mod tests {
         "2026-12-07T11:00:00Z",
         "I wrote in Slack: I retried the import successfully."
     )]
-    #[case::own_reply_when_dismissed_after_the_cutoff(
-        AFTER,
-        "I wrote in Slack: I retried the import successfully."
-    )]
     #[case::nothing_since_the_reporting_start("2026-12-07T09:00:00Z", "Thread marked settled")]
     fn reports_who_supplied_the_latest_relevant_update(
         conversation: Context,
@@ -448,7 +453,15 @@ mod tests {
         vec![ticket("APP-8", StatusCategory::Done, BEFORE)], settled(DURING), &[],
     )]
     #[case::ticket_done_in_an_open_item(
-        vec![ticket("APP-8", StatusCategory::Done, DURING)], ThreadState::Waiting, &[],
+        vec![ticket("APP-8", StatusCategory::Done, DURING)], ThreadState::Waiting, &[TICKET_DONE],
+    )]
+    #[case::ticket_done_after_its_item_settled(
+        vec![ticket("APP-8", StatusCategory::Done, DURING)], settled(BEFORE), &[TICKET_DONE],
+    )]
+    #[case::ticket_done_after_the_merge_of_another_settled_the_item(
+        vec![merged(42, BEFORE), ticket("APP-9", StatusCategory::Done, DURING)],
+        settled(BEFORE),
+        &[TICKET_DONE],
     )]
     #[case::reviewed_in_the_window(
         vec![reviewed(DURING)],
@@ -470,6 +483,40 @@ mod tests {
         #[case] expected: &[&str],
     ) {
         assert_eq!(details(contexts, state), expected);
+    }
+
+    #[rstest]
+    fn a_conversation_dismissed_after_the_cutoff_waits_for_the_next_standup(conversation: Context) {
+        assert_eq!(
+            details(vec![conversation], settled(AFTER)),
+            Vec::<String>::new()
+        );
+    }
+
+    #[rstest]
+    fn a_merge_reports_its_ticket_from_another_work_item() {
+        let merge = item(vec![merged(42, DURING)], settled(DURING));
+        let mut closed = item(
+            vec![ticket("APP-8", StatusCategory::Done, DURING)],
+            settled(DURING),
+        );
+        closed.id = ThreadId::for_ticket(&key("APP-9"));
+        let (window, reported) = (window(), Reported::default());
+        let scope = Scope::new(&[&merge, &closed], &window, &reported);
+        assert_eq!(scope.finished(&merge).len(), 1);
+        assert_eq!(scope.finished(&closed), []);
+    }
+
+    #[rstest]
+    fn an_item_reported_as_settled_covers_its_ticket_closing_later() {
+        let open = vec![ticket("APP-8", StatusCategory::InProgress, BEFORE)];
+        let first = found(open, settled(DURING), &Reported::default());
+        let reported = first
+            .into_iter()
+            .flat_map(|finished| finished.covers)
+            .collect::<Reported>();
+        let closed = vec![ticket("APP-8", StatusCategory::Done, DURING)];
+        assert_eq!(found(closed, settled(DURING), &reported), []);
     }
 
     #[rstest]
@@ -499,8 +546,11 @@ mod tests {
         );
         let reported = first
             .into_iter()
-            .flat_map(|finished| [Some(finished.evidence), finished.covers])
-            .flatten()
+            .flat_map(|finished| {
+                let mut evidence = finished.covers;
+                evidence.push(finished.evidence);
+                evidence
+            })
             .collect::<Reported>();
 
         let mut renamed = merged(42, DURING);
