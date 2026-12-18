@@ -219,15 +219,19 @@ pub fn outline_threads(listing: Listing<'_>) -> Vec<Arc<Thread>> {
         found.sort_by_key(|thread| Reverse(thread.updated_at));
         found
     };
-    let mut shown: Vec<Arc<Thread>> = match query {
-        Some(query) => newest_first(&|thread| query.matches(thread)),
+    match query {
+        Some(query) => {
+            newest_first(&|thread| (!unread_only || kept(thread)) && query.matches(thread))
+        }
         None if section == Section::Unread => newest_first(&kept),
+        None if unread_only => groups
+            .section(section)
+            .iter()
+            .filter(|thread| kept(thread))
+            .cloned()
+            .collect(),
         None => groups.section(section).to_vec(),
-    };
-    if unread_only {
-        shown.retain(|thread| kept(thread));
     }
-    shown
 }
 
 /// Settled items listed when the shelf opens, and how many more each Show
