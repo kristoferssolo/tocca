@@ -27,20 +27,26 @@ const SOURCE_ID: &str = "attention-source";
 pub fn ReadingPane() -> Element {
     let state = use_context::<AppState>();
     let request = use_memo(move || state.attention.selected_request());
+    let related = use_memo(move || {
+        let Some(selected) = request() else {
+            return Vec::new();
+        };
+        state
+            .attention
+            .requests
+            .read()
+            .iter()
+            .filter(|other| other.thread.id == selected.thread.id && other.id != selected.id)
+            .cloned()
+            .collect::<Vec<_>>()
+    });
     let Some(request) = request() else {
         return rsx! {};
     };
     let reading = (state.attention.reading)();
     let focus_id = request.id.clone();
     let press_id = request.id.clone();
-    let related = state
-        .attention
-        .requests
-        .read()
-        .iter()
-        .filter(|other| other.thread.id == request.thread.id && other.id != request.id)
-        .cloned()
-        .collect::<Vec<_>>();
+    let related = related();
     rsx! {
         div {
             id: PANE_ID,
