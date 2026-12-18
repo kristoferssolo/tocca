@@ -1,7 +1,10 @@
 use crate::{
     config::{
-        AutoSettleConfig, Config, ConfigError, GitHubConfig, JiraConfig, SlackConfig,
-        StandupConfig, default_database_path, home_dir,
+        AutoSettleConfig, GitHubConfig, JiraConfig, SlackConfig, StandupConfig,
+        file::{
+            Checks,
+            validate::{http_url, is_email, is_slack_id, nonblank, positive_days, resolve_path},
+        },
     },
     domain::TicketKey,
     engine::WorkflowConfig,
@@ -12,182 +15,15 @@ use jiff::{
     tz::TimeZone,
 };
 use serde::Deserialize;
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    time::Duration,
-};
-use toml::de::Deserializer;
-use url::Url;
+use std::{collections::HashSet, path::PathBuf};
 
 const JIRA_DONE_DAYS: u32 = 14;
 const GITHUB_MERGED_DAYS: u32 = 14;
 const SLACK_LOOKBACK_DAYS: u32 = 7;
-const POLL_INTERVAL_SECONDS: u64 = 300;
-const MISSING: &str = "required setting is missing";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct FileConfig {
-    jira: Option<Jira>,
-    github: Option<GitHub>,
-    slack: Option<Slack>,
-    poll_interval_seconds: Option<u64>,
-    database_path: Option<String>,
-    #[serde(default)]
-    mention_names: Vec<String>,
-    #[serde(default)]
-    workflow: Workflow,
-    #[serde(default)]
-    auto_settle: AutoSettle,
-    #[serde(default)]
-    standup: Standup,
-}
-
-/// Collects field errors so that validation reports every problem at once
-pub(super) struct Checks<'a> {
-    path: &'a Path,
-    errors: Vec<ConfigError>,
-}
-
-impl<'a> Checks<'a> {
-    const fn new(path: &'a Path) -> Self {
-        Self {
-            path,
-            errors: Vec::new(),
-        }
-    }
-
-    /// Keeps the error of `result`, if any, and passes its value on
-    fn take<T>(&mut self, result: Result<T, ConfigError>) -> Option<T> {
-        result.map_err(|error| self.errors.push(error)).ok()
-    }
-
-    fn invalid(&mut self, field: &str, reason: &'static str) {
-        self.errors.push(invalid(self.path, field, reason));
-    }
-
-    /// The value of a required setting, or an error when it is missing
-    fn required(&mut self, field: &str, value: Option<String>) -> Option<String> {
-        if value.is_none() {
-            self.invalid(field, MISSING);
-        }
-        value
-    }
-}
-
-impl FileConfig {
-    pub(super) fn parse(path: &Path, input: &str) -> Result<Self, ConfigError> {
-        let decoder = Deserializer::parse(input).map_err(|error| {
-            let start = error.span().map_or(0, |span| span.start);
-            let prefix = input.get(..input.floor_char_boundary(start)).unwrap_or("");
-            ConfigError::Syntax {
-                path: path.to_owned(),
-                line: prefix.split('\n').count(),
-            }
-        })?;
-        serde_path_to_error::deserialize(decoder).map_err(|error| {
-            // TOML diagnostics can include raw values and whole source lines.
-            let field = error.path().to_string();
-            let field = field.trim_matches('.');
-            let field = if field.is_empty() { "config" } else { field };
-            let reason = if error.inner().message().starts_with("unknown field ") {
-                "unknown setting"
-            } else {
-                "invalid type or value"
-            };
-            invalid(path, field, reason)
-        })
-    }
-
-    /// The validated config, or the first problem in file order
-    pub(super) fn validate(self, path: &Path) -> Result<Config, ConfigError> {
-        self.check(path).map_err(|errors| {
-            errors
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| invalid(path, "config", "invalid type or value"))
-        })
-    }
-
-    /// The validated config, or every problem in file order
-    pub(super) fn check(self, path: &Path) -> Result<Config, Vec<ConfigError>> {
-        let mut checks = Checks::new(path);
-        let config = self.check_with(&mut checks);
-        match config {
-            Some(config) if checks.errors.is_empty() => Ok(config),
-            _ => Err(checks.errors),
-        }
-    }
-
-    fn check_with(self, checks: &mut Checks<'_>) -> Option<Config> {
-        let path = checks.path;
-        let poll_seconds = self.poll_interval_seconds.unwrap_or(POLL_INTERVAL_SECONDS);
-        if poll_seconds == 0 {
-            checks.invalid("poll_interval_seconds", "must be positive");
-        }
-        let database_path = checks.take(
-            self.database_path
-                .map_or_else(default_database_path, |value| {
-                    resolve_path(path, "database_path", &value)
-                }),
-        );
-        let jira = required_table(checks, "jira", self.jira).and_then(|jira| jira.check(checks));
-        let github =
-            required_table(checks, "github", self.github).and_then(|github| github.check(checks));
-        let slack =
-            required_table(checks, "slack", self.slack).and_then(|slack| slack.check(checks));
-        let workflow = self.workflow.check(checks);
-        let mention_names = github
-            .as_ref()
-            .and_then(|github| checks.take(mention_names(path, self.mention_names, &github.login)));
-        let standup = self.standup.check(checks);
-        let (workflow, staging_workflow) = workflow?;
-        Some(Config {
-            jira: jira?,
-            github: github?,
-            slack: slack?,
-            workflow,
-            staging_workflow,
-            auto_settle: self.auto_settle.into(),
-            poll_interval: Duration::from_secs(poll_seconds),
-            database_path: database_path?,
-            standup: standup?,
-            mention_names: mention_names?,
-        })
-    }
-}
-
-fn required_table<T>(checks: &mut Checks<'_>, field: &str, table: Option<T>) -> Option<T> {
-    if table.is_none() {
-        checks.invalid(field, MISSING);
-    }
-    table
-}
-
-/// The configured names without a leading `@`, then the GitHub login
-fn mention_names(
-    path: &Path,
-    configured: Vec<String>,
-    login: &str,
-) -> Result<Vec<String>, ConfigError> {
-    let mut names: Vec<String> = Vec::with_capacity(configured.len().saturating_add(1));
-    let configured = configured
-        .into_iter()
-        .map(|name| name.trim().trim_start_matches('@').to_owned());
-    for name in configured.chain([login.to_owned()]) {
-        nonblank(path, "mention_names", &name)?;
-        let lowercase = name.to_lowercase();
-        if !names.iter().any(|known| known.to_lowercase() == lowercase) {
-            names.push(name);
-        }
-    }
-    Ok(names)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Jira {
+pub(super) struct Jira {
     site_url: Option<String>,
     account_email: Option<String>,
     #[serde(default)]
@@ -196,7 +32,7 @@ struct Jira {
 }
 
 impl Jira {
-    fn check(self, checks: &mut Checks<'_>) -> Option<JiraConfig> {
+    pub(super) fn check(self, checks: &mut Checks<'_>) -> Option<JiraConfig> {
         let path = checks.path;
         let site_url = checks
             .required("jira.site_url", self.site_url)
@@ -237,16 +73,9 @@ impl Jira {
     }
 }
 
-fn is_email(value: &str) -> bool {
-    value.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && !domain.is_empty() && !domain.contains('@')
-    }) && !value.contains(char::is_whitespace)
-        && !value.contains(char::is_control)
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GitHub {
+pub(super) struct GitHub {
     api_base: Option<String>,
     organization: Option<String>,
     login: Option<String>,
@@ -254,7 +83,7 @@ struct GitHub {
 }
 
 impl GitHub {
-    fn check(self, checks: &mut Checks<'_>) -> Option<GitHubConfig> {
+    pub(super) fn check(self, checks: &mut Checks<'_>) -> Option<GitHubConfig> {
         let path = checks.path;
         let api_base = checks
             .take(http_url(
@@ -299,7 +128,7 @@ impl GitHub {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Slack {
+pub(super) struct Slack {
     api_base: Option<String>,
     user_id: Option<String>,
     review_channel_id: Option<String>,
@@ -309,7 +138,7 @@ struct Slack {
 }
 
 impl Slack {
-    fn check(self, checks: &mut Checks<'_>) -> Option<SlackConfig> {
+    pub(super) fn check(self, checks: &mut Checks<'_>) -> Option<SlackConfig> {
         let path = checks.path;
         let api_base = checks.take(http_url(
             path,
@@ -368,7 +197,7 @@ impl Slack {
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Workflow {
+pub(super) struct Workflow {
     review_status: Option<String>,
     after_merge_status: Option<String>,
     start_status: Option<String>,
@@ -377,7 +206,7 @@ struct Workflow {
 }
 
 impl Workflow {
-    fn check(self, checks: &mut Checks<'_>) -> Option<(WorkflowConfig, Option<String>)> {
+    pub(super) fn check(self, checks: &mut Checks<'_>) -> Option<(WorkflowConfig, Option<String>)> {
         let defaults = WorkflowConfig::default();
         let review_status = status(
             checks,
@@ -426,7 +255,7 @@ fn status(
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AutoSettle {
+pub(super) struct AutoSettle {
     on_merge: Option<bool>,
 }
 
@@ -441,7 +270,7 @@ impl From<AutoSettle> for AutoSettleConfig {
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Standup {
+pub(super) struct Standup {
     weekdays: Option<Vec<Day>>,
     local_time: Option<String>,
     time_zone: Option<String>,
@@ -455,7 +284,7 @@ struct Standup {
 }
 
 impl Standup {
-    fn check(self, checks: &mut Checks<'_>) -> Option<StandupConfig> {
+    pub(super) fn check(self, checks: &mut Checks<'_>) -> Option<StandupConfig> {
         let path = checks.path;
         let weekdays = self.weekdays.map_or_else(
             || vec![Weekday::Monday, Weekday::Thursday],
@@ -557,80 +386,5 @@ impl From<Day> for Weekday {
             Day::Saturday => Self::Saturday,
             Day::Sunday => Self::Sunday,
         }
-    }
-}
-
-fn http_url(path: &Path, field: &str, value: &str) -> Result<Url, ConfigError> {
-    let error = || {
-        invalid(
-            path,
-            field,
-            "expected an absolute HTTP(S) URL without credentials, query, or fragment",
-        )
-    };
-    let (scheme, address) = value.split_once("://").ok_or_else(error)?;
-    let url = Url::parse(value).map_err(|_| error())?;
-    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        || address.starts_with('/')
-        || value.contains('\\')
-        || value.contains(|c: char| c.is_whitespace() || c.is_control())
-        || !url.has_host()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(error());
-    }
-    Ok(url)
-}
-
-fn is_slack_id(id: &str, prefixes: [char; 2]) -> bool {
-    id.strip_prefix(prefixes).is_some_and(|suffix| {
-        !suffix.is_empty()
-            && suffix
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-    })
-}
-
-fn positive_days(path: &Path, field: &str, days: u32) -> Result<u32, ConfigError> {
-    if days == 0 {
-        return Err(invalid(path, field, "must be positive"));
-    }
-    Ok(days)
-}
-
-fn nonblank(path: &Path, field: &str, value: &str) -> Result<(), ConfigError> {
-    if value.trim().is_empty() || value.contains(char::is_control) {
-        return Err(invalid(
-            path,
-            field,
-            "expected nonblank text without control characters",
-        ));
-    }
-    Ok(())
-}
-
-fn resolve_path(config: &Path, field: &'static str, value: &str) -> Result<PathBuf, ConfigError> {
-    nonblank(config, field, value)?;
-    if value == "~" {
-        return home_dir(field);
-    }
-    if let Some(relative) = value.strip_prefix("~/") {
-        return Ok(home_dir(field)?.join(relative.trim_start_matches('/')));
-    }
-    let path = PathBuf::from(value);
-    if path.is_absolute() {
-        return Ok(path);
-    }
-    Ok(config.parent().unwrap_or_else(|| Path::new("")).join(path))
-}
-
-fn invalid(path: &Path, field: &str, reason: &'static str) -> ConfigError {
-    ConfigError::Field {
-        path: path.to_owned(),
-        field: field.to_owned(),
-        reason,
     }
 }
