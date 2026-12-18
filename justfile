@@ -47,11 +47,9 @@ fmt-check:
     cargo +{{ rustfmt_toolchain }} fmt --all -- --check
     {{ sqlx_fmt }} --check
     oxfmt --check
-    status=0
-    while IFS= read -r -d '' file; do
-        diff --unified "$file" <(dx fmt --file - < "$file") || status=1
-    done < <(git ls-files -z --cached --others --exclude-standard '*.rs')
-    exit "$status"
+    jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+    git ls-files -z --cached --others --exclude-standard '*.rs' \
+        | xargs -0 -n 1 -P "$jobs" bash -c 'diff --unified "$1" <(dx fmt --file - < "$1")' _
 
 # Lint JavaScript and TypeScript
 [group("checks")]
@@ -69,15 +67,25 @@ css:
 # the server, so each side is linted with its own features.
 # Lint the desktop client and the server
 [group("checks")]
-clippy:
+clippy: clippy-desktop clippy-server
+
+# Lint the desktop client
+[group("checks")]
+clippy-desktop:
     cargo clippy --all-targets -- --deny warnings
+
+# Lint the server
+[group("checks")]
+clippy-server:
     cargo clippy --all-targets --no-default-features --features server -- --deny warnings
 
 # The server build compiles every module, including the server-only ones.
+# `--lib --tests` skips building the binary target (CLI tests live in `tocca::cli`),
+# avoiding a second compilation of the library crate on every test run.
 # Run the test suite
 [group("checks")]
 test *ARGS:
-    cargo nextest run --no-default-features --features server --no-tests=warn {{ ARGS }}
+    cargo nextest run --lib --tests --no-default-features --features server --no-tests=warn {{ ARGS }}
 
 # Build documentation, including private items
 [group("checks")]

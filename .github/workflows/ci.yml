@@ -25,66 +25,144 @@ jobs:
       matrix:
         include:
           - recipe: fmt-check
-            tools: just aqua:oxc-project/oxc/oxfmt cargo:dioxus-cli cargo:sleek cargo:sqrub
+            tools: cargo-binstall just aqua:oxc-project/oxc/oxfmt cargo:dioxus-cli cargo:sleek cargo:sqrub
+            rust_env: true
           - recipe: lint
             tools: just aqua:oxc-project/oxc/oxlint
           # `asset!` reads the generated assets/tailwind.css at compile time,
           # so every recipe that compiles the crate runs `just css` first.
-          - recipe: clippy
+          - recipe: clippy-desktop
             tools: just aqua:tailwindlabs/tailwindcss
             build: true
             desktop: true
+            cache_key: clippy-desktop
+          - recipe: clippy-server
+            tools: just aqua:tailwindlabs/tailwindcss
+            build: true
+            cache_key: server-check
           - recipe: test
             tools: just aqua:tailwindlabs/tailwindcss cargo-nextest
             build: true
+            cache_key: test
           - recipe: doc
             tools: just aqua:tailwindlabs/tailwindcss
             build: true
             desktop: true
+            lockfile: true
+            cache_key: doc
           - recipe: prepare-check
-            tools: just aqua:tailwindlabs/tailwindcss cargo:sqlx-cli
+            tools: cargo-binstall just aqua:tailwindlabs/tailwindcss cargo:sqlx-cli
             build: true
+            cache_key: server-check
           - recipe: audit
-            tools: just cargo:cargo-audit
+            tools: cargo-binstall just cargo:cargo-audit
+            rust_env: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-      # The default desktop feature builds the WebKitGTK webview on Linux.
-      - name: Install desktop build dependencies
-        if: matrix.desktop
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes libwebkit2gtk-4.1-dev libxdo-dev
-      - name: Install Rust toolchain from rust-toolchain.toml
+      - name: Resolve Rust toolchain
         id: toolchain
+        if: matrix.build || matrix.rust_env
+        env:
+          IS_BUILD: ${{ matrix.build || false }}
+        # Inside the checkout, rustup auto-installs every component and target
+        # in rust-toolchain.toml, so the runner's default is read from outside it.
         run: |
-          rustup toolchain install
-          toolchain="$(rustup show active-toolchain)"
-          echo "name=${toolchain%% *}" >> "$GITHUB_OUTPUT"
+          default_toolchain="$(cd "$RUNNER_TEMP" && { rustup default 2> /dev/null || rustup toolchain list; } | awk 'NR == 1 { print $1 }')"
+          host="$(cd "$RUNNER_TEMP" && RUSTUP_TOOLCHAIN="$default_toolchain" rustc -vV | sed -n 's/^host: //p')"
+          if [[ "$IS_BUILD" == "true" ]]; then
+            channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+            if [[ -z "$channel" ]]; then
+              echo "Could not read channel from rust-toolchain.toml" >&2
+              exit 1
+            fi
+            name="${channel}-${host}"
+          else
+            # Reuse the runner's preinstalled toolchain so rust-toolchain.toml
+            # does not trigger a full download on jobs that do not compile this crate.
+            name="$default_toolchain"
+          fi
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+          echo "host=${host}" >> "$GITHUB_OUTPUT"
+          echo "RUSTUP_TOOLCHAIN=${name}" >> "$GITHUB_ENV"
+      # Install only minimal + clippy (skipping rust-analyzer, llvm-tools, and wasm32)
+      # and cache the toolchain directory across build jobs.
+      - name: Cache Rust toolchain
+        id: rustup-cache
+        if: matrix.build
+        uses: actions/cache@v6
+        with:
+          path: ~/.rustup/toolchains/${{ steps.toolchain.outputs.name }}
+          key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.name }}-minimal-clippy
+      - name: Install minimal Rust toolchain
+        if: matrix.build && steps.rustup-cache.outputs.cache-hit != 'true'
+        env:
+          TOOLCHAIN_NAME: ${{ steps.toolchain.outputs.name }}
+        run: rustup toolchain install "$TOOLCHAIN_NAME" --profile minimal --component clippy --no-self-update
       - name: Install tools from mise.toml
         uses: jdx/mise-action@v5
-        env:
-          # mise builds cargo tools outside the checkout, where rust-toolchain.toml does not apply
-          RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.name }}
         with:
           # mise.lock uses lockfile version 5, which needs mise 2026.12 or later
           version: 2026.12.3
-          install_args: --locked cargo-binstall ${{ matrix.tools }}
+          install_args: --locked ${{ matrix.tools }}
           # The default key ignores rust-toolchain.toml, so a toolchain bump would reuse tools built with the old one
-          cache_key: "{{default}}-rust-${{ steps.toolchain.outputs.name }}-${{ matrix.recipe }}"
-      - name: Install nightly rustfmt
+          cache_key: "{{default}}-rust-${{ steps.toolchain.outputs.name || 'none' }}"
+      - name: Resolve nightly rustfmt toolchain
+        id: rustfmt-toolchain
         if: matrix.recipe == 'fmt-check'
-        run: rustup toolchain install "$(just --evaluate rustfmt_toolchain)" --profile minimal --component rustfmt
+        env:
+          HOST: ${{ steps.toolchain.outputs.host }}
+        run: |
+          channel="$(just --evaluate rustfmt_toolchain)"
+          echo "name=${channel}-${HOST}" >> "$GITHUB_OUTPUT"
+      - name: Cache nightly rustfmt
+        id: rustfmt-cache
+        if: matrix.recipe == 'fmt-check'
+        uses: actions/cache@v6
+        with:
+          path: ~/.rustup/toolchains/${{ steps.rustfmt-toolchain.outputs.name }}
+          key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustfmt-toolchain.outputs.name }}-minimal-rustfmt
+      - name: Install nightly rustfmt
+        if: matrix.recipe == 'fmt-check' && steps.rustfmt-cache.outputs.cache-hit != 'true'
+        env:
+          TOOLCHAIN_NAME: ${{ steps.rustfmt-toolchain.outputs.name }}
+        run: rustup toolchain install "$TOOLCHAIN_NAME" --profile minimal --component rustfmt --no-self-update
       - name: Populate target directory from cache
+        id: rust-cache
         if: matrix.build
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.recipe }}
+          key: ${{ matrix.cache_key }}
           cache-bin: false
+      # The default desktop feature builds the WebKitGTK webview on Linux.
+      # Clippy and rustdoc never link the binary, so apt is skipped on an exact
+      # cache hit when the WebKitGTK build script output was restored. rust-cache
+      # can save a pruned target directory under the exact key, hence the check.
+      - name: Install desktop build dependencies
+        if: matrix.desktop
+        env:
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        # Cargo's build-dir layout keeps a build script's output in
+        # build/<crate>/<hash>/run/stdout, and the older one in build/<crate>-<hash>/output.
+        run: |
+          marker="$(find target/debug/build -path '*/webkit2gtk-sys[-/]*' \( -name output -o -path '*/run/stdout' \) -print -quit 2> /dev/null || true)"
+          if [[ "$CACHE_HIT" == "true" && -n "$marker" ]]; then
+            echo "Dependency cache already holds the WebKitGTK build script output"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev
       - name: Verify Cargo.lock is up to date
-        run: cargo fetch --locked
+        if: matrix.lockfile
+        env:
+          HOST: ${{ steps.toolchain.outputs.host }}
+        run: cargo fetch --locked --target "$HOST"
       - name: Compile tailwind.css
         if: matrix.build
         run: just css
       - name: Run just ${{ matrix.recipe }}
+        env:
+          # Test cases wait on SQLite, localhost HTTP, and child processes,
+          # so oversubscribing 2x keeps both runner vCPUs busy.
+          NEXTEST_TEST_THREADS: "4"
         run: just ${{ matrix.recipe }}
