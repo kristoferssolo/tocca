@@ -21,6 +21,7 @@ use crate::{
 };
 use std::{
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 use thiserror::Error;
@@ -164,12 +165,17 @@ fn message(error: &impl ToString) -> FieldError {
 }
 
 fn time_zones() -> Vec<String> {
-    let mut names = jiff::tz::db()
-        .available()
-        .map(|name| name.to_string())
-        .collect::<Vec<_>>();
-    names.sort_unstable();
-    names
+    static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            let mut names = jiff::tz::db()
+                .available()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>();
+            names.sort_unstable();
+            names
+        })
+        .clone()
 }
 
 /// Whether each source's token is in `store`, without passing any on
