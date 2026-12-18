@@ -68,7 +68,7 @@ default = ["desktop"]
 # The desktop app runs its server functions in its own process, so it includes
 # the server code. `dioxus/fullstack` is enabled through `server` rather than
 # named here, which keeps `dx` from building and starting a separate server
-# binary for desktop. See "Architecture" in README.md.
+# binary for desktop. See docs/architecture.md.
 desktop = ["dioxus/desktop", "server"]
 # The browser and mobile clients reach the server functions over HTTP.
 web = ["dioxus/fullstack", "dioxus/web"]
