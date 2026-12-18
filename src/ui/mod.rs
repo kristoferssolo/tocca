@@ -33,7 +33,7 @@ use crate::{
         snooze::presets::{self, SnoozePreset},
         standup::{Standup, StandupState, use_standup_state},
         title_bar::TitleBar,
-        view::{Groups, HandUnread, Phase, Replay, SearchQuery, Section, Shelf, Toast},
+        view::{Groups, HandUnread, Phase, Replay, SearchQuery, Section, Shelf, Toast, Undo},
     },
 };
 use dioxus::{core::spawn_forever, prelude::*};
@@ -92,7 +92,7 @@ const REVEAL_AFTER_RENDER_SCRIPT: &str = "const [id, block] = await dioxus.recv(
 /// Waits as long as the Undo toast stays up. A webview timer works on every
 /// renderer, where a Rust timer would need a runtime per platform.
 const TOAST_TIMER_SCRIPT: &str =
-    "await new Promise((done) => setTimeout(done, 4000)); return true;";
+    "await new Promise((done) => setTimeout(done, 6000)); return true;";
 
 #[component]
 pub fn App() -> Element {
@@ -604,6 +604,23 @@ impl AppState {
         });
     }
 
+    /// Marks the source `context` done and offers Undo under `text`, with
+    /// what `returns` it.
+    fn done_with(mut self, context: String, text: String, returns: Option<&'static str>) {
+        if self.pending_status.peek().is_some() {
+            return;
+        }
+        self.pending_status.set(Some(context.clone()));
+        spawn_forever(async move {
+            let request = api::set_context_status(context.clone(), Some(ContextStatus::Done));
+            let done = self.finish(request.await);
+            self.pending_status.set(None);
+            if done {
+                self.offer_undo(text, returns, Undo::Source(context));
+            }
+        });
+    }
+
     /// Takes up item `id`. A failure stays on the item until the next try.
     fn start(mut self, id: ThreadId) {
         let next = self.shortcuts.take_successor(&id);
@@ -839,15 +856,18 @@ impl AppState {
             .iter()
             .find(|thread| thread.id == id)
             .map_or_else(|| "thread".to_owned(), |thread| thread.title.clone());
-        self.mark(api::settle(id.clone()), id, format!("Settled {title}"));
+        let text = format!("Settled {title}");
+        self.mark(api::settle(id.clone()), id, text, Some(view::ITEM_RETURNS));
     }
 
-    /// Runs a snooze or settle request and offers Undo once it succeeds.
+    /// Runs a snooze, wait, or settle request and offers Undo once it
+    /// succeeds, with what `returns` the item.
     fn mark(
-        mut self,
+        self,
         request: impl Future<Output = Result<Inbox, ServerFnError>> + 'static,
         id: ThreadId,
         text: String,
+        returns: Option<&'static str>,
     ) {
         let next = self.shortcuts.take_successor(&id);
         spawn_forever(async move {
@@ -857,17 +877,27 @@ impl AppState {
             if let Some(next) = next {
                 shortcuts::focus_successor(id.clone(), &next);
             }
-            let serial = self.toast.write().show(text, id);
+            self.offer_undo(text, returns, Undo::Item(id));
+        });
+    }
+
+    /// Shows the Undo toast for as long as it stays up.
+    fn offer_undo(mut self, text: String, returns: Option<&'static str>, undo: Undo) {
+        let serial = self.toast.write().show(text, returns, undo);
+        spawn_forever(async move {
             let _ = document::eval(TOAST_TIMER_SCRIPT).join::<bool>().await;
             self.toast.write().expire(serial);
         });
     }
 
-    /// Returns the thread behind the Undo toast to the inbox.
+    /// Takes back what the Undo toast offers: the item returns to the inbox,
+    /// or the source to what tocca makes of it.
     fn undo(mut self) {
-        let thread = self.toast.write().undo();
-        if let Some(id) = thread {
-            self.reopen(id);
+        let undo = self.toast.write().undo();
+        match undo {
+            Some(Undo::Item(id)) => self.reopen(id),
+            Some(Undo::Source(context)) => self.set_status(context, None),
+            None => {}
         }
     }
 

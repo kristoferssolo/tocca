@@ -3,7 +3,7 @@
 //! work item run as they do in the outline.
 
 use crate::{
-    domain::{ContextStatus, ThreadId},
+    domain::ThreadId,
     ui::{
         AppState,
         attention::{reading, requests::Request, selection::row_id},
@@ -82,7 +82,11 @@ impl AppState {
             Command::NextTab => self.step_related(request, on, true),
             Command::PreviousTab => self.step_related(request, on, false),
             Command::TabDone if request.kind.ends_with_source() => {
-                self.set_status(source.context.key(), Some(ContextStatus::Done));
+                self.done_with(
+                    source.context.key(),
+                    format!("Done: {}", request.summary()),
+                    view::source_returns(&source.context),
+                );
             }
             Command::TabDone => {}
             Command::OpenInBrowser => {

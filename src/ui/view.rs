@@ -2056,6 +2056,15 @@ impl<T: PartialEq> Replay<T> {
     }
 }
 
+/// What Undo on the toast takes back
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Undo {
+    /// Returns the work item to the inbox
+    Item(ThreadId),
+    /// Hands the source with this context key back to tocca
+    Source(String),
+}
+
 /// The Undo toast at the bottom of the window. A hidden toast keeps its text
 /// so it can fade out with it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -2063,17 +2072,20 @@ pub struct Toast {
     /// Counts toasts, so a timer started for an older one leaves a newer one up.
     pub serial: u64,
     pub text: String,
-    /// The thread that Undo returns to the inbox.
-    pub thread: Option<ThreadId>,
+    /// What brings back the work that was put away, when a rule says
+    pub returns: Option<&'static str>,
+    pub undo: Option<Undo>,
     pub visible: bool,
 }
 
 impl Toast {
-    /// Shows `text` for `thread` and returns the serial to [`Self::expire`] it with.
-    pub fn show(&mut self, text: String, thread: ThreadId) -> u64 {
+    /// Shows `text` and what `returns` the work, and returns the serial to
+    /// [`Self::expire`] it with.
+    pub fn show(&mut self, text: String, returns: Option<&'static str>, undo: Undo) -> u64 {
         self.serial = self.serial.wrapping_add(1);
         self.text = text;
-        self.thread = Some(thread);
+        self.returns = returns;
+        self.undo = Some(undo);
         self.visible = true;
         self.serial
     }
@@ -2085,13 +2097,35 @@ impl Toast {
         }
     }
 
-    /// Hides the toast and returns the thread to undo, if it is showing.
-    pub fn undo(&mut self) -> Option<ThreadId> {
+    /// Hides the toast and returns what to undo, if it is showing.
+    pub fn undo(&mut self) -> Option<Undo> {
         if !self.visible {
             return None;
         }
         self.visible = false;
-        self.thread.clone()
+        self.undo.clone()
+    }
+}
+
+/// What brings a whole work item back after the user is done with it
+pub const ITEM_RETURNS: &str = "Back when something new asks you";
+/// What ends a wait set by hand
+pub const WAIT_RETURNS: &str = "Back when someone replies or reviews";
+/// What ends a snooze
+pub const SNOOZE_RETURNS: &str = "Back at that time, whatever happens";
+
+/// What brings `context` back after the user marks it done. A note takes no
+/// such mark.
+#[must_use]
+pub const fn source_returns(context: &Context) -> Option<&'static str> {
+    match context {
+        Context::Slack(slack) => Some(match slack.kind {
+            ChannelKind::Channel => "Back when someone @mentions you there",
+            ChannelKind::DirectMessage | ChannelKind::Group => "Back when someone writes there",
+        }),
+        Context::PullRequest(_) => Some("Back when someone comments or its review changes"),
+        Context::Ticket(_) => Some("Back when someone comments or its status changes"),
+        Context::Note(_) => None,
     }
 }
 
@@ -2840,20 +2874,40 @@ mod tests {
         );
     }
 
+    /// The engine keeps a channel conversation quiet until a mention, and
+    /// lets any reply reopen a direct or group conversation.
+    #[rstest]
+    #[case::channel(ChannelKind::Channel, "Back when someone @mentions you there")]
+    #[case::direct_message(ChannelKind::DirectMessage, "Back when someone writes there")]
+    #[case::group(ChannelKind::Group, "Back when someone writes there")]
+    fn a_done_slack_source_says_what_brings_it_back(
+        #[case] kind: ChannelKind,
+        #[case] returns: &str,
+    ) {
+        let slack = fixtures::builders::slack("proj-payments", kind, Vec::new(), None);
+        assert_eq!(source_returns(&Context::Slack(slack)), Some(returns));
+    }
+
     #[test]
     fn toast_expires_matching_serial_and_undoes_once() {
         let one = ThreadId::for_note(&NoteId("1".to_owned()));
         let two = ThreadId::for_note(&NoteId("2".to_owned()));
         let mut toast = Toast::default();
-        let first = toast.show("Settled one".to_owned(), one);
-        let second = toast.show("Settled two".to_owned(), two.clone());
+        let first = toast.show("Done with one".to_owned(), None, Undo::Item(one));
+        let second = toast.show(
+            "Done with two".to_owned(),
+            Some(ITEM_RETURNS),
+            Undo::Item(two.clone()),
+        );
         toast.expire(first);
         assert!(toast.visible);
-        assert_eq!(toast.text, "Settled two");
-        assert_eq!(toast.undo(), Some(two.clone()));
+        assert_eq!(toast.text, "Done with two");
+        assert_eq!(toast.returns, Some(ITEM_RETURNS));
+        assert_eq!(toast.undo(), Some(Undo::Item(two)));
         assert_eq!(toast.undo(), None);
 
-        let third = toast.show("Snoozed until tomorrow".to_owned(), two);
+        let source = Undo::Source("slack:C1:1.0".to_owned());
+        let third = toast.show("Snoozed until tomorrow".to_owned(), None, source);
         toast.expire(second);
         assert!(toast.visible);
         toast.expire(third);

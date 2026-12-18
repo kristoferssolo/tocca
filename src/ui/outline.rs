@@ -1448,7 +1448,8 @@ fn ShelfList(shelf: Shelf, threads: Vec<Arc<Thread>>, settled_shown: Signal<usiz
     }
 }
 
-/// Offers Undo for a few seconds after a snooze or settle, above the shelf bar.
+/// Offers Undo for a few seconds after work is put away, above the shelf
+/// bar, and says what brings it back.
 #[component]
 fn UndoToast() -> Element {
     let state = use_context::<AppState>();
@@ -1458,7 +1459,12 @@ fn UndoToast() -> Element {
             class: "toast fixed right-4 bottom-14 z-10 max-[550px]:bottom-20 flex w-[min(360px,calc(100%-32px))] items-center gap-2 rounded-[10px] border border-control-hover bg-control px-2.5 py-2 shadow-[0_14px_32px_-18px_rgba(0,0,0,0.75)]",
             role: "status",
             "data-visible": toast.visible.then_some(""),
-            span { class: "min-w-0 flex-1 truncate", "{toast.text}" }
+            span { class: "flex min-w-0 flex-1 flex-col",
+                span { class: "truncate", "{toast.text}" }
+                if let Some(returns) = toast.returns {
+                    span { class: "truncate text-xs text-muted", "{returns}" }
+                }
+            }
             button {
                 r#type: "button",
                 class: "btn-text font-medium text-link hover:text-link",
