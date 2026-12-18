@@ -304,15 +304,17 @@ fn build_thread(
 
 /// The ticket the thread `id` is named after, or else the first one
 fn leading_ticket<'a>(id: &ThreadId, contexts: &[&'a Context]) -> Option<&'a Ticket> {
-    let tickets = || {
-        contexts.iter().filter_map(|context| match context {
-            Context::Ticket(ticket) => Some(ticket),
-            _ => None,
-        })
-    };
-    tickets()
-        .find(|ticket| id.as_str().strip_prefix("ticket:") == Some(ticket.key.as_str()))
-        .or_else(|| tickets().next())
+    let named = id.as_str().strip_prefix("ticket:");
+    let mut first = None;
+    for context in contexts {
+        if let Context::Ticket(ticket) = context {
+            if named == Some(ticket.key.as_str()) {
+                return Some(ticket);
+            }
+            first.get_or_insert(ticket);
+        }
+    }
+    first
 }
 
 fn lookup_context_state<'a>(

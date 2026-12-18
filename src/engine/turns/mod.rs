@@ -66,18 +66,14 @@ pub fn slack_turn(slack: &SlackThread) -> Turn {
         None => Turn::Done,
         Some(_) if slack.kind == ChannelKind::DirectMessage => Turn::New,
         Some(_) => {
-            let Some(last_mine) = slack.messages.iter().rposition(|message| message.from_me) else {
-                return Turn::New;
-            };
-            let after_mine = slack
-                .messages
-                .get(last_mine.saturating_add(1)..)
-                .unwrap_or_default();
-            if after_mine.iter().any(|message| message.mentions_me) {
-                Turn::New
-            } else {
-                Turn::Mine
+            let mut mentioned = false;
+            for message in slack.messages.iter().rev() {
+                if message.from_me {
+                    return if mentioned { Turn::New } else { Turn::Mine };
+                }
+                mentioned |= message.mentions_me;
             }
+            Turn::New
         }
     }
 }

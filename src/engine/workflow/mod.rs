@@ -49,7 +49,11 @@ impl WorkflowConfig {
 
 /// Ignores case, as choosing a Jira transition does
 fn same_status(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
 }
 
 #[derive(Default)]
