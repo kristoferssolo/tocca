@@ -9,7 +9,7 @@ use crate::config::{
     },
 };
 use serde::Deserialize;
-use std::{path::Path, time::Duration};
+use std::{ops::Range, path::Path, time::Duration};
 use toml::de::Deserializer;
 
 const POLL_INTERVAL_SECONDS: u64 = 300;
@@ -67,14 +67,8 @@ impl<'a> Checks<'a> {
 
 impl FileConfig {
     pub(super) fn parse(path: &Path, input: &str) -> Result<Self, ConfigError> {
-        let decoder = Deserializer::parse(input).map_err(|error| {
-            let start = error.span().map_or(0, |span| span.start);
-            let prefix = input.get(..input.floor_char_boundary(start)).unwrap_or("");
-            ConfigError::Syntax {
-                path: path.to_owned(),
-                line: prefix.split('\n').count(),
-            }
-        })?;
+        let decoder =
+            Deserializer::parse(input).map_err(|error| syntax_error(path, input, error.span()))?;
         serde_path_to_error::deserialize(decoder).map_err(|error| {
             // TOML diagnostics can include raw values and whole source lines.
             let field = error.path().to_string();
@@ -152,6 +146,16 @@ fn required_table<T>(checks: &mut Checks<'_>, field: &str, table: Option<T>) -> 
         checks.invalid(field, MISSING);
     }
     table
+}
+
+/// Maps a TOML parse error span to a line-only [`ConfigError::Syntax`]
+pub(super) fn syntax_error(path: &Path, input: &str, span: Option<Range<usize>>) -> ConfigError {
+    let start = span.map_or(0, |span| span.start);
+    let prefix = input.get(..input.floor_char_boundary(start)).unwrap_or("");
+    ConfigError::Syntax {
+        path: path.to_owned(),
+        line: prefix.split('\n').count(),
+    }
 }
 
 /// The configured names without a leading `@`, then the GitHub login

@@ -13,7 +13,7 @@ mod tests;
 use crate::{
     config::{
         Config, ConfigError,
-        file::FileConfig,
+        file::{FileConfig, syntax_error},
         form::document::{apply_field, lookup, show},
     },
     settings::{Field, FieldError, SettingsForm},
@@ -97,14 +97,8 @@ impl ConfigFile {
 
     fn document(&self) -> Result<DocumentMut, ConfigError> {
         let text = self.text.as_deref().unwrap_or("");
-        text.parse().map_err(|error: toml_edit::TomlError| {
-            let start = error.span().map_or(0, |span| span.start);
-            let prefix = text.get(..text.floor_char_boundary(start)).unwrap_or("");
-            ConfigError::Syntax {
-                path: self.path.clone(),
-                line: prefix.split('\n').count(),
-            }
-        })
+        text.parse()
+            .map_err(|error: toml_edit::TomlError| syntax_error(&self.path, text, error.span()))
     }
 
     /// The config the file loads as, or every problem with it
