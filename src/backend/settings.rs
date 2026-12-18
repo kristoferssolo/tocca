@@ -2,7 +2,7 @@
 //! through the platform credential store. Changes restart the backend.
 
 use crate::{
-    backend::{self, connect::shared_http_client, with_credentials},
+    backend::{self, capitalize, connect::shared_http_client, with_credentials},
     config::{
         Config, ConfigError, ConfigFile, SaveError, SecretError, SecretStore, SecretToken,
         TokenKind, default_database_path, field_error,
@@ -18,6 +18,7 @@ use crate::{
 };
 use std::{
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 use thiserror::Error;
@@ -161,12 +162,17 @@ fn message(error: &impl ToString) -> FieldError {
 }
 
 fn time_zones() -> Vec<String> {
-    let mut names = jiff::tz::db()
-        .available()
-        .map(|name| name.to_string())
-        .collect::<Vec<_>>();
-    names.sort_unstable();
-    names
+    static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            let mut names = jiff::tz::db()
+                .available()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>();
+            names.sort_unstable();
+            names
+        })
+        .clone()
 }
 
 /// Whether each source's token is in `store`, without passing any on
@@ -191,13 +197,6 @@ fn token_state(store: &dyn SecretStore, service: Service) -> TokenState {
         Err(SecretError::Missing { .. }) => TokenState::Missing,
         Err(error) => TokenState::Unreadable(capitalize(&error.to_string())),
     }
-}
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 fn config_path() -> Result<PathBuf, SettingsError> {

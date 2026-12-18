@@ -1,0 +1,189 @@
+//! The sidebars beside the outline. The left one, the navigator, switches
+//! between Needs attention, My work, Todo, Unread, the user's pins, and their pull requests.
+//! The right one shows recent activity, or the details of the item the user
+//! works in. Wide windows show them in the margins around the outline, each
+//! hidden on demand; narrow windows open them over the outline instead.
+
+mod left;
+mod right;
+
+pub use crate::ui::sidebars::{
+    left::{Navigator, SEARCH_FIELD_ID, SettingsButton, StandupButton},
+    right::Rail,
+};
+use crate::ui::{
+    AppState, focus_after_render,
+    icons::{Glyph, Icon},
+    navigator::Side,
+    shortcuts::keymap::Command,
+};
+use dioxus::prelude::*;
+
+impl Side {
+    const fn panel_id(self) -> &'static str {
+        match self {
+            Self::Left => "navigator",
+            Self::Right => "rail",
+        }
+    }
+
+    /// The narrow window's button that opens this side's drawer
+    pub const fn opener_id(self) -> &'static str {
+        match self {
+            Self::Left => "navigator-open",
+            Self::Right => "rail-open",
+        }
+    }
+
+    pub const fn closer_id(self) -> &'static str {
+        match self {
+            Self::Left => "navigator-close",
+            Self::Right => "rail-close",
+        }
+    }
+
+    const fn glyph(self) -> Glyph {
+        match self {
+            Self::Left => Glyph::PanelLeft,
+            Self::Right => Glyph::PanelRight,
+        }
+    }
+
+    const fn command(self) -> Command {
+        match self {
+            Self::Left => Command::LeftSidebar,
+            Self::Right => Command::RightSidebar,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Left => "navigation",
+            Self::Right => "right sidebar",
+        }
+    }
+}
+
+/// Whether sidebar `side` shows beside the outline, as the user left it
+pub fn use_panel_shown(side: Side) -> bool {
+    let state = use_context::<AppState>();
+    use_memo(move || state.panel_shown(side))()
+}
+
+/// The outline header's button that shows sidebar `side`: in a wide window
+/// while the user hides it, and in a narrow one always, where it opens the
+/// sidebar over the outline. CSS picks the one the window width needs.
+#[component]
+pub fn ShowPanel(side: Side) -> Element {
+    let state = use_context::<AppState>();
+    let shown = use_panel_shown(side);
+    let drawer = use_memo(move || *state.drawer.read() == Some(side))();
+    let label = format!("Show {}", side.name());
+    let tip = state.shortcuts.tip(&label, side.command());
+    let keys = state.shortcuts.aria(side.command());
+    rsx! {
+        if !shown {
+            button {
+                r#type: "button",
+                class: "btn-icon panel-wide",
+                "data-tip": "{tip}",
+                "data-tip-side": "bottom",
+                aria_label: "{label}",
+                aria_keyshortcuts: keys.clone(),
+                aria_controls: side.panel_id(),
+                aria_expanded: "false",
+                onclick: move |_| state.toggle_panel(side),
+                Icon { glyph: side.glyph() }
+            }
+        }
+        button {
+            r#type: "button",
+            id: side.opener_id(),
+            class: "btn-icon panel-narrow",
+            "data-tip": "{tip}",
+            "data-tip-side": "bottom",
+            aria_label: "{label}",
+            aria_keyshortcuts: keys,
+            aria_controls: side.panel_id(),
+            aria_expanded: drawer,
+            onclick: move |_| {
+                state.toggle_drawer(side);
+                focus_after_render(side.closer_id());
+            },
+            Icon { glyph: side.glyph() }
+        }
+    }
+}
+
+/// A sidebar's frame: its header, with the button that hides it, then its
+/// content. Escape closes it while it is open over the outline.
+#[component]
+fn Panel(side: Side, label: String, heading: Element, children: Element) -> Element {
+    let state = use_context::<AppState>();
+    let shown = use_panel_shown(side);
+    let drawer = use_memo(move || *state.drawer.read() == Some(side))();
+    let hide = format!("Hide {}", side.name());
+    let hide_tip = state.shortcuts.tip(&hide, side.command());
+    let close_drawer = move || {
+        state.close_drawer();
+        focus_after_render(side.opener_id());
+    };
+    rsx! {
+        aside {
+            id: side.panel_id(),
+            class: "side-panel",
+            class: if side == Side::Left { "side-left" } else { "side-right" },
+            aria_label: "{label}",
+            "data-collapsed": (!shown).then_some(""),
+            "data-drawer": drawer.then_some(""),
+            onkeydown: move |event| {
+                if drawer && event.key() == Key::Escape {
+                    close_drawer();
+                }
+            },
+            div { class: "side-head",
+                {heading}
+                button {
+                    r#type: "button",
+                    class: "btn-icon panel-wide ml-auto",
+                    "data-tip": "{hide_tip}",
+                    "data-tip-side": "bottom",
+                    aria_label: "{hide}",
+                    aria_keyshortcuts: state.shortcuts.aria(side.command()),
+                    aria_controls: side.panel_id(),
+                    aria_expanded: "true",
+                    onclick: move |_| state.toggle_panel(side),
+                    Icon { glyph: side.glyph() }
+                }
+                button {
+                    r#type: "button",
+                    id: side.closer_id(),
+                    class: "btn-icon panel-narrow ml-auto",
+                    "data-tip": "Close",
+                    "data-tip-side": "bottom",
+                    aria_label: "Close {side.name()}",
+                    onclick: move |_| close_drawer(),
+                    Icon { glyph: Glyph::X }
+                }
+            }
+            {children}
+        }
+    }
+}
+
+/// Dims the outline under an open drawer; a click on it closes the drawer.
+#[component]
+pub fn DrawerBackdrop() -> Element {
+    let state = use_context::<AppState>();
+    let open = use_memo(move || state.drawer.read().is_some())();
+    if !open {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            class: "drawer-backdrop",
+            "aria-hidden": "true",
+            onclick: move |_| state.close_drawer(),
+        }
+    }
+}
