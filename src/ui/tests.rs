@@ -2,12 +2,19 @@ use super::*;
 use crate::{
     api::SourceStatus,
     bench,
-    ui::shortcuts::{keymap::Command, run::Focused},
+    domain::{Thread, ThreadId, ThreadState},
+    ui::{
+        navigator::{Panels, RailView, Side},
+        shortcuts::{keymap::Command, run::Focused},
+        view::{Section, Shelf},
+    },
 };
 use claims::assert_ok;
 use dioxus::core::{Mutation, Mutations};
+use jiff::Timestamp;
 use rstest::rstest;
 use std::{
+    collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
