@@ -9,7 +9,7 @@ use crate::config::{
     },
 };
 use serde::Deserialize;
-use std::{ops::Range, path::Path, time::Duration};
+use std::{collections::HashSet, ops::Range, path::Path, time::Duration};
 use toml::de::Deserializer;
 
 const POLL_INTERVAL_SECONDS: u64 = 300;
@@ -164,14 +164,15 @@ fn mention_names(
     configured: Vec<String>,
     login: &str,
 ) -> Result<Vec<String>, ConfigError> {
-    let mut names: Vec<String> = Vec::with_capacity(configured.len().saturating_add(1));
+    let capacity = configured.len().saturating_add(1);
+    let mut names: Vec<String> = Vec::with_capacity(capacity);
+    let mut seen: HashSet<String> = HashSet::with_capacity(capacity);
     let configured = configured
         .into_iter()
         .map(|name| name.trim().trim_start_matches('@').to_owned());
     for name in configured.chain([login.to_owned()]) {
         nonblank(path, "mention_names", &name)?;
-        let lowercase = name.to_lowercase();
-        if !names.iter().any(|known| known.to_lowercase() == lowercase) {
+        if seen.insert(name.to_lowercase()) {
             names.push(name);
         }
     }

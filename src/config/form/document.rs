@@ -123,9 +123,9 @@ fn remove(table: &mut dyn TableLike, key: &str) -> Option<String> {
         .to_owned();
     let next = table
         .iter()
-        .map(|(name, _)| name.to_owned())
-        .skip_while(|name| name != key)
-        .nth(1);
+        .skip_while(|(name, _)| *name != key)
+        .nth(1)
+        .map(|(name, _)| name.to_owned());
     let removed = table.remove(key)?;
     // The value keeps its inline comment, and every line of a value written
     // over several lines is commented out, so the file still parses.
@@ -167,10 +167,10 @@ fn keep_before_next_table(document: &mut DocumentMut, table: Option<&str>, kept:
         .and_then(toml_edit::Table::position);
     let next = document
         .iter()
-        .filter_map(|(name, item)| Some((name.to_owned(), item.as_table()?.position()?)))
+        .filter_map(|(name, item)| Some((name, item.as_table()?.position()?)))
         .filter(|(_, position)| after.is_none_or(|after| *position > after))
         .min_by_key(|(_, position)| *position)
-        .map(|(name, _)| name);
+        .map(|(name, _)| name.to_owned());
     if let Some(header) = next
         .and_then(|name| document.get_mut(&name))
         .and_then(Item::as_table_mut)
