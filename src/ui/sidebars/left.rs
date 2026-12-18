@@ -5,7 +5,6 @@ use crate::{
     domain::Thread,
     ui::{
         AppState, Standup,
-        attention::requests,
         icons::{Glyph, Icon},
         navigator::{self, Side},
         send_eval,
@@ -51,11 +50,20 @@ pub fn Navigator() -> Element {
             }
         }
     };
-    let requests = state.attention.requests.read();
-    let unread = requests
-        .iter()
-        .filter(|request| request.unread && request.kind.group().is_immediate())
-        .count();
+    let (attention_count, attention_unread) = use_memo(move || {
+        let requests = state.attention.requests.read();
+        let mut count = 0_usize;
+        let mut unread = 0_usize;
+        for request in requests.iter() {
+            if request.kind.group().is_immediate() {
+                count = count.saturating_add(1);
+                if request.unread {
+                    unread = unread.saturating_add(1);
+                }
+            }
+        }
+        (count, unread)
+    })();
     rsx! {
         Panel {
             side: Side::Left,
@@ -67,8 +75,8 @@ pub fn Navigator() -> Element {
                 NavItem {
                     section: Section::Attention,
                     glyph: Glyph::Bell,
-                    count: requests::immediate(&requests),
-                    new_count: unread,
+                    count: attention_count,
+                    new_count: attention_unread,
                     current: section == Section::Attention && !searching,
                     show_zero: !reviewing,
                 }

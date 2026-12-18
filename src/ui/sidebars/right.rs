@@ -169,14 +169,11 @@ fn ItemDetails(thread: Arc<Thread>) -> Element {
     let chosen = use_memo(move || state.tabs.read().get(&chosen_for).cloned())();
     let order_for = thread.id.clone();
     let saved = use_memo(move || state.tab_orders.read().get(&order_for).cloned())();
+    let listed_for = thread.id.clone();
+    let listed = use_memo(move || state.reviewing() && state.listed.read().contains(&listed_for))();
     let tabs = view::order_tabs(view::tabs(&thread), saved.as_deref());
     let current = tabs
-        .get(view::active_tab(
-            &thread,
-            &tabs,
-            chosen.as_deref(),
-            state.reviewing() && state.listed.read().contains(&thread.id),
-        ))
+        .get(view::active_tab(&thread, &tabs, chosen.as_deref(), listed))
         .map(|tab| tab.key.clone());
     let now = Timestamp::now();
     let Details {
