@@ -167,11 +167,12 @@ impl Writer {
     }
 
     /// Writes the table row whose cells were just read, with the rule under
-    /// it when it is the `head`. The parser reads quoted lines as quotes, never
-    /// as table rows, so in a quote the cells stay on a line of their own.
+    /// it when it is the `head`. The parser reads quoted lines as quotes and
+    /// list lines as items, never as table rows, so in a quote or list the
+    /// cells stay on a line of their own.
     fn end_row(&mut self, head: bool) {
         let cells = self.cells.take().unwrap_or_default();
-        if self.quotes > 0 {
+        if self.quotes > 0 || !self.lists.is_empty() {
             self.line = cells
                 .iter()
                 .map(|cell| cell.trim())
@@ -313,6 +314,10 @@ mod tests {
     #[case::quoted_table(
         "> | Case | Result |\n> |---|---|\n> | LV | ok |",
         "&gt; Case | Result\n&gt; LV | ok"
+    )]
+    #[case::table_opening_an_item(
+        "- | Case | Result |\n  | --- | --- |\n  | LV | ok |",
+        "• Case | Result\n    LV | ok"
     )]
     #[case::quote_and_break("> Careful<br>here", "&gt; Careful\n&gt; here")]
     #[case::empty("", "")]

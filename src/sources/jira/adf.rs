@@ -136,6 +136,45 @@ pub fn mentions(doc: &Value, account_id: &str) -> bool {
             .any(|child| mentions(child, account_id))
 }
 
+/// Appends the table `node` as pipe rows, with a rule under a first row of
+/// header cells. A lone row without one would not parse as a table, so its
+/// cells stay a line of text.
+fn table(node: &Value, files: &Files, out: &mut Vec<String>) {
+    let rows = children(node)
+        .iter()
+        .filter(|row| !children(row).is_empty())
+        .collect::<Vec<_>>();
+    let headed = rows
+        .first()
+        .is_some_and(|row| children(row).iter().all(|cell| kind(cell) == "tableHeader"));
+    let flat = rows.len() == 1 && !headed;
+    for (index, row) in rows.into_iter().enumerate() {
+        let cells = children(row)
+            .iter()
+            .map(|cell| {
+                let mut lines = Vec::new();
+                blocks(children(cell), files, &mut lines);
+                // A hard break would end the row early.
+                lines
+                    .iter()
+                    .flat_map(|line| line.split('\n'))
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>();
+        if flat {
+            out.push(cells.join(" | "));
+            continue;
+        }
+        out.push(table_row(&cells));
+        if index == 0 && headed {
+            out.push(table_rule(cells.len()));
+        }
+    }
+}
+
 fn children(node: &Value) -> &[Value] {
     node.get("content")
         .and_then(Value::as_array)
@@ -178,31 +217,7 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
                     out.push(format!("&gt; {line}"));
                 }
             }
-            "table" => {
-                for (index, row) in children(node).iter().enumerate() {
-                    let cells = children(row)
-                        .iter()
-                        .map(|cell| {
-                            let mut lines = Vec::new();
-                            blocks(children(cell), files, &mut lines);
-                            // A hard break would end the row early.
-                            lines
-                                .iter()
-                                .flat_map(|line| line.split('\n'))
-                                .map(str::trim)
-                                .filter(|line| !line.is_empty())
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
-                        .collect::<Vec<_>>();
-                    out.push(table_row(&cells));
-                    let headed = !cells.is_empty()
-                        && children(row).iter().all(|cell| kind(cell) == "tableHeader");
-                    if index == 0 && headed {
-                        out.push(table_rule(cells.len()));
-                    }
-                }
-            }
+            "table" => table(node, files, out),
             "rule" => {}
             "mediaSingle" | "mediaGroup" => {
                 for child in children(node) {
@@ -577,9 +592,22 @@ mod tests {
             text("a"), { "type": "hardBreak" }, text("b"),
         ]))] });
         let table = doc(json!([{ "type": "table", "content": [
-            { "type": "tableRow", "content": [cell.clone(), cell] },
+            { "type": "tableRow", "content": [cell, cell] },
+            { "type": "tableRow", "content": [cell, cell] },
         ]}]));
-        assert_eq!(render(&table), "| a b | a b |");
+        assert_eq!(render(&table), "| a b | a b |\n| a b | a b |");
+    }
+
+    #[test]
+    fn a_lone_row_without_a_head_stays_a_line() {
+        let cell = |value: &str| json!({ "type": "tableCell", "content": [paragraph(json!([text(value)]))] });
+        let table = doc(json!([{ "type": "table", "content": [
+            { "type": "tableRow", "content": [cell("LV"), cell("+371 | 2")] },
+        ]}]));
+        assert_eq!(
+            mrkdwn::parse(&render(&table)),
+            mrkdwn::parse("LV | +371 | 2")
+        );
     }
 
     #[test]
