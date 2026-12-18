@@ -1569,8 +1569,8 @@ const REVIEW_PREVIEW_LINES: usize = 3;
 
 /// The opening paragraph of a review under its headings, up to
 /// [`REVIEW_PREVIEW_LINES`] lines of source text, or `None` when that is the
-/// whole description. A code block that does not fit is left out, unless the
-/// body opens with it; then its first lines show.
+/// whole description. A code block or table that does not fit is left out,
+/// unless the body opens with it; then its first lines or rows show.
 pub fn review_preview(blocks: &[Block]) -> Option<Vec<Block>> {
     // GitHub headings are bold lines followed by a gap, which the parser drops
     // before a code block. Inline code and links lose the surrounding bold
@@ -1592,6 +1592,16 @@ pub fn review_preview(blocks: &[Block]) -> Option<Vec<Block>> {
     {
         let opening = code.lines().take(REVIEW_PREVIEW_LINES).collect::<Vec<_>>();
         preview.push(Block::Code(opening.join("\n")));
+        return Some(preview);
+    }
+    if let [table @ Block::Table { head, rows }, ..] = body
+        && block_lines(table) > REVIEW_PREVIEW_LINES
+    {
+        let kept = REVIEW_PREVIEW_LINES.saturating_sub(usize::from(head.is_some()));
+        preview.push(Block::Table {
+            head: head.clone(),
+            rows: rows.iter().take(kept).cloned().collect(),
+        });
         return Some(preview);
     }
     let mut shown = 0_usize;
@@ -2758,6 +2768,14 @@ mod tests {
         Some("*Usage*\n```\n1\n2\n3\n```")
     )]
     #[case::long_paragraph("1\n2\n3\n4", Some("1\n2\n3"))]
+    #[case::opens_with_long_table(
+        "| a |\n| --- |\n| 1 |\n| 2 |\n| 3 |\nClosing",
+        Some("| a |\n| --- |\n| 1 |\n| 2 |")
+    )]
+    #[case::heading_over_long_table(
+        "*Usage*\n\n| 1 |\n| 2 |\n| 3 |\n| 4 |",
+        Some("*Usage*\n\n| 1 |\n| 2 |\n| 3 |")
+    )]
     fn review_preview_counts_lines_of_code(#[case] text: &str, #[case] expected: Option<&str>) {
         assert_eq!(
             review_preview(&mrkdwn::parse(text)),

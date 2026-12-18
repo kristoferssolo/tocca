@@ -185,9 +185,11 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
                         .map(|cell| {
                             let mut lines = Vec::new();
                             blocks(children(cell), files, &mut lines);
+                            // A hard break would end the row early.
                             lines
                                 .iter()
-                                .map(|line| line.trim())
+                                .flat_map(|line| line.split('\n'))
+                                .map(str::trim)
                                 .filter(|line| !line.is_empty())
                                 .collect::<Vec<_>>()
                                 .join(" ")
@@ -567,6 +569,17 @@ mod tests {
             render(&table("tableCell")),
             "| Country | Prefix |\n| LV | +371 \\| 2 |"
         );
+    }
+
+    #[test]
+    fn a_hard_break_keeps_its_cell_on_the_row() {
+        let cell = json!({ "type": "tableCell", "content": [paragraph(json!([
+            text("a"), { "type": "hardBreak" }, text("b"),
+        ]))] });
+        let table = doc(json!([{ "type": "table", "content": [
+            { "type": "tableRow", "content": [cell.clone(), cell] },
+        ]}]));
+        assert_eq!(render(&table), "| a b | a b |");
     }
 
     #[test]

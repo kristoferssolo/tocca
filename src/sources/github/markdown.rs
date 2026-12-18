@@ -154,18 +154,8 @@ impl Writer {
                     cells.push(cell);
                 }
             }
-            TagEnd::TableHead => {
-                let cells = self.cells.take().unwrap_or_default();
-                self.line = table_row(&cells);
-                self.flush();
-                self.line = table_rule(cells.len());
-                self.flush();
-            }
-            TagEnd::TableRow => {
-                let cells = self.cells.take().unwrap_or_default();
-                self.line = table_row(&cells);
-                self.flush();
-            }
+            TagEnd::TableHead => self.end_row(true),
+            TagEnd::TableRow => self.end_row(false),
             TagEnd::Table => self.lines.push(String::new()),
             TagEnd::Emphasis => self.line.push('_'),
             TagEnd::Strong => self.line.push('*'),
@@ -173,6 +163,28 @@ impl Writer {
             TagEnd::Link => self.close_link("link"),
             TagEnd::Image => self.close_link("image"),
             _ => {}
+        }
+    }
+
+    /// Writes the table row whose cells were just read, with the rule under
+    /// it when it is the `head`. The parser reads quoted lines as quotes, never
+    /// as table rows, so in a quote the cells stay on a line of their own.
+    fn end_row(&mut self, head: bool) {
+        let cells = self.cells.take().unwrap_or_default();
+        if self.quotes > 0 {
+            self.line = cells
+                .iter()
+                .map(|cell| cell.trim())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            self.flush();
+            return;
+        }
+        self.line = table_row(&cells);
+        self.flush();
+        if head {
+            self.line = table_rule(cells.len());
+            self.flush();
         }
     }
 
@@ -297,6 +309,10 @@ mod tests {
     #[case::table(
         "Before\n\n| Case | Result |\n|---|--:|\n| LV | a<br>b |\n| `x\\|y` | [c](https://x.test) |\n\nAfter",
         "Before\n\n| Case | Result |\n| --- | --- |\n| LV | a b |\n| `x\\|y` | <https://x.test|c> |\n\nAfter"
+    )]
+    #[case::quoted_table(
+        "> | Case | Result |\n> |---|---|\n> | LV | ok |",
+        "&gt; Case | Result\n&gt; LV | ok"
     )]
     #[case::quote_and_break("> Careful<br>here", "&gt; Careful\n&gt; here")]
     #[case::empty("", "")]
