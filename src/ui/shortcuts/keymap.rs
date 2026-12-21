@@ -174,6 +174,51 @@ impl Command {
         }
     }
 
+    /// Other names the user may know the action by, which the keybindings
+    /// search also finds it by
+    const fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::NextItem => &["down"],
+            Self::PreviousItem => &["up"],
+            Self::ToggleItem => &["expand", "collapse"],
+            Self::Start => &["begin", "in progress"],
+            Self::Settle => &["archive"],
+            Self::Snooze => &["later", "remind"],
+            Self::Wait => &["waiting", "blocked"],
+            Self::Reopen => &["reopen", "unsettle", "unsnooze", "unwait"],
+            Self::OpenInBrowser => &["link", "url", "web"],
+            Self::AddNote => &["comment"],
+            Self::Attention => &["inbox", "home"],
+            Self::Reviews | Self::MyPrs => &["pull requests", "github"],
+            Self::Search => &["find", "filter"],
+            Self::UnreadOnly => &["filter"],
+            Self::Refresh => &["sync", "reload", "fetch"],
+            Self::DraftStandup
+            | Self::SaveStandup
+            | Self::CopyStandup
+            | Self::RedraftStandup
+            | Self::CloseStandup => &["standup"],
+            Self::LeftSidebar => &["left sidebar", "navigator", "panel"],
+            Self::RightSidebar => &["rail", "activity", "details", "panel"],
+            Self::Settings => &["preferences", "options", "config"],
+            Self::Keybindings => &["shortcuts", "hotkeys", "keyboard", "help"],
+            Self::NextTab
+            | Self::PreviousTab
+            | Self::Pin
+            | Self::ToggleRead
+            | Self::TabDone
+            | Self::MyWork
+            | Self::Todo
+            | Self::Unread
+            | Self::Waiting
+            | Self::Snoozed
+            | Self::Settled
+            | Self::NewNote
+            | Self::MarkAllRead
+            | Self::Undo => &[],
+        }
+    }
+
     const fn group(self) -> Group {
         match self {
             Self::NextItem
@@ -554,8 +599,8 @@ impl Keymap {
             .filter_map(|command| Some((self.chord(command)?, command)))
     }
 
-    /// Whether the keybindings search `query` finds `command`, by its name or
-    /// its key
+    /// Whether the keybindings search `query` finds `command`, by its name,
+    /// one of its other names, or its key
     #[must_use]
     pub fn matches(&self, command: Command, query: &str, mac: bool) -> bool {
         let query = query.trim().to_lowercase();
@@ -566,7 +611,10 @@ impl Keymap {
         let is_key = chord
             .as_ref()
             .is_some_and(|chord| chord.label(mac).to_lowercase() == query || chord.0 == query);
-        is_key || command.label().to_lowercase().contains(&query)
+        is_key
+            || std::iter::once(command.label())
+                .chain(command.aliases().iter().copied())
+                .any(|name| name.to_lowercase().contains(&query))
     }
 }
 
@@ -713,7 +761,11 @@ mod tests {
     #[case::key("⇧u", Command::MarkAllRead, true)]
     #[case::key_of_another("x", Command::Pin, false)]
     #[case::blank("  ", Command::Pin, true)]
-    fn search_finds_actions_by_name_or_key(
+    #[case::other_name("left sidebar", Command::LeftSidebar, true)]
+    #[case::part_of_other_name("bar", Command::LeftSidebar, true)]
+    #[case::other_name_in_any_case("Shortcuts", Command::Keybindings, true)]
+    #[case::other_name_of_another("navigator", Command::RightSidebar, false)]
+    fn search_finds_actions_by_name_other_name_or_key(
         #[case] query: &str,
         #[case] command: Command,
         #[case] expected: bool,
