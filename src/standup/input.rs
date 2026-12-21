@@ -65,7 +65,8 @@ impl StandupInput {
 /// The sources supply current states. A thread the user works on while it
 /// waits on someone else appears both in a work section and in the blockers.
 /// Finished work that `reported` holds is left out, as an earlier standup
-/// already said it.
+/// already said it. Work with an outcome, such as a merge, comes before work
+/// that only has talk, so the outcome is not lost among the talk.
 #[must_use]
 pub fn build_input(
     threads: &[impl Borrow<Thread>],
@@ -77,17 +78,22 @@ pub fn build_input(
     sorted.sort_unstable_by_key(|thread| &thread.id);
     let scope = Scope::new(&sorted, window, reported);
     let mut input = StandupInput::default();
+    let mut talk = Vec::new();
     for thread in sorted {
         let mut redactor = Redactor::new(thread, &projects);
-        if add_thread(&mut input, thread, &scope, window, &mut redactor) {
+        if add_thread(&mut input, &mut talk, thread, &scope, window, &mut redactor) {
             input.references.push(redactor.finish(thread));
         }
     }
+    input.facts.settled.append(&mut talk);
     input
 }
 
+/// Finished work with an outcome goes into `input`, and finished work with
+/// only talk into `talk`
 fn add_thread(
     input: &mut StandupInput,
+    talk: &mut Vec<Fact>,
     thread: &Thread,
     scope: &Scope<'_>,
     window: &MeetingWindow,
@@ -99,14 +105,23 @@ fn add_thread(
     let finished = scope.finished(thread);
     let has_finished = !finished.is_empty();
     if has_finished {
-        let details = finished
-            .iter()
-            .map(|finished| finished.detail.clone())
-            .collect::<Vec<_>>();
-        input
-            .facts
-            .settled
-            .push(fact(thread, &details, window.recent_end, redactor));
+        let (outcomes, said): (Vec<_>, Vec<_>) =
+            finished.iter().partition(|finished| finished.outcome);
+        let mut details = redacted_details(outcomes.iter().map(|done| &done.detail), redactor);
+        details.extend(redacted_details(
+            said.iter().map(|said| &said.detail),
+            redactor,
+        ));
+        let fact = Fact {
+            title: redactor.text(&thread.title),
+            details,
+            notes: redacted_notes(thread, window.recent_end, redactor),
+        };
+        if outcomes.is_empty() {
+            talk.push(fact);
+        } else {
+            input.facts.settled.push(fact);
+        }
         for finished in finished {
             input.reports.insert(finished.evidence);
             input.reports.extend(finished.covers);
@@ -175,17 +190,12 @@ fn add_open_work(
     true
 }
 
-fn fact(thread: &Thread, details: &[String], end: Timestamp, redactor: &mut Redactor<'_>) -> Fact {
-    Fact {
-        title: redactor.text(&thread.title),
-        details: redacted_details(details, redactor),
-        notes: redacted_notes(thread, end, redactor),
-    }
-}
-
-fn redacted_details(details: &[String], redactor: &mut Redactor<'_>) -> Vec<String> {
+fn redacted_details<'a>(
+    details: impl IntoIterator<Item = &'a String>,
+    redactor: &mut Redactor<'_>,
+) -> Vec<String> {
     details
-        .iter()
+        .into_iter()
         .map(|detail| redactor.text(detail))
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -498,6 +508,55 @@ mod tests {
                 url: "https://github.example.test/studio/app/pull/42".to_owned(),
             },
         ));
+    }
+
+    fn my_slack_reply(channel: &str, text: &str, at: Timestamp) -> ThreadContext {
+        builders::theirs(Context::Slack(builders::slack(
+            channel,
+            ChannelKind::Channel,
+            vec![builders::message(&builders::me(), text, at)],
+            None,
+        )))
+    }
+
+    #[rstest]
+    fn finished_outcomes_come_before_talk(thread: Thread, window: MeetingWindow) {
+        let settled = ThreadState::Settled {
+            at: window.recent_end,
+        };
+        // Sorts first, but only talk settled in it
+        let chat = Thread {
+            id: ThreadId::for_ticket(&assert_some!(TicketKey::parse("APP-2"))),
+            title: "Who restarted the queue?".to_owned(),
+            contexts: vec![my_slack_reply("ops", "Me, sorry", window.recent_end)],
+            state: settled,
+            ..thread.clone()
+        };
+        let mut merged = thread;
+        merged
+            .contexts
+            .push(pull_request(&merged, PrState::Merged, Turn::Done));
+        merged
+            .contexts
+            .push(my_slack_reply("app", "Merged, thanks", window.recent_end));
+        merged.state = settled;
+        let input = build_input(&[chat, merged], &window, &Reported::default());
+        assert_eq!(
+            input
+                .facts()
+                .settled
+                .iter()
+                .map(|fact| fact.details.as_slice())
+                .collect::<Vec<_>>(),
+            [
+                [
+                    "My pull request was merged: Avoid retrying after validation errors",
+                    "I wrote in Slack: Merged, thanks",
+                ]
+                .as_slice(),
+                ["I wrote in Slack: Me, sorry"].as_slice(),
+            ],
+        );
     }
 
     #[rstest]
