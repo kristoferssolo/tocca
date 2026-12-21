@@ -16,14 +16,27 @@ pub struct Finished {
     /// The tickets it finished, which closing later would not make new work
     pub covers: Vec<String>,
     pub detail: String,
+    /// A result of the work, such as a merge, a review, or a finished
+    /// ticket, rather than talk about it
+    pub outcome: bool,
 }
 
 impl Finished {
-    const fn new(evidence: String, detail: String) -> Self {
+    const fn outcome(evidence: String, detail: String) -> Self {
         Self {
             evidence,
             covers: Vec::new(),
             detail,
+            outcome: true,
+        }
+    }
+
+    const fn talk(evidence: String, detail: String) -> Self {
+        Self {
+            evidence,
+            covers: Vec::new(),
+            detail,
+            outcome: false,
         }
     }
 }
@@ -92,7 +105,7 @@ impl<'a> Scope<'a> {
             match &context.context {
                 Context::PullRequest(pr) if is_my_merge(pr) => {
                     sort(pr.merged_at.or(Some(pr.updated_at)), &mut || {
-                        let mut merge = Finished::new(
+                        let mut merge = Finished::outcome(
                             pr_evidence(pr, "merged"),
                             format!("My pull request was merged: {}", pr.title),
                         );
@@ -112,7 +125,7 @@ impl<'a> Scope<'a> {
                             "Assigned ticket status is {}: {}",
                             ticket.status, ticket.summary,
                         );
-                        Finished::new(ticket_evidence(&ticket.key), detail)
+                        Finished::outcome(ticket_evidence(&ticket.key), detail)
                     });
                 }
                 _ => {}
@@ -129,7 +142,7 @@ impl<'a> Scope<'a> {
         // settled. Dismissing it again, or its tickets closing later, is then
         // not new work.
         let mut settled = found.is_empty().then(|| {
-            let mut settled = Finished::new(
+            let mut settled = Finished::talk(
                 format!("settled:{}", thread.id.as_str()),
                 "Thread marked settled".to_owned(),
             );
@@ -185,11 +198,11 @@ enum ClosedOrReviewed {
 impl ClosedOrReviewed {
     fn finish(self, pr: &PullRequest) -> Finished {
         match self {
-            Self::Closed => Finished::new(
+            Self::Closed => Finished::outcome(
                 pr_evidence(pr, "closed"),
                 format!("My pull request was closed: {}", pr.title),
             ),
-            Self::Reviewed => Finished::new(
+            Self::Reviewed => Finished::outcome(
                 pr_evidence(pr, "reviewed"),
                 format!("I reviewed someone else's pull request: {}", pr.title),
             ),
@@ -214,7 +227,7 @@ fn said_in_slack(slack: &SlackThread, start: Timestamp, end: Timestamp) -> Optio
         .rev()
         .find(|message| start < message.at && message.at <= end)?;
     let speaker = if message.from_me { "I" } else { "Someone else" };
-    Some(Finished::new(
+    Some(Finished::talk(
         format!(
             "slack:{}/{} {}",
             slack.channel_id, slack.thread_ts, message.at
