@@ -114,7 +114,7 @@ fn ShelfList(shelf: Shelf, threads: Vec<Arc<Thread>>, settled_shown: Signal<usiz
             id: "shelf-{shelf.key()}",
             class: "fade-in pb-1",
             aria_label: shelf.title(),
-            h2 { class: "px-1 pt-2 pb-0.5 text-xs font-medium text-muted", "{shelf.title()}" }
+            h2 { class: "shelf-heading", "{shelf.title()}" }
             ul { class: "relative", "data-motion-list": "shelf-{shelf.key()}",
                 for thread in threads.iter().take(limit) {
                     WorkItem { key: "{thread.id}", thread: Arc::clone(thread) }
