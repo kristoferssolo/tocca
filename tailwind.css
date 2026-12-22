@@ -298,6 +298,17 @@
   .work-line:hover {
     background: rgb(255 255 255 / 4%);
   }
+  .work-item:has(> .work-line > .work-toggle[aria-expanded="true"]) {
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--color-blue) 4%, transparent);
+    box-shadow: inset 3px 0 var(--color-blue);
+  }
+  .work-line:has(> .work-toggle[aria-expanded="true"]) {
+    background: color-mix(in srgb, var(--color-blue) 10%, transparent);
+  }
+  .work-toggle[aria-expanded="true"] > .work-chevron {
+    color: var(--color-blue);
+  }
   .work-toggle {
     display: flex;
     width: 100%;
@@ -434,7 +445,7 @@
   .work-detail {
     margin: 0 3px 12px 10px;
     padding: 0 0 6px 20px;
-    border-left: 1px solid var(--color-line);
+    border-left: 1px solid transparent;
   }
   /* Side tabs beside the open conversation; they wrap above it when narrow */
   .work-inner {
@@ -1823,8 +1834,23 @@
     font: 11px var(--font-mono);
   }
 
-  /* A shelf's header in the bottom bar, as t3code draws its section
-     headers: the name, a count, and a chevron that turns down while open */
+  /* Keep the section visible while its rows scroll underneath. */
+  .shelf-heading {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 6px 8px;
+    background: color-mix(in srgb, var(--color-blue) 10%, var(--color-canvas));
+    color: var(--color-blue);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+  }
+  .shelf-heading + ul :is(.work-item, .work-toggle) {
+    scroll-margin-top: 28px;
+  }
+
+  /* Shelf controls in the bottom bar */
   .shelf-toggle {
     display: inline-flex;
     align-items: center;
@@ -1838,9 +1864,16 @@
     cursor: pointer;
     transition: color 120ms ease-out;
   }
-  .shelf-toggle:hover,
-  .shelf-toggle[aria-expanded="true"] {
+  .shelf-toggle:hover {
+    background: var(--color-hover);
     color: var(--color-text);
+  }
+  .shelf-toggle[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--color-blue) 15%, transparent);
+    color: var(--color-blue);
+  }
+  .shelf-toggle[aria-expanded="true"] > .tabular-nums {
+    color: inherit;
   }
   .shelf-toggle > .tabular-nums {
     color: var(--color-muted);
