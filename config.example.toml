@@ -55,7 +55,9 @@ start_status = "In Progress" # Default
 staging_workflow = "main.yml"
 
 [auto_settle]
-on_merge = true # Settle a thread when its pull request merges. Default
+# Settle a thread once its pull requests have merged and your tickets in it are
+# done or past review. Until then it stays in Waiting or the inbox.
+on_merge = true # Default
 
 [standup]
 # Defaults shown for weekdays, local time, and time zone.
