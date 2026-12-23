@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.2.0](https://github.com/kristoferssolo/tocca/releases/tag/v0.2.0) - 2026-12-23
+
+### Features
+
+- Find keybindings by other names ([#52](https://github.com/kristoferssolo/tocca/pull/52))
+- Render suggested changes in review comments ([#56](https://github.com/kristoferssolo/tocca/pull/56))
+- Mark drafts ready and share them in one click ([#57](https://github.com/kristoferssolo/tocca/pull/57))
+
+### Bug fixes
+
+- Keep Jira app Slack DMs out of the inbox ([#49](https://github.com/kristoferssolo/tocca/pull/49))
+- Keep merged work from getting lost in standup drafts ([#53](https://github.com/kristoferssolo/tocca/pull/53))
+- Make expanded tasks and open sections easier to spot ([#55](https://github.com/kristoferssolo/tocca/pull/55))
+- Settle merged work only after its ticket moves ([#54](https://github.com/kristoferssolo/tocca/pull/54))
+
+### Performance
+
+- Split oversized source files into modules ([#51](https://github.com/kristoferssolo/tocca/pull/51))
+
+### Documentation
+
+- Split the README into focused guides ([#50](https://github.com/kristoferssolo/tocca/pull/50))
+
+**Full changelog:** https://github.com/kristoferssolo/tocca/compare/v0.1.0...v0.2.0
+
 ## [0.1.0](https://github.com/kristoferssolo/tocca/releases/tag/v0.1.0) - 2026-12-18
 
 ### Features
