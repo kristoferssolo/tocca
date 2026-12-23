@@ -81,7 +81,7 @@ pub struct SlackConfig {
 /// When threads settle without the user marking them
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoSettleConfig {
-    /// Settle a thread when its pull request merges
+    /// Settle a thread once its pull requests merge and its tickets move on
     pub on_merge: bool,
 }
 

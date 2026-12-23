@@ -42,6 +42,21 @@ impl WorkflowConfig {
                 && !same_status(&ticket.status, &self.start_status)
                 && !same_status(&ticket.status, &self.review_status)
     }
+
+    /// Whether one of the user's tickets among `contexts` is neither done nor
+    /// past review
+    pub(super) fn has_unmoved_ticket(
+        &self,
+        contexts: &[&Context],
+        authored: &AuthoredPrSummary,
+    ) -> bool {
+        contexts.iter().any(|context| {
+            matches!(context, Context::Ticket(ticket)
+                if !ticket.not_mine
+                    && ticket.category != StatusCategory::Done
+                    && !self.is_past_review(ticket, authored))
+        })
+    }
 }
 
 /// Ignores case, as choosing a Jira transition does
@@ -487,9 +502,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case::deployed_and_pending(&[Staging::Deployed, Staging::Pending], None, Move::Nothing, Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
-    #[case::deployed_and_untracked(&[Staging::Untracked, Staging::Deployed], None, Move::Automatic, Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
-    #[case::earlier_merge_attempted(&[Staging::Deployed], Some(MERGED_AT - 1), Move::Automatic, Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
+    #[case::deployed_and_pending(&[Staging::Deployed, Staging::Pending], None, Move::Nothing, Turn::Theirs, ThreadState::Waiting)]
+    #[case::deployed_and_untracked(&[Staging::Untracked, Staging::Deployed], None, Move::Automatic, Turn::Theirs, ThreadState::Waiting)]
+    #[case::earlier_merge_attempted(&[Staging::Deployed], Some(MERGED_AT - 1), Move::Automatic, Turn::Theirs, ThreadState::Waiting)]
     #[case::attempt_recorded(&[Staging::Deployed], Some(MERGED_AT), Move::Manual, Turn::Mine, ThreadState::Inbox)]
     #[case::untracked(&[Staging::Untracked], None, Move::Manual, Turn::Mine, ThreadState::Inbox)]
     fn moves_merged_tickets_once_staged(
@@ -527,11 +542,13 @@ mod tests {
     }
 
     #[rstest]
-    #[case::in_qa("QA", Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
-    #[case::past_qa("Ready for production", Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
-    #[case::sent_back("In progress", Turn::Mine, ThreadState::Inbox)]
-    fn a_second_ticket_past_review_keeps_its_item_settled(
+    #[case::in_qa("QA", MERGED_AT + 6, Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
+    #[case::past_qa("Ready for production", MERGED_AT + 6, Turn::Theirs, ThreadState::Settled { at: time(MERGED_AT) })]
+    #[case::sent_back("In progress", MERGED_AT + 6, Turn::Mine, ThreadState::Inbox)]
+    #[case::untouched_since_before_the_merge("In progress", MERGED_AT - 6, Turn::Mine, ThreadState::Inbox)]
+    fn an_item_settles_only_once_its_second_ticket_is_past_review(
         #[case] status: &str,
+        #[case] updated_at: i64,
         #[case] expected_turn: Turn,
         #[case] expected_state: ThreadState,
     ) {
@@ -539,7 +556,7 @@ mod tests {
             &assert_some!(TicketKey::parse("TWR-18")),
             "Paint the tower",
             (status, StatusCategory::InProgress),
-            time(MERGED_AT + 6),
+            time(updated_at),
         );
         let contexts = [
             ticket(&tower_key(), "Done", StatusCategory::Done),
