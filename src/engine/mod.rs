@@ -166,7 +166,7 @@ pub struct Input<'a> {
     pub waits: &'a HashMap<ThreadId, Wait>,
     /// Statuses set on single contexts, by [`Context::key`]
     pub context_marks: &'a HashMap<String, ContextMark>,
-    /// IDs from [`ThreadId::for_pull_request`], even for PRs grouped under tickets
+    /// IDs from [`ThreadId::for_shared_pull_request`], even for PRs grouped under tickets
     pub shared_for_review: &'a HashSet<ThreadId>,
     pub jira_projects: &'a [&'a str],
     pub workflow: &'a WorkflowConfig,

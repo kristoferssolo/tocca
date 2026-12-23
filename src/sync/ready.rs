@@ -180,9 +180,18 @@ mod tests {
         }
     }
 
-    async fn service(world: &World, slack: bool) -> (TempDir, SyncService) {
+    async fn open_store() -> (TempDir, Store) {
         let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        (dir, store)
+    }
+
+    async fn service(world: &World, slack: bool) -> (TempDir, SyncService) {
+        let (dir, store) = open_store().await;
+        (dir, service_on(store, world, slack).await)
+    }
+
+    async fn service_on(store: Store, world: &World, slack: bool) -> SyncService {
         let mut builder =
             SyncService::builder(store).with_github_action_source(FakeGitHub(world.clone()));
         if slack {
@@ -190,7 +199,7 @@ mod tests {
         }
         let service = assert_ok!(builder.build().await);
         assert_ok!(service.inner.refresh_selected(&[Source::GitHub]).await);
-        (dir, service)
+        service
     }
 
     fn mark_ready(numbers: &[u64], share: bool) -> Action {
@@ -248,8 +257,18 @@ mod tests {
     #[tokio::test]
     async fn a_draft_shared_before_is_only_marked_ready() {
         let world = World::default();
-        let (_dir, service) = service(&world, true).await;
+        let (_dir, store) = open_store().await;
+        assert_ok!(
+            store
+                .mark_pr_shared("Acme/API", 10, Timestamp::UNIX_EPOCH)
+                .await
+        );
+        let service = service_on(store, &world, true).await;
+        let (_, ready) = offers(&service);
+        assert_eq!(ready, [mark_ready(&[10], false), mark_ready(&[11], true)]);
+
         assert_ok!(service.perform_action(&mark_ready(&[10], false)).await);
+
         assert_eq!(world.with(|world| world.ready.clone()), [10]);
         assert!(world.with(|world| world.posts.is_empty()));
     }

@@ -50,7 +50,7 @@ fn unshared_stack_actions<'a>(
         if !shared.is_empty()
             && numbers
                 .iter()
-                .any(|&number| shared.contains(&ThreadId::for_pull_request(repo, number)))
+                .any(|&number| shared.contains(&ThreadId::for_shared_pull_request(repo, number)))
         {
             continue;
         }

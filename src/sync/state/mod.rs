@@ -125,7 +125,7 @@ impl CachedInputs {
         let shared_for_review = loaded
             .shared_prs
             .into_keys()
-            .map(|(repo, number)| ThreadId::for_pull_request(&repo, number))
+            .map(|(repo, number)| ThreadId::for_shared_pull_request(&repo, number))
             .collect();
 
         Ok(Self {
@@ -323,6 +323,7 @@ impl CachedInputs {
         }
         key_buf.clear();
         let _ = write!(key_buf, "pr:{repo}#{number}");
+        key_buf.make_ascii_lowercase();
         self.shared_for_review.contains(key_buf.as_str())
     }
 

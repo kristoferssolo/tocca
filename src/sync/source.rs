@@ -40,7 +40,7 @@ impl PullRequestRef {
     /// Convert to the [`ThreadId`] key expected by [`crate::engine::Input::shared_for_review`]
     #[must_use]
     pub fn to_thread_id(&self) -> ThreadId {
-        ThreadId::for_pull_request(&self.repo, self.number)
+        ThreadId::for_shared_pull_request(&self.repo, self.number)
     }
 }
 

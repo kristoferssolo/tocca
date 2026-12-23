@@ -229,7 +229,8 @@ pub(super) fn ready_actions(
         actions.push(Action::MarkReady {
             repo: pr.repo.clone(),
             numbers: vec![pr.number],
-            share: !shared_for_review.contains(&ThreadId::for_pull_request(&pr.repo, pr.number)),
+            share: !shared_for_review
+                .contains(&ThreadId::for_shared_pull_request(&pr.repo, pr.number)),
         });
     }
     actions
@@ -291,6 +292,7 @@ fn share_for_review(
     if !shared.is_empty() {
         key_buf.clear();
         let _ = write!(key_buf, "pr:{}#{}", pr.repo, pr.number);
+        key_buf.make_ascii_lowercase();
         if shared.contains(key_buf.as_str()) {
             return None;
         }
@@ -408,6 +410,46 @@ mod tests {
                 numbers: vec![1, 2, 3],
             }]
         );
+    }
+
+    #[rstest]
+    #[case::open(Open)]
+    #[case::draft(Draft)]
+    fn a_shared_pull_request_counts_however_its_repository_is_spelled(#[case] state: PrState) {
+        let contexts = [("bottom", "main"), ("top", "bottom")]
+            .into_iter()
+            .zip(1..)
+            .map(|((head, base), number)| {
+                Context::PullRequest(PullRequest {
+                    repo: "Example/Blocks".to_owned(),
+                    head_branch: head.to_owned(),
+                    base_branch: base.to_owned(),
+                    ticket: Some(tower_key()),
+                    ..pr(number, Author, state)
+                })
+            })
+            .collect::<Vec<_>>();
+        let shared = HashSet::from([ThreadId::for_shared_pull_request("example/BLOCKS", 1)]);
+        let thread = single_thread(&contexts, &shared, None);
+
+        let repo = || "Example/Blocks".to_owned();
+        let ready = |number, share| Action::MarkReady {
+            repo: repo(),
+            numbers: vec![number],
+            share,
+        };
+        let (actions, offers) = match state {
+            Draft => (Vec::new(), vec![ready(1, false), ready(2, true)]),
+            _ => (
+                vec![Action::ShareForReview {
+                    repo: repo(),
+                    number: 2,
+                }],
+                Vec::new(),
+            ),
+        };
+        assert_eq!(thread.actions, actions);
+        assert_eq!(thread.ready, offers);
     }
 
     #[rstest]
