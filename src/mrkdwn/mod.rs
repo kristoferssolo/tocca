@@ -10,7 +10,9 @@
 //! tocca adds one reference of its own, `<attachment:ID|name>`, for a Jira
 //! attachment. Alone on a line, it is a block the panel can show an image in.
 //! It also reads two or more lines of Markdown pipe rows, such as
-//! `| a | b |`, as a table, so the Jira and GitHub converters can keep one.
+//! `| a | b |`, as a table, so the Jira and GitHub converters can keep one,
+//! and a code fence opening with a `<suggestion>` line as a suggested change
+//! from a GitHub review.
 
 mod inline;
 mod table;
@@ -36,6 +38,13 @@ pub enum Block {
         nested: bool,
     },
     Code(String),
+    /// A change suggested in a review: the lines it replaces, which may be
+    /// unknown and so empty, and the lines it puts in their place, none when
+    /// it deletes them
+    Suggestion {
+        removed: Vec<String>,
+        added: Vec<String>,
+    },
     /// Rows of cells, each cell a run of spans. `head` is the first row when
     /// a `| --- |` rule follows it.
     Table {
@@ -75,6 +84,13 @@ pub enum Span {
         label: String,
     },
 }
+
+/// The line opening a code fence that holds a suggested change. Each line
+/// after it starts with `-` for a line it replaces or `+` for a line it puts
+/// in, with backticks written as `&#96;` so a fence in the code cannot close
+/// it. Slack escapes `<` in what people write, so no message can open a fence
+/// with it.
+pub(crate) const SUGGESTION: &str = "<suggestion>";
 
 /// Parses a Slack message. Code fences split the text first, so markup inside
 /// them stays literal; an unclosed fence is text.
@@ -127,12 +143,13 @@ pub fn plain(text: &str) -> String {
                     }
                 }
             }
-            Block::Code(code) => {
-                for word in code.split_whitespace() {
-                    if !line.is_empty() {
-                        line.push(' ');
-                    }
-                    line.push_str(word);
+            Block::Code(code) => push_words(&mut line, &code),
+            Block::Suggestion { added, .. } => {
+                for added in &added {
+                    push_words(&mut line, added);
+                }
+                if line.is_empty() {
+                    line.push_str("Suggested change");
                 }
             }
             Block::Gap => continue,
@@ -146,6 +163,16 @@ pub fn plain(text: &str) -> String {
         }
     }
     out
+}
+
+/// The words of `text`, each after a space unless `out` is empty.
+fn push_words(out: &mut String, text: &str) {
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
 }
 
 fn push_spans_text(out: &mut String, spans: &[Span]) {
@@ -174,10 +201,30 @@ fn push_plain_part(blocks: &mut Vec<Block>, part: &str) {
 
 fn push_code_part(blocks: &mut Vec<Block>, part: &str) {
     let code = part.strip_prefix('\n').unwrap_or(part);
-    push_block(
-        blocks,
-        Block::Code(unescape(code.strip_suffix('\n').unwrap_or(code))),
-    );
+    let code = code.strip_suffix('\n').unwrap_or(code);
+    let block = code
+        .strip_prefix(SUGGESTION)
+        .filter(|rest| rest.is_empty() || rest.starts_with('\n'))
+        .map_or_else(|| Block::Code(unescape(code)), suggestion);
+    push_block(blocks, block);
+}
+
+/// The suggested change in the `-` and `+` lines of a fence opened with
+/// [`SUGGESTION`]. Other lines are left out.
+fn suggestion(lines: &str) -> Block {
+    let mut removed = Vec::new();
+    let mut added = Vec::new();
+    for line in lines.split('\n') {
+        // Other escapes start `&amp;`, `&lt;`, or `&gt;`, so this finds
+        // only escaped backticks.
+        let line = line.replace("&#96;", "`");
+        if let Some(line) = line.strip_prefix('-') {
+            removed.push(unescape(line));
+        } else if let Some(line) = line.strip_prefix('+') {
+            added.push(unescape(line));
+        }
+    }
+    Block::Suggestion { removed, added }
 }
 
 /// Gaps only separate content: none at either end, next to a code block, or
@@ -196,7 +243,9 @@ fn push_block(blocks: &mut Vec<Block>, block: Block) {
     if block == Block::Gap && !after_content {
         return;
     }
-    if matches!(block, Block::Code(_)) && blocks.last() == Some(&Block::Gap) {
+    if matches!(block, Block::Code(_) | Block::Suggestion { .. })
+        && blocks.last() == Some(&Block::Gap)
+    {
         blocks.pop();
     }
     blocks.push(block);
@@ -539,5 +588,54 @@ mod tests {
     #[test]
     fn an_unclosed_fence_stays_text() {
         assert_eq!(parse("a ```b"), [Block::Line(vec![text("a ```b")])]);
+    }
+
+    fn suggestion(removed: &[&str], added: &[&str]) -> Block {
+        Block::Suggestion {
+            removed: removed.iter().map(|line| (*line).to_owned()).collect(),
+            added: added.iter().map(|line| (*line).to_owned()).collect(),
+        }
+    }
+
+    #[rstest]
+    #[case::replacement(
+        "Try:\n\n```\n<suggestion>\n-a = b &amp;&amp; c\n+a = 1 &lt; 2\n```\nThanks",
+        vec![
+            Block::Line(vec![text("Try:")]),
+            suggestion(&["a = b && c"], &["a = 1 < 2"]),
+            Block::Line(vec![text("Thanks")]),
+        ]
+    )]
+    #[case::deletion_of_unknown_lines("```\n<suggestion>\n```", vec![suggestion(&[], &[])])]
+    #[case::empty_line_and_indent(
+        "```\n<suggestion>\n-    a\n+\n+    b\n```",
+        vec![suggestion(&["    a"], &["", "    b"])]
+    )]
+    #[case::escaped_marker_is_code(
+        "```&lt;suggestion&gt;\n+a```",
+        vec![Block::Code("<suggestion>\n+a".to_owned())]
+    )]
+    #[case::marker_with_more_is_code(
+        "```<suggestions>\n+a```",
+        vec![Block::Code("<suggestions>\n+a".to_owned())]
+    )]
+    fn suggestion_fences_are_suggested_changes(
+        #[case] message: &str,
+        #[case] expected: Vec<Block>,
+    ) {
+        assert_eq!(parse(message), expected);
+    }
+
+    #[test]
+    fn a_deletion_flattens_to_its_heading() {
+        assert_eq!(plain("```\n<suggestion>\n-old\n```"), "Suggested change");
+    }
+
+    #[test]
+    fn a_suggestion_flattens_to_its_new_lines() {
+        assert_eq!(
+            plain("Use:\n```\n<suggestion>\n-old\n+new  value\n```"),
+            "Use: new value"
+        );
     }
 }

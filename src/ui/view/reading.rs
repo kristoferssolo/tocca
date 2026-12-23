@@ -271,10 +271,14 @@ pub fn review_preview(blocks: &[Block]) -> Option<Vec<Block>> {
 }
 
 /// Lines of source text in `block`: each line of a code block, each row of
-/// a table, none for a gap.
+/// a table, a suggested change's heading and each of its lines, none for a
+/// gap.
 fn block_lines(block: &Block) -> usize {
     match block {
         Block::Code(code) => code.lines().count().max(1),
+        Block::Suggestion { removed, added } => {
+            removed.len().saturating_add(added.len()).saturating_add(1)
+        }
         Block::Table { head, rows } => rows.len().saturating_add(usize::from(head.is_some())),
         Block::Gap => 0,
         Block::Line(_) | Block::Quote(_) | Block::Item { .. } | Block::Attachment { .. } => 1,

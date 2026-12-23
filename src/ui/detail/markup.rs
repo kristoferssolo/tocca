@@ -53,6 +53,27 @@ pub(super) fn MessageBlock(
                 "{code}"
             }
         },
+        Block::Suggestion { removed, added } => rsx! {
+            div { class: "my-0.5 overflow-hidden rounded-lg border border-selected",
+                div { class: "border-b border-selected bg-hover px-3.5 py-1.5 text-xs text-muted",
+                    "Suggested change"
+                }
+                div { class: "overflow-x-auto py-1 font-mono text-xs leading-[1.6]",
+                    div { class: "w-max min-w-full",
+                        for (index, line) in removed.into_iter().enumerate() {
+                            DiffLine {
+                                key: "removed-{index}",
+                                line,
+                                added: false,
+                            }
+                        }
+                        for (index, line) in added.into_iter().enumerate() {
+                            DiffLine { key: "added-{index}", line, added: true }
+                        }
+                    }
+                }
+            }
+        },
         Block::Table { head, rows } => rsx! {
             div { class: "my-0.5 overflow-x-auto rounded-lg border border-selected",
                 table { class: "w-max min-w-full border-collapse text-[13px] tabular-nums",
@@ -109,6 +130,22 @@ pub(super) fn MessageBlock(
         Block::Gap => rsx! {
             div { class: "h-1" }
         },
+    }
+}
+
+/// One line of a suggested change, marked and tinted as `added` or removed.
+#[component]
+fn DiffLine(line: String, added: bool) -> Element {
+    let (marker, row, mark) = if added {
+        ("+", "bg-pr-open/10", "text-pr-open")
+    } else {
+        ("-", "bg-pr-closed/10", "text-pr-closed")
+    };
+    rsx! {
+        div { class: "flex whitespace-pre pr-3.5 text-text/85 {row}",
+            span { class: "w-7 shrink-0 select-none text-center {mark}", "{marker}" }
+            "{line}"
+        }
     }
 }
 
