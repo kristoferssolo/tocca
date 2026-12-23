@@ -4,6 +4,8 @@ One inbox for the Jira tickets, GitHub pull requests, and Slack threads
 waiting on you. A ticket and everything mentioning its key form one work item;
 the app opens on the replies, reviews, and fixes that need your move.
 
+![tocca moving through Needs attention and opening My work](docs/media/demo.gif)
+
 ## Install
 
 With `just`, `rustup`, and `mise` installed, run these commands from the repository root.
