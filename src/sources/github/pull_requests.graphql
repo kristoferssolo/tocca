@@ -75,7 +75,11 @@ fragment ReviewThreadPage on PullRequestReviewThreadConnection {
         author {
           ...ActorIdentity
         }
+        body
         bodyText
+        diffHunk
+        originalStartLine
+        originalLine
         createdAt
         url
       }

@@ -13,7 +13,11 @@
               "nodes": [
                 {
                   "author": null,
+                  "body": "Please keep the original error.",
                   "bodyText": "Please keep the original error.",
+                  "diffHunk": "@@ -40,2 +40,2 @@\n     try:\n-        send()\n+        send(timeout=5)",
+                  "originalStartLine": null,
+                  "originalLine": 41,
                   "createdAt": "2026-07-26T10:30:00Z",
                   "url": "https://github.com/paper-grove/relay/pull/41#discussion_r814"
                 }

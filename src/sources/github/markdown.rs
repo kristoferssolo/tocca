@@ -7,17 +7,34 @@
 //! breaks in descriptions, so they stay line breaks, except inside a table
 //! cell, which stays on one line. Tables become the pipe rows
 //! [`crate::mrkdwn`] reads as tables. Text is escaped, so `&`, `<`, and `>`
-//! read as written.
+//! read as written. In a review comment, a `suggestion` code block becomes
+//! the suggested change [`crate::mrkdwn`] reads.
 
-use crate::mrkdwn::{push_escaped, table_row, table_rule};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use crate::mrkdwn::{SUGGESTION, push_escaped, table_row, table_rule};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// The description `markdown` as mrkdwn, with an empty line between blocks.
 #[must_use]
 pub fn to_mrkdwn(markdown: &str) -> String {
+    write(markdown, Writer::default())
+}
+
+/// The review comment `markdown` as mrkdwn, its suggestions replacing
+/// `commented`, the lines the comment is on.
+#[must_use]
+pub fn comment_to_mrkdwn(markdown: &str, commented: Vec<String>) -> String {
+    write(
+        markdown,
+        Writer {
+            commented: Some(commented),
+            ..Writer::default()
+        },
+    )
+}
+
+fn write(markdown: &str, mut writer: Writer) -> String {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut writer = Writer::default();
     for event in Parser::new_ext(markdown, options) {
         writer.event(event);
     }
@@ -38,6 +55,11 @@ struct Writer {
     links: Vec<(usize, String)>,
     /// The text of the code block being read
     code: Option<String>,
+    /// Whether that code block is a suggestion
+    suggesting: bool,
+    /// The lines a review comment is on, which its suggestions replace, or
+    /// `None` outside review comments, where suggestions stay code
+    commented: Option<Vec<String>>,
     /// The rows read so far of the table being read, its head first
     rows: Option<Vec<Vec<String>>>,
     /// The cells read so far of the table row being read
@@ -76,9 +98,15 @@ impl Writer {
                 self.flush();
                 self.quotes = self.quotes.saturating_add(1);
             }
-            Tag::CodeBlock(_) => {
+            Tag::CodeBlock(kind) => {
                 self.flush();
+                // A block opening a list item is written without its marker,
+                // which would otherwise land on the next paragraph.
+                self.marker = None;
                 self.code = Some(String::new());
+                self.suggesting = self.commented.is_some()
+                    && matches!(&kind, CodeBlockKind::Fenced(info)
+                        if info.split_whitespace().next() == Some("suggestion"));
             }
             Tag::List(start) => {
                 self.flush();
@@ -134,6 +162,10 @@ impl Writer {
                 self.quotes = self.quotes.saturating_sub(1);
                 self.lines.push(String::new());
             }
+            TagEnd::CodeBlock if std::mem::take(&mut self.suggesting) => {
+                let code = self.code.take().unwrap_or_default();
+                self.end_suggestion(&code);
+            }
             TagEnd::CodeBlock => {
                 let code = self.code.take().unwrap_or_default();
                 self.lines.push("```".to_owned());
@@ -174,6 +206,30 @@ impl Writer {
             TagEnd::Image => self.close_link("image"),
             _ => {}
         }
+    }
+
+    /// Writes the suggestion `code` as a fence of the commented lines it
+    /// replaces, each after `-`, and its own lines, each after `+`. An empty
+    /// suggestion deletes the lines.
+    fn end_suggestion(&mut self, code: &str) {
+        let added = (!code.is_empty())
+            .then(|| code.strip_suffix('\n').unwrap_or(code).split('\n'))
+            .into_iter()
+            .flatten();
+        let removed = self.commented.iter().flatten().map(String::as_str);
+        self.lines.push("```".to_owned());
+        self.lines.push(SUGGESTION.to_owned());
+        for (marker, line) in removed
+            .map(|line| ('-', line))
+            .chain(added.map(|line| ('+', line)))
+        {
+            let mut out = String::with_capacity(line.len().saturating_add(1));
+            out.push(marker);
+            push_escaped(&mut out, line);
+            self.lines.push(out.replace('`', "&#96;"));
+        }
+        self.lines.push("```".to_owned());
+        self.lines.push(String::new());
     }
 
     /// Writes the table whose rows were just read as pipe rows, with a rule
@@ -343,6 +399,82 @@ mod tests {
     #[case::empty("", "")]
     fn markdown_becomes_mrkdwn(#[case] markdown: &str, #[case] expected: &str) {
         assert_eq!(to_mrkdwn(markdown), expected);
+    }
+
+    #[rstest]
+    #[case::replacement(
+        "Try this:\n\n```suggestion\ndata = {\"a\": 1 < 2}\n```\nOr not.",
+        &["data = {}"],
+        "Try this:\n\n```\n<suggestion>\n-data = {}\n+data = {\"a\": 1 &lt; 2}\n```\n\nOr not."
+    )]
+    #[case::several_lines(
+        "```suggestion\nif a:\n    b()\n```",
+        &["if a:", "    c()"],
+        "```\n<suggestion>\n-if a:\n-    c()\n+if a:\n+    b()\n```"
+    )]
+    #[case::deletion("```suggestion\n```", &["gone()"], "```\n<suggestion>\n-gone()\n```")]
+    #[case::other_code_stays_code("```py\nx\n```", &["y"], "```\nx\n```")]
+    #[case::opening_an_item(
+        "- ```suggestion\n  b\n  ```\n\nThanks",
+        &["a"],
+        "```\n<suggestion>\n-a\n+b\n```\n\nThanks"
+    )]
+    fn comment_suggestions_become_suggested_changes(
+        #[case] markdown: &str,
+        #[case] commented: &[&str],
+        #[case] expected: &str,
+    ) {
+        let commented = commented.iter().map(|line| (*line).to_owned()).collect();
+        assert_eq!(comment_to_mrkdwn(markdown, commented), expected);
+    }
+
+    #[test]
+    fn description_suggestions_stay_code() {
+        assert_eq!(to_mrkdwn("```suggestion\nx\n```"), "```\nx\n```");
+    }
+
+    #[test]
+    fn code_opening_an_item_keeps_its_marker_off_the_next_paragraph() {
+        assert_eq!(
+            to_mrkdwn("- ```\n  x\n  ```\n\nThanks"),
+            "```\nx\n```\n\nThanks"
+        );
+    }
+
+    #[test]
+    fn backticks_in_suggestions_survive_the_fence() {
+        let blocks = mrkdwn::parse(&comment_to_mrkdwn(
+            "```suggestion\nconst fence = \"\";\n```\nThanks",
+            vec!["const fence = \"```\";".to_owned()],
+        ));
+        assert_eq!(
+            blocks,
+            [
+                Block::Suggestion {
+                    removed: vec!["const fence = \"```\";".to_owned()],
+                    added: vec!["const fence = \"\";".to_owned()],
+                },
+                Block::Line(vec![mrkdwn::Span::Text {
+                    text: "Thanks".to_owned(),
+                    style: mrkdwn::Style::default(),
+                }]),
+            ]
+        );
+    }
+
+    #[test]
+    fn comment_suggestions_parse_as_suggested_changes() {
+        let blocks = mrkdwn::parse(&comment_to_mrkdwn(
+            "```suggestion\na && b\n```",
+            vec!["a & b".to_owned()],
+        ));
+        assert_eq!(
+            blocks,
+            [Block::Suggestion {
+                removed: vec!["a & b".to_owned()],
+                added: vec!["a && b".to_owned()],
+            }]
+        );
     }
 
     #[test]
