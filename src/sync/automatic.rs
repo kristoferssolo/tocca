@@ -120,7 +120,9 @@ impl SyncService {
                             key: key.clone(),
                             merged_at,
                         }),
-                        Action::ShareForReview { .. } | Action::ShareStack { .. } => None,
+                        Action::ShareForReview { .. }
+                        | Action::ShareStack { .. }
+                        | Action::MarkReady { .. } => None,
                     })
             })
             .filter(|due| !state.auto_transition_attempted(&due.key, due.merged_at))

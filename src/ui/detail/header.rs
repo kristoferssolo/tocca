@@ -103,7 +103,7 @@ pub(super) fn review_summary(
 }
 
 /// Where a context lives, linked to it, then its status, which the user can
-/// set by hand, and its one-click fix.
+/// set by hand, and its one-click fixes.
 #[component]
 pub(super) fn ContextHeader(
     review_actions: Option<Element>,
@@ -114,7 +114,7 @@ pub(super) fn ContextHeader(
     status: String,
     manual: Option<ContextStatus>,
     done: bool,
-    action: Option<Action>,
+    actions: Vec<Action>,
     show_icon: bool,
     show_done: bool,
     /// Opens the add-link form, for a ticket
@@ -158,9 +158,7 @@ pub(super) fn ContextHeader(
                     quick: view::QuickDone::new(manual, done),
                 }
             }
-            if let Some(action) = action {
-                ActionButton { action }
-            }
+            ActionButtons { actions }
             if let Some(mut linking) = linking {
                 button {
                     r#type: "button",
@@ -178,16 +176,27 @@ pub(super) fn ContextHeader(
     }
 }
 
+/// One-click fixes, the first of which leads.
+#[component]
+pub fn ActionButtons(actions: Vec<Action>) -> Element {
+    rsx! {
+        for (index, action) in actions.into_iter().enumerate() {
+            ActionButton { action, primary: index == 0 }
+        }
+    }
+}
+
 /// Applies a one-click fix.
 #[component]
-pub fn ActionButton(action: Action) -> Element {
+fn ActionButton(action: Action, primary: bool) -> Element {
     let state = use_context::<AppState>();
     let pending = state.pending_action.read().as_ref() == Some(&action);
     let label = view::action_label(&action);
     rsx! {
         button {
             r#type: "button",
-            class: "btn btn-primary btn-small",
+            class: "btn btn-small",
+            class: if primary { "btn-primary" },
             disabled: pending,
             onclick: move |_| state.perform(action.clone()),
             if pending {

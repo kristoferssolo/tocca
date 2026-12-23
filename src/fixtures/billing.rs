@@ -5,7 +5,9 @@ use crate::{
         Action, ChannelKind, Context, PrState, PullRequest, ReviewDecision, StatusCategory, Thread,
         ThreadContext, ThreadId, ThreadState, TicketKey, Turn, Waiting,
     },
-    fixtures::builders::{Clock, dace, me, message, mine, pull_request, slack, thread, ticket},
+    fixtures::builders::{
+        Clock, ORG, dace, me, message, mine, pull_request, slack, thread, ticket,
+    },
 };
 
 pub(super) fn statement_dates(at: Clock, key: &TicketKey) -> Thread {
@@ -82,6 +84,11 @@ pub(super) fn vat_rounding(at: Clock, key: &TicketKey) -> Thread {
             at: at.hours_ago(2),
             remind_at: Some(at.hours_ahead(20)),
         }),
+        ready: vec![Action::MarkReady {
+            repo: format!("{ORG}/ledger-api"),
+            numbers: vec![214],
+            share: true,
+        }],
         ..thread(
             ThreadId::for_ticket(key),
             "VAT rounding on credit notes",

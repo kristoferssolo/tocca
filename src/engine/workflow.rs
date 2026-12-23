@@ -3,13 +3,10 @@ use crate::{
         Action, Context, PrRole, PrState, PullRequest, Staging, StatusCategory, Thread, ThreadId,
         Ticket,
     },
-    engine::Input,
+    engine::{Input, stacks::StackActions},
 };
 use jiff::Timestamp;
-use std::{
-    collections::{HashMap, HashSet},
-    fmt::Write,
-};
+use std::{collections::HashSet, fmt::Write};
 
 /// Jira status names used by the transition actions
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,7 +180,7 @@ pub(super) fn collect_thread_actions(
     contexts: &[&Context],
     authored: &AuthoredPrSummary,
     manual: Option<Action>,
-    share_stacks: &HashMap<(&str, u64), Action>,
+    share_stacks: &StackActions<'_>,
     shared_for_review: &HashSet<ThreadId>,
     key_buf: &mut String,
 ) -> Vec<Action> {
@@ -205,6 +202,35 @@ pub(super) fn collect_thread_actions(
         } else if let Some(action) = share_for_review(pr, shared_for_review, key_buf) {
             actions.push(action);
         }
+    }
+    actions
+}
+
+/// What finishes each of the user's drafts: its whole stack in one go while
+/// none of it is shared, and the draft alone
+pub(super) fn ready_actions(
+    contexts: &[&Context],
+    ready_stacks: &StackActions<'_>,
+    shared_for_review: &HashSet<ThreadId>,
+) -> Vec<Action> {
+    let mut actions = Vec::new();
+    for context in contexts {
+        let Context::PullRequest(pr) = context else {
+            continue;
+        };
+        if pr.role != PrRole::Author || pr.state != PrState::Draft {
+            continue;
+        }
+        if let Some(stack) = ready_stacks.get(&(pr.repo.as_str(), pr.number))
+            && !actions.contains(stack)
+        {
+            actions.push(stack.clone());
+        }
+        actions.push(Action::MarkReady {
+            repo: pr.repo.clone(),
+            numbers: vec![pr.number],
+            share: !shared_for_review.contains(&ThreadId::for_pull_request(&pr.repo, pr.number)),
+        });
     }
     actions
 }
@@ -382,6 +408,31 @@ mod tests {
                 numbers: vec![1, 2, 3],
             }]
         );
+    }
+
+    #[rstest]
+    #[case::not_shared(false)]
+    #[case::shared_before_it_became_a_draft(true)]
+    fn a_draft_offers_to_finish_it_without_asking(#[case] shared: bool) {
+        let draft = pr(1, Author, Draft);
+        let reviewed = pr(2, Reviewer { requested: false }, Draft);
+        let shared_ids = shared
+            .then(|| ThreadId::for_pull_request(&draft.repo, 1))
+            .into_iter()
+            .collect();
+        let thread = single_thread(&[Context::PullRequest(draft)], &shared_ids, None);
+        assert_eq!(
+            thread.ready,
+            [Action::MarkReady {
+                repo: "example/blocks".to_owned(),
+                numbers: vec![1],
+                share: !shared,
+            }]
+        );
+        assert_eq!(thread.actions, []);
+
+        let theirs = single_thread(&[Context::PullRequest(reviewed)], &shared_ids, None);
+        assert_eq!(theirs.ready, []);
     }
 
     #[rstest]

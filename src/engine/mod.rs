@@ -54,6 +54,10 @@
 //! one has reached staging and no attempt was recorded for the latest merge,
 //! the transition is automatic; otherwise it is a manual action. A recorded
 //! attempt covers a failed automatic move and a ticket sent back from QA.
+//! Each authored draft offers to mark it ready for review and share it in one
+//! step, alone or, until a member is shared, with its whole stack. One already
+//! shared is only marked ready. These offers wait for the user to finish the
+//! draft, so they are not actions and change nothing else.
 //! A manual status fix makes the ticket the user's move, and any action makes
 //! the thread the user's move. Automatic transitions are neither. A ticket
 //! past review, or one waiting on staging or an automatic move, is someone
@@ -140,12 +144,14 @@ use crate::{
     engine::{
         grouping::group_contexts,
         presentation::{context_active_at, project, title, updated_at},
-        stacks::share_stack_actions,
+        stacks::{StackActions, ready_stack_actions, share_stack_actions},
         turns::{
             MessageActivity, context_turn, holds_at, quiet_channel_since, unread_since, with_mark,
         },
         waits::{unanswered_question, with_wait},
-        workflow::{AuthoredPrSummary, TicketStep, collect_thread_actions, ticket_step},
+        workflow::{
+            AuthoredPrSummary, TicketStep, collect_thread_actions, ready_actions, ticket_step,
+        },
     },
 };
 use jiff::Timestamp;
@@ -178,9 +184,19 @@ pub struct Input<'a> {
 pub fn build_threads(input: &Input<'_>, now: Timestamp) -> Vec<Thread> {
     let mut key_buf = String::new();
     let share_stacks = share_stack_actions(input.contexts, input.shared_for_review);
+    let ready_stacks = ready_stack_actions(input.contexts, input.shared_for_review);
     let mut threads = group_contexts(input.contexts, input.jira_projects, input.placements)
         .into_iter()
-        .map(|(id, contexts)| build_thread(id, &contexts, input, &share_stacks, now, &mut key_buf))
+        .map(|(id, contexts)| {
+            build_thread(
+                id,
+                &contexts,
+                input,
+                (&share_stacks, &ready_stacks),
+                now,
+                &mut key_buf,
+            )
+        })
         .collect::<Vec<_>>();
     threads.sort_unstable_by(|a, b| {
         b.updated_at
@@ -194,7 +210,7 @@ fn build_thread(
     id: ThreadId,
     contexts: &[&Context],
     input: &Input<'_>,
-    share_stacks: &HashMap<(&str, u64), Action>,
+    (share_stacks, ready_stacks): (&StackActions<'_>, &StackActions<'_>),
     now: Timestamp,
     key_buf: &mut String,
 ) -> Thread {
@@ -294,6 +310,7 @@ fn build_thread(
         state,
         actions,
         automatic,
+        ready: ready_actions(contexts, ready_stacks, input.shared_for_review),
         waiting,
         asked,
         updated_at,

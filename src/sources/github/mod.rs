@@ -4,6 +4,7 @@ mod error;
 mod graphql;
 mod markdown;
 mod model;
+mod ready;
 
 pub use crate::sources::github::error::GitHubError;
 use crate::{

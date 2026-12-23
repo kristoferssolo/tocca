@@ -119,6 +119,7 @@ pub fn thread(
         state,
         actions: Vec::new(),
         automatic: Vec::new(),
+        ready: Vec::new(),
         waiting: None,
         asked: None,
         updated_at,

@@ -12,6 +12,14 @@ pub enum Action {
     /// Post a stack of pull requests to the review channel in one message,
     /// listed bottom first in the order to review them.
     ShareStack { repo: String, numbers: Vec<u64> },
+    /// Mark the user's draft pull requests ready for review, listed bottom
+    /// first when they form a stack. `share` also posts them to the review
+    /// channel in one message; it is false once one is already there.
+    MarkReady {
+        repo: String,
+        numbers: Vec<u64>,
+        share: bool,
+    },
 }
 
 /// A state the user set by hand. It outranks the derived state until it
@@ -82,6 +90,11 @@ pub struct Thread {
     /// the user and do not make the thread the user's move.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automatic: Vec<Action>,
+    /// What finishes the user's drafts. Only the user knows when a draft is
+    /// finished, so unlike `actions` these never ask for anything: they do
+    /// not change the thread's state, end a wait, or count as a next step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ready: Vec<Action>,
     /// The wait the user set by hand, while it holds. The thread is
     /// [`ThreadState::Waiting`] until its reminder is due, then
     /// [`ThreadState::Inbox`].
@@ -185,7 +198,7 @@ impl Thread {
             Action::ShareStack { repo, numbers } => {
                 *repo == pr.repo && numbers.contains(&pr.number)
             }
-            Action::TransitionTicket { .. } => false,
+            Action::TransitionTicket { .. } | Action::MarkReady { .. } => false,
         })
     }
 }

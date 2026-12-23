@@ -89,8 +89,19 @@ impl GraphQlClient {
         Ok(serde_json::from_slice(&body)?)
     }
 
+    /// Runs one of the sync queries
     pub async fn post<T: DeserializeOwned>(
         &self,
+        operation_name: &str,
+        variables: impl Serialize,
+    ) -> Result<T, GitHubError> {
+        self.post_document(QUERY, operation_name, variables).await
+    }
+
+    /// Runs the operation `operation_name` of a GraphQL `document`
+    pub async fn post_document<T: DeserializeOwned>(
+        &self,
+        document: &'static str,
         operation_name: &str,
         variables: impl Serialize,
     ) -> Result<T, GitHubError> {
@@ -99,7 +110,7 @@ impl GraphQlClient {
             .post(self.endpoint.clone())
             .header(AUTHORIZATION, self.authorization.clone())
             .json(&Request {
-                query: QUERY,
+                query: document,
                 operation_name,
                 variables,
             })

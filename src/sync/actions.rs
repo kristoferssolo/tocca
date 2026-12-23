@@ -42,6 +42,9 @@ impl SyncService {
     ///   persists the pull request in `shared_prs`, and refreshes [`Source::Slack`].
     /// - [`Action::ShareStack`] does the same with every member of the stack in
     ///   one post.
+    /// - [`Action::MarkReady`] marks drafts ready via the configured draft
+    ///   finisher, shares them the same way when asked to, and refreshes
+    ///   [`Source::GitHub`] and [`Source::Slack`].
     ///
     /// # Errors
     ///
@@ -58,12 +61,30 @@ impl SyncService {
                 self.share_for_review(repo, slice::from_ref(number)).await
             }
             Action::ShareStack { repo, numbers } => self.share_for_review(repo, numbers).await,
+            Action::MarkReady {
+                repo,
+                numbers,
+                share,
+            } => self.finish_drafts(repo, numbers, *share).await,
+        }
+    }
+
+    async fn share_for_review(&self, repo: &str, numbers: &[u64]) -> Result<ActionOutcome> {
+        self.post_for_review(repo, numbers).await?;
+        if self.inner.sources.contains_key(&Source::Slack) {
+            self.finish_action_refresh(Source::Slack).await
+        } else {
+            Ok(ActionOutcome {
+                source: Source::Slack,
+                refresh: None,
+                snapshot: self.inner.mutate_and_rebuild(|_| {}),
+            })
         }
     }
 
     /// Posts pull requests `numbers` of `repo` in one review message, then
-    /// records each as shared
-    async fn share_for_review(&self, repo: &str, numbers: &[u64]) -> Result<ActionOutcome> {
+    /// records each as shared. The caller publishes the change.
+    pub(super) async fn post_for_review(&self, repo: &str, numbers: &[u64]) -> Result<()> {
         let sharer = self
             .inner
             .review_sharer
@@ -97,30 +118,16 @@ impl SyncService {
                 .await?;
         }
 
-        if self.inner.sources.contains_key(&Source::Slack) {
-            {
-                let mut state = self
-                    .inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                for &number in numbers {
-                    state.mark_pr_shared(repo, number);
-                }
-            }
-            self.finish_action_refresh(Source::Slack).await
-        } else {
-            let snapshot = self.inner.mutate_and_rebuild(|inputs| {
-                for &number in numbers {
-                    inputs.mark_pr_shared(repo, number);
-                }
-            });
-            Ok(ActionOutcome {
-                source: Source::Slack,
-                refresh: None,
-                snapshot,
-            })
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for &number in numbers {
+            state.mark_pr_shared(repo, number);
         }
+        drop(state);
+        Ok(())
     }
 
     fn build_share_payload(&self, repo: &str, numbers: &[u64]) -> Vec<SharePullRequest> {

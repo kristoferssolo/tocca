@@ -10,6 +10,8 @@ use crate::sources::jira::JiraClient;
 use crate::store::Source;
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::sync::error::SourceError;
+#[cfg(feature = "github")]
+use crate::sync::source::DraftFinisher;
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::sync::source::{ContextSource, SourceFetch};
 #[cfg(feature = "jira")]
@@ -139,7 +141,7 @@ impl fmt::Debug for GitHubSourceConfig {
     }
 }
 
-/// Adapter bridging [`GitHubClient`] into [`ContextSource`]
+/// Adapter bridging [`GitHubClient`] into [`ContextSource`] and [`DraftFinisher`]
 #[cfg(feature = "github")]
 pub struct GitHubSource {
     client: GitHubClient,
@@ -221,6 +223,14 @@ impl ContextSource for GitHubSource {
             .map(Context::PullRequest)
             .collect();
         Ok(SourceFetch::contexts(contexts))
+    }
+}
+
+#[cfg(feature = "github")]
+impl DraftFinisher for GitHubSource {
+    async fn mark_ready(&self, repo: &str, number: u64) -> Result<(), SourceError> {
+        self.client.mark_ready(repo, number).await?;
+        Ok(())
     }
 }
 

@@ -1,0 +1,17 @@
+query FindDraft($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      id
+      state
+      isDraft
+    }
+  }
+}
+
+mutation MarkReady($id: ID!) {
+  markPullRequestReadyForReview(input: { pullRequestId: $id }) {
+    pullRequest {
+      isDraft
+    }
+  }
+}
