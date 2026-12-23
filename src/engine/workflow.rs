@@ -173,6 +173,17 @@ pub(super) enum TicketStep {
     Waiting,
 }
 
+impl TicketStep {
+    /// The transition the user applies, and those the sync service applies
+    pub(super) fn into_actions(self) -> (Option<Action>, Vec<Action>) {
+        match self {
+            Self::Manual(action) => (Some(action), Vec::new()),
+            Self::Automatic(action) => (None, vec![action]),
+            Self::Waiting | Self::None => (None, Vec::new()),
+        }
+    }
+}
+
 /// The latest merge among a thread's authored pull requests, which its
 /// automatic transitions cover
 #[must_use]

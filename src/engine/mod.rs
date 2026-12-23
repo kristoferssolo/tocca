@@ -260,11 +260,7 @@ fn build_thread(
         );
         thread_contexts.push(thread_context);
     }
-    let (manual, automatic) = match step {
-        TicketStep::Manual(action) => (Some(action), Vec::new()),
-        TicketStep::Automatic(action) => (None, vec![action]),
-        TicketStep::Waiting | TicketStep::None => (None, Vec::new()),
-    };
+    let (manual, automatic) = step.into_actions();
     let actions = collect_thread_actions(
         contexts,
         &authored,
