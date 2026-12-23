@@ -2,6 +2,7 @@ use crate::{
     domain::{
         Checks, Message, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging, TicketKey,
     },
+    mrkdwn::push_escaped,
     sources::github::{GitHubError, markdown},
 };
 use jiff::Timestamp;
@@ -262,11 +263,12 @@ impl ReviewThread {
         {
             return None;
         }
+        let text = comment.text();
         Some(Message {
             author: Actor::person(comment.author),
             from_me: false,
             mentions_me: mentions(&comment.body_text, login),
-            text: comment.body_text,
+            text,
             at: comment.created_at,
             url: Some(comment.url),
         })
@@ -333,9 +335,66 @@ struct CommentConnection {
 #[serde(rename_all = "camelCase")]
 struct Comment {
     author: Option<Actor>,
+    /// Markdown, as written
+    body: String,
+    /// The text GitHub shows, without addresses of links
     body_text: String,
+    /// The diff up to the last line the comment is on, in the commit it was
+    /// written on
+    diff_hunk: String,
+    /// The first line of a comment on several lines, in that commit
+    original_start_line: Option<usize>,
+    /// The last line the comment is on, in that commit, or `None` for a
+    /// comment on the whole file
+    original_line: Option<usize>,
     created_at: Timestamp,
     url: String,
+}
+
+impl Comment {
+    /// The comment as mrkdwn, or the text GitHub shows when the Markdown
+    /// holds nothing but HTML, which the converter drops.
+    fn text(&self) -> String {
+        let text = markdown::comment_to_mrkdwn(&self.body, self.commented_lines());
+        if !text.is_empty() || self.body_text.trim().is_empty() {
+            return text;
+        }
+        let mut escaped = String::with_capacity(self.body_text.len());
+        push_escaped(&mut escaped, self.body_text.trim());
+        escaped
+    }
+
+    /// The text of the lines the comment is on, the ones a suggestion in it
+    /// replaces: the last lines of the new side of its diff hunk. Empty for a
+    /// comment on the whole file or on removed lines, which take no
+    /// suggestion.
+    fn commented_lines(&self) -> Vec<String> {
+        let Some(last) = self.original_line else {
+            return Vec::new();
+        };
+        let count = last
+            .saturating_sub(self.original_start_line.unwrap_or(last))
+            .saturating_add(1);
+        let lines = self
+            .diff_hunk
+            .lines()
+            .filter(|line| !line.starts_with("@@") && !line.starts_with('\\'));
+        if lines
+            .clone()
+            .next_back()
+            .is_none_or(|line| line.starts_with('-'))
+        {
+            return Vec::new();
+        }
+        let mut new_side = lines
+            .rev()
+            .filter_map(|line| line.strip_prefix([' ', '+']))
+            .take(count)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        new_side.reverse();
+        new_side
+    }
 }
 
 #[cfg(test)]
@@ -352,5 +411,57 @@ mod tests {
     #[case::absent("looks good", false)]
     fn mentions_match_the_whole_login(#[case] text: &str, #[case] expected: bool) {
         assert_eq!(mentions(text, "samb"), expected);
+    }
+
+    fn comment(diff_hunk: &str, start: Option<usize>, line: Option<usize>) -> Comment {
+        Comment {
+            author: None,
+            body: String::new(),
+            body_text: String::new(),
+            diff_hunk: diff_hunk.to_owned(),
+            original_start_line: start,
+            original_line: line,
+            created_at: Timestamp::UNIX_EPOCH,
+            url: String::new(),
+        }
+    }
+
+    const HUNK: &str = "@@ -20,4 +20,4 @@ def settings():\n     sentry_sdk.init(\n-        dsn=OLD,\n+        dsn=DSN,\n         data_collection={},";
+
+    #[test]
+    fn html_only_comments_fall_back_to_the_shown_text() {
+        let mut comment = comment(HUNK, None, Some(23));
+        comment.body = "<details><summary>Why</summary>a < b</details>".to_owned();
+        comment.body_text = "Why\na < b".to_owned();
+        assert_eq!(comment.text(), "Why\na &lt; b");
+    }
+
+    #[test]
+    fn markdown_comments_skip_the_shown_text() {
+        let mut comment = comment(HUNK, None, Some(23));
+        comment.body = "Use `x`".to_owned();
+        comment.body_text = "Use x".to_owned();
+        assert_eq!(comment.text(), "Use `x`");
+    }
+
+    #[rstest]
+    #[case::one_line(HUNK, None, Some(23), &["        data_collection={},"])]
+    #[case::several_lines(
+        HUNK,
+        Some(21),
+        Some(23),
+        &["    sentry_sdk.init(", "        dsn=DSN,", "        data_collection={},"]
+    )]
+    #[case::more_than_the_hunk(HUNK, Some(1), Some(23), &["    sentry_sdk.init(", "        dsn=DSN,", "        data_collection={},"])]
+    #[case::removed_line("@@ -1,2 +1,1 @@\n a\n-b", None, Some(2), &[])]
+    #[case::no_newline_marker("@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file", None, Some(1), &["b"])]
+    #[case::whole_file("", None, None, &[])]
+    fn commented_lines_come_from_the_new_side_of_the_hunk(
+        #[case] hunk: &str,
+        #[case] start: Option<usize>,
+        #[case] line: Option<usize>,
+        #[case] expected: &[&str],
+    ) {
+        assert_eq!(comment(hunk, start, line).commented_lines(), expected);
     }
 }
