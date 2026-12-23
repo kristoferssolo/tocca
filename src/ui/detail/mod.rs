@@ -8,7 +8,7 @@ mod notes;
 
 pub use crate::ui::detail::{
     forms::AddTicketForm,
-    header::{ActionButton, QuickDoneButton, review_source},
+    header::{ActionButtons, QuickDoneButton, review_source},
     notes::{Composer, composer_id},
 };
 use crate::{
@@ -80,9 +80,13 @@ pub fn ContextPanel(
             {move_form}
         };
     }
-    let action = view::context_action(context, &thread.actions)
-        .filter(|_| show_fix)
-        .cloned();
+    let actions = if show_fix {
+        let mut actions = view::ready_actions(&thread, context);
+        actions.extend(view::context_action(context, &thread.actions).cloned());
+        actions
+    } else {
+        Vec::new()
+    };
     let review = review_actions.is_some();
     let header = rsx! {
         if review && let Context::PullRequest(pr) = context {
@@ -106,7 +110,7 @@ pub fn ContextPanel(
                 status: view::status(context),
                 manual: thread_context.manual,
                 done: thread_context.turn == Turn::Done,
-                action,
+                actions,
                 show_icon,
                 show_done,
                 linking: matches!(context, Context::Ticket(ticket) if ticket.unavailable.is_none())

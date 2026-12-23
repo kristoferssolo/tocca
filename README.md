@@ -34,7 +34,8 @@ settings (keeping comments) and restarts the sources. See
   hidden). Tokens live in the macOS login Keychain or Linux Secret Service
   (requires `secret-tool` from `libsecret-tools` on Debian/Ubuntu or
   `libsecret` on Fedora/Arch, plus an unlocked service such as GNOME Keyring).
-  There is no plaintext fallback, and tokens never go into `config.toml` or
+  Marking drafts ready needs a GitHub token that can write to pull requests;
+  everything else on GitHub only reads. There is no plaintext fallback, and tokens never go into `config.toml` or
   SQLite.
 
 ## Usage
@@ -52,6 +53,10 @@ only; the menu beside it holds the other ways to put work away, each showing
 what brings it back (done with the whole work item, waiting on a reply, or
 snooze). Outside Needs attention, open work is split by work item between My
 work (what you have started) and Todo (asks you have not taken up).
+
+On your own draft pull request, "Mark ready and share" marks it ready for
+review on GitHub and posts it to the review channel in one step. A stack with
+drafts can go out together in one post, bottom first.
 
 ## Keybindings
 

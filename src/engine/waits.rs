@@ -50,21 +50,25 @@ pub fn wait_signals(contexts: &[ThreadContext], actions: &[Action]) -> Vec<Strin
         signals.push(match action {
             Action::TransitionTicket { key, to_status } => format!("move {key} to {to_status}"),
             Action::ShareForReview { repo, number } => format!("share {repo}#{number}"),
-            Action::ShareStack { repo, numbers } => {
-                let mut out = format!("share {repo}#");
-                for (index, number) in numbers.iter().enumerate() {
-                    if index > 0 {
-                        out.push(',');
-                    }
-                    let _ = write!(out, "{number}");
-                }
-                out
-            }
+            Action::ShareStack { repo, numbers } => numbered("share", repo, numbers),
+            Action::MarkReady { repo, numbers, .. } => numbered("ready", repo, numbers),
         });
     }
     signals.sort_unstable();
     signals.dedup();
     signals
+}
+
+/// `verb owner/name#1,2`
+fn numbered(verb: &str, repo: &str, numbers: &[u64]) -> String {
+    let mut out = format!("{verb} {repo}#");
+    for (index, number) in numbers.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{number}");
+    }
+    out
 }
 
 /// The state of a thread whose derived state is `derived`, given the wait the

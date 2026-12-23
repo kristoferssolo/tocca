@@ -11,25 +11,50 @@ struct Stack<'a> {
     numbers: Vec<u64>,
 }
 
+/// Stack actions by the repository and number of each member
+pub(super) type StackActions<'a> = HashMap<(&'a str, u64), Action>;
+
 /// The [`Action::ShareStack`] of each stack that has no member shared yet,
 /// keyed by every member's repository and number
 pub(super) fn share_stack_actions<'a>(
     contexts: &'a [Context],
     shared: &HashSet<ThreadId>,
-) -> HashMap<(&'a str, u64), Action> {
+) -> StackActions<'a> {
+    unshared_stack_actions(stacks(contexts, false), shared, |repo, numbers| {
+        Action::ShareStack { repo, numbers }
+    })
+}
+
+/// The [`Action::MarkReady`] of each stack, drafts included, that has no
+/// member shared yet, keyed by every member's repository and number
+pub(super) fn ready_stack_actions<'a>(
+    contexts: &'a [Context],
+    shared: &HashSet<ThreadId>,
+) -> StackActions<'a> {
+    unshared_stack_actions(stacks(contexts, true), shared, |repo, numbers| {
+        Action::MarkReady {
+            repo,
+            numbers,
+            share: true,
+        }
+    })
+}
+
+fn unshared_stack_actions<'a>(
+    stacks: Vec<Stack<'a>>,
+    shared: &HashSet<ThreadId>,
+    action: impl Fn(String, Vec<u64>) -> Action,
+) -> StackActions<'a> {
     let mut actions = HashMap::new();
-    for Stack { repo, numbers } in stacks(contexts) {
+    for Stack { repo, numbers } in stacks {
         if !shared.is_empty()
             && numbers
                 .iter()
-                .any(|&number| shared.contains(&ThreadId::for_pull_request(repo, number)))
+                .any(|&number| shared.contains(&ThreadId::for_shared_pull_request(repo, number)))
         {
             continue;
         }
-        let action = Action::ShareStack {
-            repo: repo.to_owned(),
-            numbers: numbers.clone(),
-        };
+        let action = action(repo.to_owned(), numbers.clone());
         for number in numbers {
             actions.insert((repo, number), action.clone());
         }
@@ -37,23 +62,23 @@ pub(super) fn share_stack_actions<'a>(
     actions
 }
 
-/// Stacks of the user's open, non-draft authored pull requests. In one
-/// repository, a pull request whose base branch is another's head branch sits
-/// on top of it.
+/// Stacks of the user's open authored pull requests, with `drafts` or without.
+/// In one repository, a pull request whose base branch is another's head branch
+/// sits on top of it.
 ///
 /// A stack starts at a pull request whose base is no member's head, usually
 /// one based on the default branch. When several pull requests share a base,
 /// the fork stays one stack, listed depth first with siblings by number, so
-/// each pull request follows the one it is based on. Drafts, merged and closed
-/// pull requests, and ones without branch names (cached before those were
+/// each pull request follows the one it is based on. Merged and closed pull
+/// requests, and ones without branch names (cached before those were
 /// kept) are not members. A stack has at least two pull requests.
-fn stacks(contexts: &[Context]) -> Vec<Stack<'_>> {
+fn stacks(contexts: &[Context], drafts: bool) -> Vec<Stack<'_>> {
     let mut open = contexts
         .iter()
         .filter_map(|context| match context {
             Context::PullRequest(pr)
                 if pr.role == PrRole::Author
-                    && pr.state == PrState::Open
+                    && (pr.state == PrState::Open || drafts && pr.state == PrState::Draft)
                     && !pr.head_branch.is_empty() =>
             {
                 Some(pr)
@@ -219,10 +244,38 @@ mod tests {
             .into_iter()
             .map(Context::PullRequest)
             .collect::<Vec<_>>();
-        let found = stacks(&contexts)
+        let found = stacks(&contexts, false)
             .into_iter()
             .map(|stack| (stack.repo, stack.numbers))
             .collect::<Vec<_>>();
         assert_eq!(found, expected);
+    }
+
+    #[rstest]
+    #[case::nothing_shared(&[], true)]
+    #[case::bottom_shared(&[1], false)]
+    fn a_stack_with_drafts_is_marked_ready_as_one_until_a_member_is_shared(
+        #[case] shared: &[u64],
+        #[case] offered: bool,
+    ) {
+        let contexts = [
+            pr(REPO, 1, "a", "main"),
+            with(PrState::Draft, pr(REPO, 2, "b", "a")),
+            with(PrState::Draft, pr(REPO, 3, "c", "b")),
+        ]
+        .map(Context::PullRequest);
+        let shared = shared
+            .iter()
+            .map(|&number| ThreadId::for_pull_request(REPO, number))
+            .collect();
+        let actions = ready_stack_actions(&contexts, &shared);
+        let expected = offered.then(|| Action::MarkReady {
+            repo: REPO.to_owned(),
+            numbers: vec![1, 2, 3],
+            share: true,
+        });
+        for number in 1..=3 {
+            assert_eq!(actions.get(&(REPO, number)), expected.as_ref());
+        }
     }
 }

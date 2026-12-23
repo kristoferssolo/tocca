@@ -124,6 +124,15 @@ impl ThreadId {
         Self(format!("pr:{repo}#{number}"))
     }
 
+    /// The key of a pull request shared for review, for
+    /// [`crate::engine::Input::shared_for_review`]. GitHub ignores case in
+    /// repository names and Slack keeps the case someone posted, so the key
+    /// ignores it too.
+    #[must_use]
+    pub fn for_shared_pull_request(repo: &str, number: u64) -> Self {
+        Self::for_pull_request(&repo.to_ascii_lowercase(), number)
+    }
+
     /// The thread of a Slack conversation without a linked ticket or pull request.
     #[must_use]
     pub fn for_slack_thread(channel_id: &str, thread_ts: &str) -> Self {

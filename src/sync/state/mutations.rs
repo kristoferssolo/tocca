@@ -222,7 +222,7 @@ impl CachedInputs {
     pub(in crate::sync) fn mark_pr_shared(&mut self, repo: &str, number: u64) {
         if self
             .shared_for_review
-            .insert(ThreadId::for_pull_request(repo, number))
+            .insert(ThreadId::for_shared_pull_request(repo, number))
         {
             self.dirty_threads = true;
         }

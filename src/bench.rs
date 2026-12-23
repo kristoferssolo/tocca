@@ -197,6 +197,7 @@ pub fn threads() -> Vec<Arc<Thread>> {
                     to_status: "In review".to_owned(),
                 }],
                 automatic: Vec::new(),
+                ready: Vec::new(),
                 waiting: None,
                 asked: None,
                 updated_at: at,

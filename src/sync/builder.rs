@@ -11,9 +11,9 @@ use crate::{
         refresh::RefreshSlot,
         snooze,
         source::{
-            ContextSource, ErasedContextSource, ErasedReviewSharer, ErasedTicketFetcher,
-            ErasedTicketLinker, ErasedTicketTransitioner, ReviewSharer, TicketFetcher,
-            TicketLinker, TicketTransitioner,
+            ContextSource, DraftFinisher, ErasedContextSource, ErasedDraftFinisher,
+            ErasedReviewSharer, ErasedTicketFetcher, ErasedTicketLinker, ErasedTicketTransitioner,
+            ReviewSharer, TicketFetcher, TicketLinker, TicketTransitioner,
         },
         start::TicketMoves,
         state::{CachedInputs, RebuildConfig},
@@ -40,6 +40,7 @@ pub struct SyncServiceBuilder {
     ticket_linker: Option<Arc<dyn ErasedTicketLinker>>,
     ticket_fetcher: Option<Arc<dyn ErasedTicketFetcher>>,
     review_sharer: Option<Arc<dyn ErasedReviewSharer>>,
+    draft_finisher: Option<Arc<dyn ErasedDraftFinisher>>,
     clock: Arc<ClockFn>,
 }
 
@@ -58,6 +59,7 @@ impl SyncServiceBuilder {
             ticket_linker: None,
             ticket_fetcher: None,
             review_sharer: None,
+            draft_finisher: None,
             clock: Arc::new(Timestamp::now),
         }
     }
@@ -187,11 +189,25 @@ impl SyncServiceBuilder {
         self
     }
 
-    /// Register the built-in [`GitHubSource`] for fetching pull requests
+    /// Register a source that implements both [`ContextSource`] and [`DraftFinisher`]
+    #[must_use]
+    pub fn with_github_action_source<S>(mut self, source: S) -> Self
+    where
+        S: ContextSource + DraftFinisher + 'static,
+    {
+        let shared = Arc::new(source);
+        let context_source: Arc<dyn ErasedContextSource> = Arc::<S>::clone(&shared);
+        self.sources.insert(shared.source(), context_source);
+        self.draft_finisher = Some(shared);
+        self
+    }
+
+    /// Register the built-in [`GitHubSource`] for fetching pull requests and
+    /// marking drafts ready
     #[cfg(feature = "github")]
     #[must_use]
     pub fn with_github(self, github: GitHubSource) -> Self {
-        self.with_source(github)
+        self.with_github_action_source(github)
     }
 
     /// Override the wall clock used for timestamps and snooze evaluation
@@ -229,6 +245,7 @@ impl SyncServiceBuilder {
             ticket_linker: self.ticket_linker,
             ticket_fetcher: self.ticket_fetcher,
             review_sharer: self.review_sharer,
+            draft_finisher: self.draft_finisher,
             clock: self.clock,
             state: StdMutex::new(inputs),
             watch_tx,

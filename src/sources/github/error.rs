@@ -4,7 +4,7 @@ use reqwest::StatusCode;
 use std::time::Duration;
 use thiserror::Error;
 
-/// An error fetching pull requests or review threads
+/// An error fetching pull requests or review threads, or marking a draft ready
 #[derive(Debug, Error)]
 pub enum GitHubError {
     #[error("invalid GitHub API base URL")]
@@ -34,6 +34,10 @@ pub enum GitHubError {
     InvalidCursor,
     #[error("GitHub search found {count} matches, exceeding its 1,000-result limit")]
     SearchLimit { count: u32 },
+    #[error("#{number} is no longer open")]
+    NotOpen { number: u64 },
+    #[error("GitHub left #{number} a draft")]
+    StillDraft { number: u64 },
     #[error("the GitHub merged PR lookback is out of range")]
     InvalidLookback(#[source] jiff::Error),
 }
@@ -50,7 +54,10 @@ impl GitHubError {
             Self::Unauthorized => FailureKind::Auth,
             Self::RateLimited { .. } => FailureKind::RateLimited,
             Self::Http(status) => FailureKind::Status(status.as_u16()),
-            Self::GraphQl { .. } | Self::SearchLimit { .. } => FailureKind::Rejected,
+            Self::GraphQl { .. }
+            | Self::SearchLimit { .. }
+            | Self::NotOpen { .. }
+            | Self::StillDraft { .. } => FailureKind::Rejected,
             Self::Request(error) => FailureKind::of_request(error),
             Self::Decode(_) | Self::MissingData(_) | Self::InvalidCursor => {
                 FailureKind::UnexpectedResponse

@@ -7,7 +7,7 @@ use crate::{
     ui::{
         AppState,
         attention::requests::{Kind, Request},
-        detail::{ActionButton, ContextPanel},
+        detail::{ActionButtons, ContextPanel},
         icons::{Glyph, Icon},
         outline::{PinButton, StartButton, StartFailure, use_read_after_dwell},
         shortcuts::{focus, keymap::Command},
@@ -112,10 +112,12 @@ fn Reading(request: Request, related: Vec<Request>) -> Element {
         .filter(|other| other.context == request.context && other.kind.ends_with_source())
         .map(Request::summary)
         .collect::<Vec<_>>();
-    let leads = matches!(
-        (&request.kind, start),
-        (Kind::Fix(_), _) | (Kind::Start, Some(_))
-    );
+    let actions = match &request.kind {
+        Kind::Fix(action) => vec![action.clone()],
+        Kind::FinishDraft => view::ready_actions(thread, &source.context),
+        _ => Vec::new(),
+    };
+    let leads = !actions.is_empty() || matches!((&request.kind, start), (Kind::Start, Some(_)));
     let later_start = start.filter(|_| request.kind != Kind::Start);
     let open_id = thread.id.clone();
     let open_tab = source_key.clone();
@@ -148,14 +150,9 @@ fn Reading(request: Request, related: Vec<Request>) -> Element {
                 }
             }
             div { class: "flex flex-wrap items-center gap-2 pt-4",
-                match (&request.kind, start) {
-                    (Kind::Fix(action), _) => rsx! {
-                        ActionButton { action: action.clone() }
-                    },
-                    (Kind::Start, Some(kind)) => rsx! {
-                        StartButton { id: thread.id.clone(), kind, primary: true }
-                    },
-                    _ => rsx! {},
+                ActionButtons { actions }
+                if let (Kind::Start, Some(kind)) = (&request.kind, start) {
+                    StartButton { id: thread.id.clone(), kind, primary: true }
                 }
                 DoneMenu {
                     id: thread.id.clone(),
@@ -623,6 +620,29 @@ mod tests {
             1,
             "the fix is offered once: {pane}"
         );
+    }
+
+    #[test]
+    fn a_draft_leads_with_marking_it_ready_and_sharing_it() {
+        let threads = fixture_threads()
+            .into_iter()
+            .filter(|thread| thread.title == "VAT rounding on credit notes")
+            .map(|thread| Thread {
+                state: ThreadState::Inbox,
+                waiting: None,
+                ..thread
+            })
+            .collect();
+        let mut screen = Screen::start(threads);
+        let html = screen.select("Finish draft #214");
+        let (_, pane) = assert_some!(html.split_once(r#"id="attention-reading""#));
+        let (pane, _) = assert_some!(pane.split_once(r#"id="rail""#));
+        assert_eq!(
+            pane.matches(">Mark ready and share</button>").count(),
+            1,
+            "{pane}"
+        );
+        assert_eq!(pane.matches("btn-primary").count(), 1, "{pane}");
     }
 
     #[test]

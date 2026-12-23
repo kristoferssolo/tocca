@@ -231,16 +231,32 @@ fn pull_request_status(pr: &PullRequest) -> String {
 /// The one-click fix offered for `context`, if any.
 #[must_use]
 pub fn context_action<'a>(context: &Context, actions: &'a [Action]) -> Option<&'a Action> {
-    actions.iter().find(|action| match (action, context) {
+    actions.iter().find(|action| acts_on(action, context))
+}
+
+/// What finishes `context` while it is the user's draft, its stack first.
+#[must_use]
+pub fn ready_actions(thread: &Thread, context: &Context) -> Vec<Action> {
+    thread
+        .ready
+        .iter()
+        .filter(|action| acts_on(action, context))
+        .cloned()
+        .collect()
+}
+
+fn acts_on(action: &Action, context: &Context) -> bool {
+    match (action, context) {
         (Action::TransitionTicket { key, .. }, Context::Ticket(ticket)) => *key == ticket.key,
         (Action::ShareForReview { repo, number }, Context::PullRequest(pr)) => {
             *repo == pr.repo && *number == pr.number
         }
-        (Action::ShareStack { repo, numbers }, Context::PullRequest(pr)) => {
-            *repo == pr.repo && numbers.contains(&pr.number)
-        }
+        (
+            Action::ShareStack { repo, numbers } | Action::MarkReady { repo, numbers, .. },
+            Context::PullRequest(pr),
+        ) => *repo == pr.repo && numbers.contains(&pr.number),
         _ => false,
-    })
+    }
 }
 
 /// The button text of a one-click fix.
@@ -250,6 +266,11 @@ pub fn action_label(action: &Action) -> String {
         Action::TransitionTicket { to_status, .. } => format!("Move to {to_status}"),
         Action::ShareForReview { .. } => "Share for review".to_owned(),
         Action::ShareStack { numbers, .. } => format!("Share stack ({})", numbers.len()),
+        Action::MarkReady { share: false, .. } => "Mark ready".to_owned(),
+        Action::MarkReady { numbers, .. } if numbers.len() > 1 => {
+            format!("Mark stack ready and share ({})", numbers.len())
+        }
+        Action::MarkReady { .. } => "Mark ready and share".to_owned(),
     }
 }
 

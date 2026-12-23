@@ -118,11 +118,12 @@ mod tests {
                 ThreadState::Snoozed { .. } => "snoozed",
                 ThreadState::Settled { .. } => "settled",
             });
-            for action in &thread.actions {
+            for action in thread.actions.iter().chain(&thread.ready) {
                 seen.insert(match action {
                     Action::TransitionTicket { .. } => "transition",
                     Action::ShareForReview { .. } => "share",
                     Action::ShareStack { .. } => "share stack",
+                    Action::MarkReady { .. } => "mark ready",
                 });
             }
             for context in &thread.contexts {
@@ -146,6 +147,7 @@ mod tests {
             "transition",
             "share",
             "share stack",
+            "mark ready",
             "ticket",
             "author",
             "reviewer",
@@ -177,7 +179,7 @@ mod tests {
     #[test]
     fn actions_point_at_contexts_in_their_thread() {
         for thread in fixtures() {
-            for action in &thread.actions {
+            for action in thread.actions.iter().chain(&thread.ready) {
                 let found =
                     thread
                         .contexts
@@ -189,9 +191,11 @@ mod tests {
                             (Action::ShareForReview { repo, number }, Context::PullRequest(pr)) => {
                                 &pr.repo == repo && pr.number == *number
                             }
-                            (Action::ShareStack { repo, numbers }, Context::PullRequest(pr)) => {
-                                &pr.repo == repo && numbers.contains(&pr.number)
-                            }
+                            (
+                                Action::ShareStack { repo, numbers }
+                                | Action::MarkReady { repo, numbers, .. },
+                                Context::PullRequest(pr),
+                            ) => &pr.repo == repo && numbers.contains(&pr.number),
                             _ => false,
                         });
                 assert!(found, "{action:?} in {}", thread.id);

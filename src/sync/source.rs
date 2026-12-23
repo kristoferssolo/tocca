@@ -40,7 +40,7 @@ impl PullRequestRef {
     /// Convert to the [`ThreadId`] key expected by [`crate::engine::Input::shared_for_review`]
     #[must_use]
     pub fn to_thread_id(&self) -> ThreadId {
-        ThreadId::for_pull_request(&self.repo, self.number)
+        ThreadId::for_shared_pull_request(&self.repo, self.number)
     }
 }
 
@@ -150,6 +150,18 @@ pub trait ReviewSharer: Send + Sync {
     ) -> impl Future<Output = Result<(), SourceError>> + Send;
 }
 
+/// External target that can mark the user's draft pull requests ready for
+/// review
+pub trait DraftFinisher: Send + Sync {
+    /// Mark pull request `number` of `repo` ready for review, or leave it when
+    /// it is no longer a draft
+    fn mark_ready(
+        &self,
+        repo: &str,
+        number: u64,
+    ) -> impl Future<Output = Result<(), SourceError>> + Send;
+}
+
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub(super) trait ErasedContextSource: Send + Sync {
@@ -252,6 +264,24 @@ impl<T: ReviewSharer> ErasedReviewSharer for T {
         prs: &'a [SharePullRequest],
     ) -> BoxFuture<'a, Result<(), SourceError>> {
         Box::pin(Self::share_for_review(self, prs))
+    }
+}
+
+pub(super) trait ErasedDraftFinisher: Send + Sync {
+    fn mark_ready<'a>(
+        &'a self,
+        repo: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<(), SourceError>>;
+}
+
+impl<T: DraftFinisher> ErasedDraftFinisher for T {
+    fn mark_ready<'a>(
+        &'a self,
+        repo: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<(), SourceError>> {
+        Box::pin(Self::mark_ready(self, repo, number))
     }
 }
 
