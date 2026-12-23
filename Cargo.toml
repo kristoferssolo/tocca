@@ -1,6 +1,6 @@
 [package]
 name = "tocca"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Kristofers Solo <dev@kristofers.xyz>"]
 edition = "2024"
 # Released as GitHub releases, never to crates.io
