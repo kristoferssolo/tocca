@@ -65,8 +65,9 @@
 //!
 //! With auto-settle on merge, a thread whose authored PRs have all merged or
 //! closed, with at least one merged, counts as settled at the latest merge
-//! unless it offers an action, has an active snooze, or has a later settled
-//! mark.
+//! unless it has an active snooze or a later settled mark. It does not settle
+//! this way while one of the user's tickets in it is neither done nor past
+//! review, so it stays in view until that ticket moves on.
 //!
 //! An active snooze takes precedence. A settled mark survives until a
 //! newer ask, newer activity in a context that is the user's move, or any newer
@@ -172,7 +173,7 @@ pub struct Input<'a> {
     pub workflow: &'a WorkflowConfig,
     /// The latest merge time each ticket's automatic transition was attempted for
     pub auto_transitions: &'a HashMap<TicketKey, Timestamp>,
-    /// Settle a thread when its authored pull requests merge
+    /// Settle a thread once its authored pull requests merge and its tickets move on
     pub auto_settle_on_merge: bool,
     /// Where the user put contexts by hand, by [`Context::key`]
     pub placements: &'a HashMap<String, Placement>,
@@ -273,10 +274,13 @@ fn build_thread(
         key_buf,
     );
     let updated_at = updated_at(contexts);
-    // A manual action outranks settling on merge, so a "Move to QA" stays visible
-    let settled_on_merge = authored
-        .merged_at
-        .filter(|_| input.auto_settle_on_merge && authored.all_finished() && actions.is_empty());
+    // Settling hides the thread, so a ticket still to be moved on, by hand or
+    // once its code is on staging, keeps it in view
+    let settled_on_merge = authored.merged_at.filter(|_| {
+        input.auto_settle_on_merge
+            && authored.all_finished()
+            && !input.workflow.has_unmoved_ticket(contexts, &authored)
+    });
     let mark = with_merge_settle(stored, settled_on_merge, now);
     let active_at = latest_active.unwrap_or(updated_at);
     let derived = thread_state(
