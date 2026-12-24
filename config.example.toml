@@ -1,5 +1,5 @@
-# Copy to ~/.config/tocca/config.toml (Linux also honors XDG_CONFIG_HOME)
-# or use Settings in the app. Store tokens in the desktop keyring from
+# Copy to ~/.config/tocca/config.toml (Linux also honors XDG_CONFIG_HOME) or
+# %APPDATA%\tocca\config.toml on Windows, or use Settings in the app. Store tokens in the desktop keyring from
 # Settings or with tocca auth jira, tocca auth github, and tocca auth slack.
 # Leave tokens out of this file.
 

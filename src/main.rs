@@ -2,6 +2,8 @@
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 use dioxus::desktop::{LogicalPosition, tao::platform::macos::WindowBuilderExtMacOS};
+#[cfg(all(feature = "desktop", windows))]
+use dioxus::desktop::{icon_from_memory, tao::window::Icon};
 use dioxus::prelude::*;
 #[cfg(feature = "config")]
 use std::env;
@@ -27,7 +29,7 @@ fn run_auth(kind: TokenKind) -> ExitCode {
 
 #[cfg(all(feature = "config", not(unix)))]
 fn run_auth(kind: TokenKind) -> ExitCode {
-    eprintln!("Storing the {kind} token with `tocca auth` requires macOS or Linux");
+    eprintln!("`tocca auth` requires macOS or Linux. Add the {kind} token in Settings");
     ExitCode::FAILURE
 }
 
@@ -56,6 +58,11 @@ fn main() -> ExitCode {
                 .with_fullsize_content_view(true)
                 .with_title_hidden(true)
                 .with_traffic_light_inset(LogicalPosition::new(16.0, 19.0));
+            // Without one, the title bar and taskbar show the Dioxus icon.
+            #[cfg(windows)]
+            let window = window.with_window_icon(
+                icon_from_memory::<Icon>(include_bytes!("../icons/icon.ico")).ok(),
+            );
             // The background colour matches the app, so the window does not
             // flash white before the stylesheet loads.
             Config::new()

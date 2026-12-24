@@ -7,6 +7,7 @@
 | `just web`     | Serve the browser client and its server                 |
 | `just check`   | Formatting, lint, CSS, Clippy, tests, docs              |
 | `just bundle`  | Bundle the release app for the native platform          |
+| `just package` | Build the native packages that a release publishes      |
 | `just install` | Install the release app (`/Applications` or `~/.local`) |
 
 Run `just --list` to see all recipes.
@@ -18,6 +19,6 @@ Run `just --list` to see all recipes.
   runs it automatically).
 - **Debug overrides:** Set `TOCCA_FIXTURES=1` (for example,
   `TOCCA_FIXTURES=1 just run`) to browse the read-only invented threads in
-  `src/fixtures` without a config or tokens. Set `TOCCA_KEYCHAIN_SERVICE` on
-  macOS or Linux to store tokens under that service name instead of `tocca`.
+  `src/fixtures` without a config or tokens. Set `TOCCA_KEYCHAIN_SERVICE` to
+  store tokens under that service name instead of `tocca`.
   Both apply only to debug builds.

@@ -4,10 +4,30 @@
 title = "tocca"
 
 # Made from icons/icon.svg: the app icons sit on Apple's 824/1024 grid,
-# assets/favicon.ico runs edge to edge.
+# icons/icon.ico (Windows) and assets/favicon.ico run edge to edge.
 [bundle]
 # The webview keeps localStorage per identifier, so changing it resets the
 # remembered UI state.
 identifier = "app.tocca"
 publisher = "tocca"
-icon = ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns"]
+# On Linux the 256px image in icon.ico is written first, then replaced by the PNG.
+icon = ["icons/icon.ico", "icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns"]
+
+[bundle.deb]
+depends = ["libc6 (>= 2.39)", "libwebkit2gtk-4.1-0", "libxdo3"]
+# `secret-tool`, which stores the tokens
+recommends = ["libsecret-tools"]
+
+[bundle.macos]
+# An ad-hoc signature. Without one macOS calls a downloaded app damaged and
+# offers no way to open it. Set APPLE_CERTIFICATE to sign with a real one.
+signing_identity = "-"
+hardened_runtime = false
+
+[bundle.windows]
+# Windows 11 comes with WebView2. The installer downloads it where it is
+# missing, instead of carrying the whole runtime.
+webview_install_mode = { EmbedBootstrapper = { silent = true } }
+
+[bundle.windows.nsis]
+installer_icon = "icons/icon.ico"

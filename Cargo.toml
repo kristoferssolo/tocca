@@ -1,6 +1,8 @@
 [package]
 name = "tocca"
 version = "0.2.0"
+description = "One inbox for the Jira tickets, GitHub pull requests, and Slack threads waiting on you"
+homepage = "https://github.com/kristoferssolo/tocca"
 authors = ["Kristofers Solo <dev@kristofers.xyz>"]
 edition = "2024"
 # Released as GitHub releases, never to crates.io
@@ -64,6 +66,14 @@ zeroize = { version = "1.9", optional = true }
 [target.'cfg(unix)'.dependencies]
 rpassword = { version = "7.5", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Only for its `vendored` feature; see `static-openssl`
+openssl-sys = { version = "0.9", features = ["vendored"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+keyring-core = { version = "1.1", optional = true }
+windows-native-keyring-store = { version = "1.1", default-features = false, optional = true }
+
 [features]
 default = ["desktop"]
 # The desktop app runs its server functions in its own process, so it includes
@@ -74,6 +84,10 @@ desktop = ["dioxus/desktop", "server"]
 # The browser and mobile clients reach the server functions over HTTP.
 web = ["dioxus/fullstack", "dioxus/web"]
 mobile = ["dioxus/fullstack", "dioxus/mobile"]
+# Dioxus's development websocket links OpenSSL, whose library name differs
+# between distributions. `just package` builds it in, so one Linux binary runs
+# on all of them.
+static-openssl = ["dep:openssl-sys"]
 server = [
   "dioxus/fullstack",
   "dioxus/server",
@@ -93,12 +107,14 @@ github = ["dep:pulldown-cmark", "dep:reqwest", "serde_json/raw_value", "dep:this
 jira = ["dep:base64", "dep:reqwest", "serde_json/raw_value", "dep:thiserror", "dep:tokio"]
 standup = ["dep:regex", "dep:thiserror", "dep:tokio"]
 config = [
+  "dep:keyring-core",
   "dep:rpassword",
   "dep:serde_path_to_error",
   "dep:thiserror",
   "dep:toml",
   "dep:toml_edit",
   "dep:url",
+  "dep:windows-native-keyring-store",
   "dep:zeroize",
 ]
 slack = ["dep:reqwest", "dep:thiserror", "dep:tokio"]

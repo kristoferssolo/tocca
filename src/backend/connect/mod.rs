@@ -437,10 +437,8 @@ mod tests {
         assert_eq!(live.service.configured_sources(), [Source::GitHub]);
         assert_eq!(
             live.setup,
-            [
-                "The jira token is missing. Add it in Settings or run `tocca auth jira`",
-                "The slack token is missing. Add it in Settings or run `tocca auth slack`",
-            ]
+            [TokenKind::Jira, TokenKind::Slack]
+                .map(|kind| capitalize(&SecretError::Missing { kind }.to_string()))
         );
     }
 

@@ -112,6 +112,49 @@ build:
 bundle:
     dx bundle --release
 
+# The release workflow uploads what `just package` leaves here. The names have
+# no version, so links to the latest release keep working.
+package_dir := "target/package"
+
+# Package the release app as published: a disk image
+[macos]
+[group("build")]
+package:
+    rm -rf {{ package_dir }}
+    dx bundle --release --locked --package-types dmg --out-dir {{ package_dir }}/bundle
+    mv {{ package_dir }}/bundle/*.dmg {{ package_dir }}/tocca-macos-arm64.dmg
+    rm -rf {{ package_dir }}/bundle
+
+# dx can also write an AppImage, but it leaves out the WebKitGTK helper
+# processes, so the result starts only where the same WebKitGTK is installed.
+# Package the release app as published: a .deb, and an archive for other distributions
+[linux]
+[group("build")]
+package:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out={{ package_dir }}
+    rm -rf "$out"
+    # The archive ships libxdo beside the assets, because its library name
+    # differs between distributions. The .deb depends on the system's copy.
+    dx bundle --release --locked --features static-openssl --package-types deb --out-dir "$out/bundle" \
+        --rustc-args='-Clink-arg=-Wl,-rpath,$ORIGIN/../lib/Tocca'
+    mv "$out"/bundle/*.deb "$out/tocca-linux-x64.deb"
+    (cd "$out/bundle" && ar x ../tocca-linux-x64.deb data.tar.gz && tar -xzf data.tar.gz)
+    libxdo="$(ldd "$out/bundle/usr/bin/tocca" | awk '/libxdo/ { print $3 }')"
+    install -m 644 "$libxdo" "$out/bundle/usr/lib/Tocca/"
+    tar -czf "$out/tocca-linux-x64.tar.gz" --owner=0 --group=0 -C "$out/bundle/usr" bin lib share
+    rm -rf "$out/bundle"
+
+# Package the release app as published: an installer
+[windows]
+[group("build")]
+package:
+    rm -rf {{ package_dir }}
+    dx bundle --release --locked --package-types nsis --out-dir {{ package_dir }}/bundle
+    mv {{ package_dir }}/bundle/*-setup.exe {{ package_dir }}/tocca-windows-x64-setup.exe
+    rm -rf {{ package_dir }}/bundle
+
 install_dir := env("TOCCA_INSTALL_DIR", "/Applications")
 
 # Bundle the release app and install it, replacing an earlier copy
@@ -146,6 +189,13 @@ install: build
     cp -R "$app/assets/." "$prefix/lib/Tocca/assets/"
     install -Dm755 "$app/tocca" "$prefix/bin/tocca"
     echo "Installed $prefix/bin/tocca"
+
+# Git Bash would rewrite `/S` (silent) to a path.
+# Package the release app and run its installer
+[windows]
+[group("build")]
+install: package
+    MSYS2_ARG_CONV_EXCL='*' {{ package_dir }}/tocca-windows-x64-setup.exe /S
 
 # Watch the crate during development
 [group("development")]

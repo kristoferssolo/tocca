@@ -9,12 +9,10 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  release:
-    name: Create GitHub release
+  verify:
+    name: Check the tag
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
+    timeout-minutes: 5
     steps:
       - name: Checkout repository with full history and tags
         uses: actions/checkout@v7
@@ -36,6 +34,28 @@ jobs:
               echo "::error::$TAG points to $GITHUB_SHA, which is not on main"
               exit 1
           fi
+  package:
+    name: Package
+    needs: verify
+    uses: ./.github/workflows/package.yml
+  release:
+    name: Create GitHub release
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository with full history and tags
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Download the packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: target/package
+          merge-multiple: true
       - name: Install git-cliff from mise.toml
         uses: jdx/mise-action@v5
         with:
@@ -51,4 +71,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NOTES_PATH: ${{ runner.temp }}/release-notes.md
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --title "tocca ${TAG#v}" --notes-file "$NOTES_PATH" --latest
+        run: gh release create "$TAG" --verify-tag --title "tocca ${TAG#v}" --notes-file "$NOTES_PATH" --latest target/package/*
