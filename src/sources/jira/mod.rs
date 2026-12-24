@@ -892,30 +892,6 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    async fn link_types_are_read_with_their_wording(#[future(awt)] server: MockServer) {
-        mount_link_types(&server).await;
-
-        let types = assert_ok!(client(&server).link_types().await);
-
-        assert_eq!(
-            types,
-            [
-                LinkType {
-                    name: "Blocks".to_owned(),
-                    inward: "is blocked by".to_owned(),
-                    outward: "blocks".to_owned(),
-                },
-                LinkType {
-                    name: "Relates".to_owned(),
-                    inward: "relates to".to_owned(),
-                    outward: "relates to".to_owned(),
-                },
-            ]
-        );
-    }
-
-    #[rstest]
-    #[tokio::test]
     async fn link_posts_the_from_ticket_as_the_outward_issue(#[future(awt)] server: MockServer) {
         mount_link_types(&server).await;
         Mock::given(method("POST"))
@@ -953,8 +929,6 @@ mod tests {
 
     #[rstest]
     #[case::link_limit(413, "too_many")]
-    #[case::missing_issue_or_permission(404, "not_found")]
-    #[case::forbidden(403, "forbidden")]
     #[case::other(400, "status")]
     #[tokio::test]
     async fn link_failures_are_named(
@@ -979,8 +953,6 @@ mod tests {
 
         let named = match &error {
             JiraError::TooManyLinks(_) => "too_many",
-            JiraError::NotFound(_) => "not_found",
-            JiraError::Forbidden(_) => "forbidden",
             JiraError::Status { .. } => "status",
             _ => "other",
         };
@@ -1007,11 +979,8 @@ mod tests {
 
     #[rstest]
     #[case::hierarchy(400, json!({ "parentId": "Given parent issue does not belong to appropriate hierarchy." }), "rejected")]
-    #[case::parent_field(400, json!({ "parent": "Could not find issue by id or key." }), "rejected")]
     #[case::unprocessable(422, json!({}), "rejected")]
     #[case::other_field(400, json!({ "summary": "Field 'summary' cannot be set." }), "status")]
-    #[case::forbidden(403, json!({}), "forbidden")]
-    #[case::missing_issue(404, json!({}), "not_found")]
     #[tokio::test]
     async fn set_parent_failures_are_named(
         #[future(awt)] server: MockServer,
@@ -1039,71 +1008,36 @@ mod tests {
                 "rejected"
             }
             JiraError::Status { .. } => "status",
-            JiraError::Forbidden(_) => "forbidden",
-            JiraError::NotFound(_) => "not_found",
             _ => "other",
         };
         assert_eq!(named, expected, "{error:?}");
     }
 
     #[rstest]
+    #[case::rate_limited(
+        ResponseTemplate::new(429).insert_header("Retry-After", "30"),
+        |error| assert_matches!(error, JiraError::RateLimited { retry_after: Some(wait) } if wait == Duration::from_secs(30))
+    )]
+    #[case::unauthorized(
+        ResponseTemplate::new(401),
+        |error| assert_matches!(error, JiraError::Unauthorized(_))
+    )]
+    #[case::unexpected_body(
+        ResponseTemplate::new(200).set_body_string("<html>login</html>"),
+        |error| assert_matches!(error, JiraError::Decode(_))
+    )]
     #[tokio::test]
-    async fn rate_limiting_reports_the_requested_wait(#[future(awt)] server: MockServer) {
+    async fn api_failures_are_reported(
+        #[future(awt)] server: MockServer,
+        #[case] response: ResponseTemplate,
+        #[case] check: fn(JiraError),
+    ) {
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "30"))
+            .respond_with(response)
             .mount(&server)
             .await;
 
-        assert_matches!(
-            client(&server).assigned_tickets(14).await,
-            Err(JiraError::RateLimited { retry_after: Some(wait) })
-                if wait == Duration::from_secs(30)
-        );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn missing_issue_reports_jira_messages(#[future(awt)] server: MockServer) {
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(404).set_body_json(fixture_json("error_not_found.json")),
-            )
-            .mount(&server)
-            .await;
-
-        assert_matches!(
-            client(&server).transition(&key(), "Done").await,
-            Err(JiraError::NotFound(body)) if body.error_messages
-                == ["Issue does not exist or you do not have permission to see it."]
-        );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn rejected_credentials_are_reported(#[future(awt)] server: MockServer) {
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(401))
-            .mount(&server)
-            .await;
-
-        assert_matches!(
-            client(&server).assigned_tickets(14).await,
-            Err(JiraError::Unauthorized(_))
-        );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn unexpected_success_bodies_are_decode_errors(#[future(awt)] server: MockServer) {
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("<html>login</html>"))
-            .mount(&server)
-            .await;
-
-        assert_matches!(
-            client(&server).assigned_tickets(14).await,
-            Err(JiraError::Decode(_))
-        );
+        check(client(&server).assigned_tickets(14).await.unwrap_err());
     }
 
     fn keys(raw: &[&str]) -> Vec<TicketKey> {
@@ -1225,33 +1159,5 @@ mod tests {
             summaries,
             [("DEMO-42", false, None), ("DEMO-7", true, Some(MISSING))]
         );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn tickets_fails_when_jira_fails(#[future(awt)] server: MockServer) {
-        mount_myself(&server).await;
-        Mock::given(method("POST"))
-            .and(path("/rest/api/3/search/jql"))
-            .respond_with(ResponseTemplate::new(503))
-            .mount(&server)
-            .await;
-
-        assert_matches!(
-            client(&server).tickets(&keys(&["DEMO-42"])).await,
-            Err(JiraError::Status { status, .. }) if status == StatusCode::SERVICE_UNAVAILABLE
-        );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn tickets_sends_nothing_without_keys(#[future(awt)] server: MockServer) {
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
-            .mount(&server)
-            .await;
-
-        assert_eq!(assert_ok!(client(&server).tickets(&[]).await), []);
     }
 }

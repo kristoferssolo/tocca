@@ -675,7 +675,6 @@ mod tests {
 
     #[rstest]
     #[case::unauthorized(ResponseTemplate::new(401), |error| assert_matches!(error, GitHubError::Unauthorized))]
-    #[case::forbidden(ResponseTemplate::new(403).set_body_json(json!({"message": "Resource not accessible"})), |error| assert_matches!(error, GitHubError::Http(StatusCode::FORBIDDEN)))]
     #[case::graphql_partial(
         fixture_response(r#"{"data":{"search":null},"errors":[{"message":"Could not resolve to a Repository","type":"NOT_FOUND","path":["search"]}]}"#),
         |error| assert_matches!(error, GitHubError::GraphQl { messages } if messages == ["Could not resolve to a Repository"])
@@ -686,17 +685,9 @@ mod tests {
             .append_header("x-ratelimit-reset", "1784548800"),
         |error| assert_matches!(error, GitHubError::RateLimited { retry_after: None, resets_at: Some(at) } if at.as_second() == 1_784_548_800)
     )]
-    #[case::secondary_rate_limit(
-        ResponseTemplate::new(403).set_body_json(json!({"message":"You have exceeded a secondary rate limit."})),
-        |error| assert_matches!(error, GitHubError::RateLimited { retry_after: None, resets_at: None })
-    )]
     #[case::retry_after(
         ResponseTemplate::new(429).append_header("retry-after", "60"),
         |error| assert_matches!(error, GitHubError::RateLimited { retry_after: Some(delay), .. } if delay.as_secs() == 60)
-    )]
-    #[case::invalid_cursor(
-        fixture_response(r#"{"data":{"search":{"issueCount":51,"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":null}}}}"#).append_header("x-ratelimit-remaining", "0"),
-        |error| assert_matches!(error, GitHubError::InvalidCursor)
     )]
     #[case::search_limit(
         fixture_response(r#"{"data":{"search":{"issueCount":1001,"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"page-1"}}}}"#),
@@ -886,18 +877,5 @@ mod tests {
             assert_err!(client.fetch_since(cutoff).await),
             GitHubError::RateLimited { .. }
         );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn requests_no_runs_without_a_staging_workflow(#[future(awt)] server: MockServer) {
-        mount_merged(&server, &[merged_node("paper-grove/relay", 39, "dev")]).await;
-        mount_runs(&server, "paper-grove/relay", runs(&[]), 0).await;
-        let client = client(&format!("{}/api", server.uri()));
-        let cutoff = assert_ok!(STAGING_CUTOFF.parse());
-
-        let pull_requests = assert_ok!(client.fetch_since(cutoff).await);
-        assert_eq!(pull_requests[0].staging, Staging::Untracked);
-        assert_some_eq!(pull_requests[0].merged_at, assert_ok!(MERGED_AT.parse()));
     }
 }

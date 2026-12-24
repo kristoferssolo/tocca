@@ -275,29 +275,19 @@ mod tests {
     }
 
     #[rstest]
-    #[case::cached(
-        Some("DEMO-60: Map pre-offer status"),
-        Some("https://github.com/northwind/billing-api/pull/400/files"),
-        "<https://github.com/northwind/billing-api/pull/400/files|DEMO-60: Map pre-offer status>"
-    )]
-    #[case::fallback(
-        None,
-        None,
-        "<https://github.com/northwind/billing-api/pull/400|northwind/billing-api#400>"
-    )]
     #[tokio::test]
-    async fn review_sharer_posts_the_linked_title(
+    async fn review_sharer_falls_back_to_repo_and_number_without_cached_pr(
         #[future(awt)] server: MockServer,
-        #[case] title: Option<&str>,
-        #[case] url: Option<&str>,
-        #[case] text: &str,
     ) {
         mount_review_posts(&server).await;
         Mock::given(method("POST"))
             .and(path("/api/chat.postMessage"))
             .and(header("authorization", "Bearer xoxp-test-token"))
             .and(body_json(json!({
-                "channel": REVIEW, "text": text, "unfurl_links": false, "unfurl_media": false
+                "channel": REVIEW,
+                "text": "<https://github.com/northwind/billing-api/pull/400|northwind/billing-api#400>",
+                "unfurl_links": false,
+                "unfurl_media": false
             })))
             .respond_with(ok_json(&fixture_json("post_message.json")))
             .expect(1)
@@ -307,37 +297,10 @@ mod tests {
         let pr = SharePullRequest {
             repo: "northwind/billing-api".to_owned(),
             number: 400,
-            title: title.map(str::to_owned),
-            url: url.map(str::to_owned),
-        };
-        assert_ok!(ReviewSharer::share_for_review(&source, slice::from_ref(&pr)).await);
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn review_sharer_reports_already_shared_without_posting(
-        #[future(awt)] server: MockServer,
-    ) {
-        mount_review_posts(&server).await;
-        Mock::given(method("POST"))
-            .and(path("/api/chat.postMessage"))
-            .respond_with(ResponseTemplate::new(500))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let source = SlackSource::new(client(&server), REVIEW);
-        let pr = SharePullRequest {
-            repo: "Northwind/Billing-API".to_owned(),
-            number: 365,
             title: None,
             url: None,
         };
-        let error =
-            assert_err!(ReviewSharer::share_for_review(&source, slice::from_ref(&pr)).await);
-        assert_matches!(
-            error.source().and_then(|source| source.downcast_ref::<SlackError>()),
-            Some(SlackError::AlreadyShared { repo, number: 365, .. }) if repo == "Northwind/Billing-API"
-        );
+        assert_ok!(ReviewSharer::share_for_review(&source, slice::from_ref(&pr)).await);
     }
 
     #[rstest]

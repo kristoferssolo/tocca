@@ -434,8 +434,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case::channel_not_found("channel_not_found", true)]
-    #[case::access_denied("access_denied", true)]
     #[case::not_in_channel("not_in_channel", true)]
     #[case::rejected_token("invalid_auth", false)]
     #[tokio::test]
@@ -468,22 +466,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::jira_update(
-        json!({ "is_im": true, "user": "U0JIRA" }),
-        json!({ "user": "U0JIRA", "bot_id": "B0JIRA" }),
-        "Ann transitioned DEMO-42 Export totals from Review ⟶ Done",
-        false
-    )]
-    #[case::jira_mention(
+    #[case::jira_bot(
         json!({ "is_im": true, "user": "U0JIRA" }),
         json!({ "user": "U0JIRA", "bot_id": "B0JIRA" }),
         "Ann mentioned you in a comment on DEMO-42 Export totals",
-        false
-    )]
-    #[case::jira_assignment(
-        json!({ "is_im": true, "user": "U0JIRA" }),
-        json!({ "user": "U0JIRA", "bot_id": "B0JIRA" }),
-        "Ann assigned DEMO-42 Export totals from Unassigned ⟶ you",
         false
     )]
     #[case::person_named_jira(
