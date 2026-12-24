@@ -7,6 +7,7 @@ use crate::ui::{
     shortcuts::{Command, Editing, Keymap, keymap::Group},
 };
 use dioxus::prelude::*;
+use strum::IntoEnumIterator;
 
 pub(super) fn key_id(command: Command) -> String {
     format!("keybinding-{command:?}")
@@ -32,8 +33,7 @@ pub fn Keybindings() -> Element {
     let keymap = shortcuts.keymap.read();
     let mac = (shortcuts.mac)();
     let normalized = query.read().trim().to_lowercase();
-    let groups = Group::ALL
-        .into_iter()
+    let groups = Group::iter()
         .map(|group| {
             let commands = group
                 .commands()

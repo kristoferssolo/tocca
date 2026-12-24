@@ -3,9 +3,10 @@
 
 use crate::ui::shortcuts::keymap::Chord;
 use serde::{Deserialize, Serialize};
+use strum::{EnumIter, IntoEnumIterator};
 
 /// A heading in the keybindings section, and the actions under it
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter)]
 pub enum Group {
     Move,
     Item,
@@ -15,8 +16,6 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Self; 5] = [Self::Move, Self::Item, Self::GoTo, Self::Standup, Self::App];
-
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
@@ -29,9 +28,7 @@ impl Group {
     }
 
     pub fn commands(self) -> impl Iterator<Item = Command> {
-        Command::ALL
-            .into_iter()
-            .filter(move |command| command.meta().group == self)
+        Command::iter().filter(move |command| command.meta().group == self)
     }
 }
 
@@ -72,9 +69,11 @@ impl CommandMeta {
     }
 }
 
-/// An action a key can run. The serialized names are stored, so they must
-/// not change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// An action a key can run, in the order the keybindings section lists them.
+/// The serialized names are stored, so they must not change.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, EnumIter,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Command {
     NextItem,
@@ -119,99 +118,13 @@ pub enum Command {
 }
 
 impl Command {
-    /// In the order the keybindings section lists them
-    pub const ALL: [Self; 39] = [
-        Self::NextItem,
-        Self::PreviousItem,
-        Self::ToggleItem,
-        Self::NextTab,
-        Self::PreviousTab,
-        Self::Start,
-        Self::Settle,
-        Self::Snooze,
-        Self::Wait,
-        Self::Reopen,
-        Self::Pin,
-        Self::ToggleRead,
-        Self::TabDone,
-        Self::OpenInBrowser,
-        Self::AddNote,
-        Self::Attention,
-        Self::MyWork,
-        Self::Todo,
-        Self::Unread,
-        Self::Reviews,
-        Self::MyPrs,
-        Self::Waiting,
-        Self::Snoozed,
-        Self::Settled,
-        Self::Search,
-        Self::NewNote,
-        Self::UnreadOnly,
-        Self::MarkAllRead,
-        Self::Undo,
-        Self::Refresh,
-        Self::DraftStandup,
-        Self::SaveStandup,
-        Self::CopyStandup,
-        Self::RedraftStandup,
-        Self::CloseStandup,
-        Self::LeftSidebar,
-        Self::RightSidebar,
-        Self::Settings,
-        Self::Keybindings,
-    ];
-
-    /// Position in [`Self::ALL`], for indexed lookup tables.
-    #[must_use]
-    pub(super) const fn index(self) -> usize {
-        match self {
-            Self::NextItem => 0,
-            Self::PreviousItem => 1,
-            Self::ToggleItem => 2,
-            Self::NextTab => 3,
-            Self::PreviousTab => 4,
-            Self::Start => 5,
-            Self::Settle => 6,
-            Self::Snooze => 7,
-            Self::Wait => 8,
-            Self::Reopen => 9,
-            Self::Pin => 10,
-            Self::ToggleRead => 11,
-            Self::TabDone => 12,
-            Self::OpenInBrowser => 13,
-            Self::AddNote => 14,
-            Self::Attention => 15,
-            Self::MyWork => 16,
-            Self::Todo => 17,
-            Self::Unread => 18,
-            Self::Reviews => 19,
-            Self::MyPrs => 20,
-            Self::Waiting => 21,
-            Self::Snoozed => 22,
-            Self::Settled => 23,
-            Self::Search => 24,
-            Self::NewNote => 25,
-            Self::UnreadOnly => 26,
-            Self::MarkAllRead => 27,
-            Self::Undo => 28,
-            Self::Refresh => 29,
-            Self::DraftStandup => 30,
-            Self::SaveStandup => 31,
-            Self::CopyStandup => 32,
-            Self::RedraftStandup => 33,
-            Self::CloseStandup => 34,
-            Self::LeftSidebar => 35,
-            Self::RightSidebar => 36,
-            Self::Settings => 37,
-            Self::Keybindings => 38,
-        }
-    }
-
     /// A standup draft runs Claude or Codex, so it waits for the user to choose
     /// a key. The keys for an open draft hold the main modifier, as they have to
     /// work while the user types in it.
-    #[allow(clippy::too_many_lines, reason = "one arm per command, so it grows with them")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per command, so it grows with them"
+    )]
     const fn meta(self) -> CommandMeta {
         match self {
             Self::NextItem => CommandMeta::new(Group::Move, "Next item")
