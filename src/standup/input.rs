@@ -223,12 +223,13 @@ fn redacted_notes(thread: &Thread, end: Timestamp, redactor: &mut Redactor<'_>) 
 mod tests {
     use super::*;
     use crate::{
+        api::StandupPeriod,
         domain::{
             Action, ChannelKind, LinkDirection, Note, NoteId, PrState, StatusCategory,
             ThreadContext, ThreadId, TicketKey, Waiting,
         },
         fixtures::builders,
-        standup::{MeetingSchedule, RULES, SourceReference, meeting_window, render_prompt},
+        standup::{RULES, SourceReference, render_prompt},
     };
     use claims::{assert_ok, assert_some};
     use rstest::{fixture, rstest};
@@ -240,10 +241,13 @@ mod tests {
 
     #[fixture]
     fn window() -> MeetingWindow {
-        assert_ok!(meeting_window(
+        MeetingWindow::new(
+            StandupPeriod {
+                from: timestamp("2026-12-07T08:00:00Z"),
+                to: timestamp("2026-12-10T08:00:00Z"),
+            },
             timestamp("2026-12-10T08:15:00Z"),
-            &assert_ok!(MeetingSchedule::riga()),
-        ))
+        )
     }
 
     #[fixture]

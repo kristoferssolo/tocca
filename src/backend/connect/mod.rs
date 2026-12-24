@@ -1,13 +1,15 @@
 mod sources;
 
 use crate::{
+    api::LoadedDays,
     backend::{
         AttachmentImages, Backend, FIXTURES_VAR, Live, capitalize,
         connect::sources::{github_source, jira_client, jira_source, slack_source},
+        operations::source_name,
         with_credentials,
     },
     config::{Config, ConfigError, SecretError, SecretStore, SecretToken, TokenKind},
-    store::Store,
+    store::{Source, Store},
     sync::{PollConfig, SyncService},
 };
 use dioxus::logger::tracing::{error, info, warn};
@@ -225,6 +227,26 @@ pub async fn connect(config: Config, tokens: Tokens) -> Backend {
     connect_with(config, tokens, None, 0).await
 }
 
+/// How far back `config` has each source with a token load finished work
+fn loaded_days(config: &Config, tokens: &Tokens) -> Vec<LoadedDays> {
+    [
+        (&tokens.jira, Source::Jira, config.jira.done_within_days),
+        (
+            &tokens.github,
+            Source::GitHub,
+            config.github.merged_within_days,
+        ),
+        (&tokens.slack, Source::Slack, config.slack.lookback_days),
+    ]
+    .into_iter()
+    .filter(|(token, ..)| token.is_some())
+    .map(|(_, source, days)| LoadedDays {
+        source: source_name(source).to_owned(),
+        days,
+    })
+    .collect()
+}
+
 /// [`connect`] as backend `generation`, reusing `store` when given
 async fn connect_with(
     config: Config,
@@ -232,6 +254,7 @@ async fn connect_with(
     store: Option<Store>,
     generation: u64,
 ) -> Backend {
+    let loaded = loaded_days(&config, &tokens);
     let Tokens {
         jira,
         github,
@@ -309,6 +332,7 @@ async fn connect_with(
                 database_path: config.database_path,
                 setup: problems,
                 standup: Box::new(config.standup),
+                loaded,
                 mention_names: config.mention_names,
                 attachments,
                 polling: Mutex::default(),

@@ -24,7 +24,7 @@ pub use crate::backend::{
     standup::StandupError,
 };
 use crate::{
-    api::Inbox,
+    api::{Inbox, LoadedDays},
     config::{SecretError, SecretStore, StandupConfig, open_store},
     failure::FailureKind,
     sources::jira::JiraError,
@@ -79,6 +79,8 @@ pub struct Live {
     database_path: PathBuf,
     setup: Vec<String>,
     standup: Box<StandupConfig>,
+    /// How far back each source with a token loads finished work
+    loaded: Vec<LoadedDays>,
     mention_names: Vec<String>,
     /// Jira attachment images, when Jira is set up
     attachments: Option<Box<AttachmentImages>>,
@@ -346,7 +348,10 @@ mod tests {
             ApiError::BlankStandup
         );
 
-        let kept = assert_some!(assert_ok!(backend.saved_standup().await));
+        let Backend::Live(live) = backend else {
+            panic!("expected a live backend");
+        };
+        let kept = assert_some!(assert_ok!(live.store.load_standup().await));
         assert_eq!(kept.text, saved.text);
     }
 
@@ -528,7 +533,7 @@ mod tests {
             ApiError::Fixtures
         );
         assert_matches!(
-            assert_err!(backend.draft_standup().await),
+            assert_err!(backend.standup_plan().await),
             ApiError::Fixtures
         );
         assert_eq!(backend.wait_for_next_change(0).await, None);

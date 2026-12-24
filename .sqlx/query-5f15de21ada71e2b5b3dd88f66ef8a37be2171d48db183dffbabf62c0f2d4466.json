@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                standups.drafted_at,\n                standups.meeting_at AS \"meeting_at!\",\n                standup_reports.evidence\n            FROM\n                standup_reports\n                JOIN standups ON standups.id = standup_reports.standup_id\n            WHERE\n                standups.saved_at IS NOT NULL\n                AND standups.meeting_at IS NOT NULL\n            ORDER BY\n                standups.drafted_at ASC,\n                standup_reports.evidence ASC\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "drafted_at",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "drafted_at"
+          }
+        }
+      },
+      {
+        "name": "meeting_at!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "meeting_at"
+          }
+        }
+      },
+      {
+        "name": "evidence",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standup_reports",
+            "name": "evidence"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "5f15de21ada71e2b5b3dd88f66ef8a37be2171d48db183dffbabf62c0f2d4466"
+}

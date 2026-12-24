@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n            INSERT INTO\n                standups (drafted_at)\n            VALUES\n                (?1)\n            RETURNING\n                id\n            ",
+  "query": "\n            INSERT INTO\n                standups (drafted_at, covered_from, meeting_at)\n            VALUES\n                (?1, ?2, ?3)\n            RETURNING\n                id\n            ",
   "describe": {
     "columns": [
       {
@@ -16,11 +16,11 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 3
     },
     "nullable": [
       false
     ]
   },
-  "hash": "458648a8a708511747918dbcc85c4ad347b333a2a5d216279d2150293b3bcba7"
+  "hash": "53f262fc1b7133866412dc7167b5ae3967f156e8ce0073ef57a32ad3282280ee"
 }

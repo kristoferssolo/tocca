@@ -1,5 +1,8 @@
 use crate::{
-    api::{DraftedStandup, Inbox, NoteAdded, SavedStandup, SourceStatus, StandupId},
+    api::{
+        DraftedStandup, Inbox, NoteAdded, SavedStandup, SourceStatus, StandupId, StandupPeriod,
+        StandupPlan,
+    },
     backend::{ApiError, Backend, Live, standup},
     domain::{Action, Context, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
     fixtures,
@@ -408,13 +411,32 @@ impl Backend {
         Ok(live.inbox(&snapshot))
     }
 
-    /// Drafts a standup update from the current threads with the configured
-    /// CLI, leaving out what the standups saved for earlier meetings reported
+    /// What the next standup covers, and the one already saved for it, if any
     ///
     /// # Errors
     ///
-    /// Fails without a live backend or when the CLI gives no usable reply.
-    pub async fn draft_standup(&self) -> Result<DraftedStandup, ApiError> {
+    /// Fails without a live backend or when the standups cannot be read.
+    pub async fn standup_plan(&self) -> Result<StandupPlan, ApiError> {
+        let live = self.live()?;
+        let held = live.store.held_standups().await.map_err(SyncError::from)?;
+        let last = live.store.load_standup().await.map_err(SyncError::from)?;
+        Ok(standup::plan(
+            &live.standup,
+            live.loaded.clone(),
+            &held,
+            last,
+            Timestamp::now(),
+        )?)
+    }
+
+    /// Drafts a standup for `period` from the inbox and records what it
+    /// reports as done
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend, for an empty period, or when the CLI
+    /// does not reply.
+    pub async fn draft_standup(&self, period: StandupPeriod) -> Result<DraftedStandup, ApiError> {
         let live = self.live()?;
         let cli = standup::cli(&live.standup);
         let snapshot = live.service.snapshot();
@@ -426,28 +448,19 @@ impl Backend {
         let now = Timestamp::now();
         let (draft, reports) = standup::draft(
             &snapshot.threads,
-            &live.standup,
+            &live.standup.prompt,
             saved,
+            period,
             now,
             |prompt| async move { cli.run(&prompt).await },
         )
         .await?;
         let id = live
             .store
-            .record_standup_draft(now, reports.iter())
+            .record_standup_draft(now, period, reports.iter())
             .await
             .map_err(SyncError::from)?;
-        Ok(DraftedStandup { id, draft })
-    }
-
-    /// The standup the user last saved, if any
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or when the standup cannot be read.
-    pub async fn saved_standup(&self) -> Result<Option<SavedStandup>, ApiError> {
-        let saved = self.live()?.store.load_standup().await;
-        Ok(saved.map_err(SyncError::from)?)
+        Ok(DraftedStandup { id, draft, period })
     }
 
     /// Saves `text` as the standup drafted as `id`, keeping the ones saved
@@ -503,7 +516,7 @@ impl Live {
     }
 }
 
-const fn source_name(source: Source) -> &'static str {
+pub const fn source_name(source: Source) -> &'static str {
     match source {
         Source::Jira => "Jira",
         Source::GitHub => "GitHub",

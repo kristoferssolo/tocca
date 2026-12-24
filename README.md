@@ -72,8 +72,8 @@ in webview storage, not `config.toml`.
   has focus.
 - **Standup drafts:** While open (including while typing), `Cmd+S` saves,
   `Cmd+Shift+C` copies, `Cmd+Shift+D` drafts again, and `Cmd+Shift+X` closes.
-  Opening the draft has no default key. Saved standups are kept, and later
-  drafts omit finished work already reported.
+  Opening the draft has no default key. Copying also saves. Saved standups are
+  kept, and later drafts omit finished work already reported.
 - **Limits:** Keys without `Cmd` (`Ctrl` on Linux) do nothing while typing in
   a field, and system or focus keys (`Cmd+Q`, `Tab`, `Enter`) cannot be bound.
 

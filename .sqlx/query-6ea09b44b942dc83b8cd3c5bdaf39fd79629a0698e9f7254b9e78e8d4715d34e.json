@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            UPDATE\n                standups\n            SET\n                text = ?2,\n                saved_at = ?3\n            WHERE\n                id = ?1\n            RETURNING\n                covered_from,\n                meeting_at\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "covered_from",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "covered_from"
+          }
+        }
+      },
+      {
+        "name": "meeting_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "meeting_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "6ea09b44b942dc83b8cd3c5bdaf39fd79629a0698e9f7254b9e78e8d4715d34e"
+}
