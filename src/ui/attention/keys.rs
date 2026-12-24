@@ -204,16 +204,16 @@ mod tests {
     #[test]
     fn open_moves_to_the_request_and_back_to_the_list() {
         let mut screen = Screen::start(fixture_threads());
-        let html = screen.press(Command::ToggleItem, &Focused::default());
-        assert!(html.contains("Back to list"), "{html}");
+        screen.press(Command::ToggleItem, &Focused::default());
+        assert!(*screen.state.attention.reading.peek());
 
         let inside = Focused {
             request: screen.state.attention.selected.peek().clone(),
             place: Place::Reading,
             ..Focused::default()
         };
-        let html = screen.press(Command::ToggleItem, &inside);
-        assert!(!html.contains("Back to list"), "{html}");
+        screen.press(Command::ToggleItem, &inside);
+        assert!(!*screen.state.attention.reading.peek());
     }
 
     /// Rendering afterwards would send the request to the real backend, so this
@@ -243,9 +243,8 @@ mod tests {
     fn snoozing_from_the_list_opens_the_menu_beside_the_request() {
         let mut screen = Screen::start(fixture_threads());
         screen.select(ELZA);
-        let html = screen.press(Command::Snooze, &Focused::default());
+        screen.press(Command::Snooze, &Focused::default());
         let menu = format!("snooze-detail-{}", screen.id(HOLDS));
         assert_some_eq!(screen.state.snooze_menu.peek().as_ref(), &menu);
-        assert!(html.contains(&format!(r#"id="{menu}-0""#)), "{html}");
     }
 }

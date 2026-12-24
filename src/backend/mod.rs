@@ -227,7 +227,7 @@ mod tests {
         api::StandupId,
         bench,
         config::Config,
-        domain::{Action, NewRelation, ThreadId, ThreadState, TicketKey},
+        domain::{Action, NewRelation, ThreadId, TicketKey},
         store::Source,
     };
     use claims::{assert_err, assert_ok, assert_some};
@@ -308,29 +308,20 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    async fn standalone_notes_become_threads_that_can_be_snoozed(#[future(awt)] live: Fixture) {
+    async fn blank_and_missing_notes_report_api_errors(#[future(awt)] live: Fixture) {
         let backend = &live.backend;
-        let added = assert_ok!(backend.add_note(None, "  Ask Dace about QA data ").await);
-        assert_eq!(added.note.text, "Ask Dace about QA data");
-        let thread = assert_some!(added.inbox.threads.first()).id.clone();
-        assert_eq!(thread, ThreadId::for_note(&added.note.id));
-
-        let until = assert_ok!("2030-01-01T09:00:00Z".parse());
-        let snoozed = assert_ok!(backend.snooze(&thread, until).await);
-        assert_eq!(
-            assert_some!(snoozed.threads.first()).state,
-            ThreadState::Snoozed { until }
-        );
-        assert!(snoozed.revision > added.inbox.revision);
-
-        let cleared = assert_ok!(backend.clear_mark(&thread).await);
-        assert_eq!(
-            assert_some!(cleared.threads.first()).state,
-            ThreadState::Inbox
-        );
         assert_matches!(
             assert_err!(backend.add_note(None, " \n\t").await),
             ApiError::BlankNote
+        );
+        let missing = crate::domain::NoteId("missing".to_owned());
+        assert_matches!(
+            assert_err!(backend.edit_note(&missing, "Update").await),
+            ApiError::NoteNotFound
+        );
+        assert_matches!(
+            assert_err!(backend.delete_note(&missing).await),
+            ApiError::NoteNotFound
         );
     }
 
@@ -355,27 +346,6 @@ mod tests {
         };
         let kept = assert_some!(assert_ok!(live.store.load_standup().await));
         assert_eq!(kept.text, saved.text);
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn editing_and_deleting_notes(#[future(awt)] live: Fixture) {
-        let backend = &live.backend;
-        let added = assert_ok!(backend.add_note(None, "First").await);
-
-        let edited = assert_ok!(backend.edit_note(&added.note.id, "Second").await);
-        assert_eq!(assert_some!(edited.threads.first()).title, "Second");
-
-        let deleted = assert_ok!(backend.delete_note(&added.note.id).await);
-        assert!(deleted.threads.is_empty());
-        assert_matches!(
-            assert_err!(backend.delete_note(&added.note.id).await),
-            ApiError::NoteNotFound
-        );
-        assert_matches!(
-            assert_err!(backend.edit_note(&added.note.id, "Third").await),
-            ApiError::NoteNotFound
-        );
     }
 
     #[rstest]

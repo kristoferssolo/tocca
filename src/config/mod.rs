@@ -308,9 +308,23 @@ mod tests {
         assert_eq!(config.mention_names, ["example-reader"]);
     }
 
-    #[rstest]
-    fn each_provider_keeps_its_own_cli_and_model(fixture_dir: PathBuf) {
-        let path = fixture_dir.join("codex.toml");
+    const MINIMAL: &str = include_str!("../../tests/fixtures/config/minimal.toml");
+
+    fn write_config(dir: &tempfile::TempDir, content: &str) -> PathBuf {
+        let path = dir.path().join("config.toml");
+        assert_ok!(fs::write(&path, content));
+        path
+    }
+
+    #[test]
+    fn each_provider_keeps_its_own_cli_and_model() {
+        let dir = assert_ok!(tempfile::tempdir());
+        let path = write_config(
+            &dir,
+            &format!(
+                "{MINIMAL}\n[standup]\nprovider = \"codex\"\nclaude_path = \"claude\"\nmodel = \"haiku\"\n"
+            ),
+        );
         let standup = assert_ok!(Config::load(Some(&path))).standup;
         assert_eq!(standup.provider, Provider::Codex);
         assert_eq!(standup.cli_path, Path::new("codex"));
@@ -318,30 +332,51 @@ mod tests {
     }
 
     #[rstest]
-    #[case::missing_table("missing-slack.toml", "slack")]
-    #[case::bad_jira_url("bad-jira-url.toml", "jira.site_url")]
-    #[case::url_credentials("url-credentials.toml", "jira.site_url")]
-    #[case::bad_email("bad-email.toml", "jira.account_email")]
-    #[case::zero_poll("zero-poll.toml", "poll_interval_seconds")]
-    #[case::zero_jira_lookback("zero-jira.toml", "jira.done_within_days")]
-    #[case::blank_database_path("blank-path.toml", "database_path")]
-    #[case::empty_weekdays("empty-weekdays.toml", "standup.weekdays")]
-    #[case::blank_mention_name("blank-mention-name.toml", "mention_names")]
-    #[case::bad_slack_url("slack-url.toml", "slack.api_base")]
-    #[case::zero_github_lookback("zero-github.toml", "github.merged_within_days")]
-    #[case::zero_slack_lookback("zero-slack.toml", "slack.lookback_days")]
-    #[case::blank_workflow_status("blank-status.toml", "workflow.review_status")]
-    #[case::blank_staging_workflow("blank-staging-workflow.toml", "workflow.staging_workflow")]
-    #[case::blank_cli("blank-cli.toml", "standup.claude_path")]
-    #[case::blank_model("blank-model.toml", "standup.model")]
-    #[case::unknown_provider("bad-provider.toml", "standup.provider")]
-    #[case::blank_prompt("blank-prompt.toml", "standup.prompt")]
-    fn field_errors_name_the_setting_and_file(
-        fixture_dir: PathBuf,
-        #[case] name: &str,
-        #[case] expected_field: &str,
-    ) {
-        let path = fixture_dir.join(name);
+    #[case::missing_table(
+        "[jira]\nsite_url = \"https://jira.example.test\"\naccount_email = \"reader@example.test\"\n[github]\norganization = \"o\"\nlogin = \"u\"\n",
+        "slack"
+    )]
+    #[case::bad_jira_url(
+        &MINIMAL.replace("https://jira.example.test", "ftp://jira.example.test"),
+        "jira.site_url"
+    )]
+    #[case::url_credentials(
+        &MINIMAL.replace("https://jira.example.test", "https://user:fixture-secret@jira.example.test"),
+        "jira.site_url"
+    )]
+    #[case::bad_email(&MINIMAL.replace("reader@example.test", "not-an-email"), "jira.account_email")]
+    #[case::zero_poll(&format!("poll_interval_seconds = 0\n{MINIMAL}"), "poll_interval_seconds")]
+    #[case::zero_jira_lookback(
+        &MINIMAL.replace("[jira]\n", "[jira]\ndone_within_days = 0\n"),
+        "jira.done_within_days"
+    )]
+    #[case::blank_path(&format!("database_path = \" \"\n{MINIMAL}"), "database_path")]
+    #[case::empty_weekdays(&format!("{MINIMAL}\n[standup]\nweekdays = []\n"), "standup.weekdays")]
+    #[case::blank_mention_name(&format!("mention_names = [\" \"]\n{MINIMAL}"), "mention_names")]
+    #[case::bad_slack_url(
+        &format!("{MINIMAL}api_base = \"ftp://chat.example.test\"\n"),
+        "slack.api_base"
+    )]
+    #[case::zero_github_lookback(
+        &MINIMAL.replace("[github]\n", "[github]\nmerged_within_days = 0\n"),
+        "github.merged_within_days"
+    )]
+    #[case::zero_slack_lookback(&format!("{MINIMAL}lookback_days = 0\n"), "slack.lookback_days")]
+    #[case::blank_workflow_status(
+        &format!("{MINIMAL}\n[workflow]\nreview_status = \" \"\n"),
+        "workflow.review_status"
+    )]
+    #[case::blank_staging_workflow(
+        &format!("{MINIMAL}\n[workflow]\nstaging_workflow = \" \"\n"),
+        "workflow.staging_workflow"
+    )]
+    #[case::blank_cli(&format!("{MINIMAL}\n[standup]\nclaude_path = \" \"\n"), "standup.claude_path")]
+    #[case::blank_model(&format!("{MINIMAL}\n[standup]\nmodel = \" \"\n"), "standup.model")]
+    #[case::unknown_provider(&format!("{MINIMAL}\n[standup]\nprovider = \"other\"\n"), "standup.provider")]
+    #[case::blank_prompt(&format!("{MINIMAL}\n[standup]\nprompt = \" \"\n"), "standup.prompt")]
+    fn field_errors_name_the_setting_and_file(#[case] content: &str, #[case] expected_field: &str) {
+        let dir = assert_ok!(tempfile::tempdir());
+        let path = write_config(&dir, content);
         let error = assert_err!(Config::load(Some(&path)));
         assert_matches!(&error, ConfigError::Field { path: actual, field, .. }
             if actual == &path && field == expected_field);
@@ -352,10 +387,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case::unknown_token_setting("token-field.toml")]
-    #[case::invalid_toml("malformed.toml")]
-    fn parser_diagnostics_keep_file_contents_private(fixture_dir: PathBuf, #[case] name: &str) {
-        let path = fixture_dir.join(name);
+    #[case::unknown_token_setting(&format!("{MINIMAL}token = \"fixture-secret\"\n"))]
+    #[case::invalid_toml(&format!("{MINIMAL}token = \"fixture-secret\n"))]
+    fn parser_diagnostics_keep_file_contents_private(#[case] content: &str) {
+        let dir = assert_ok!(tempfile::tempdir());
+        let path = write_config(&dir, content);
         let error = assert_err!(Config::load(Some(&path)));
         let message = error.to_string();
         assert!(message.contains(path.to_str().unwrap()));

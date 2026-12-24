@@ -368,7 +368,10 @@ mod tests {
         },
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, SourceError, SourceFetch, TicketTransitioner},
+        sync::{
+            ContextSource, SourceError, SourceFetch, TicketTransitioner,
+            tests::{open_store, ts},
+        },
     };
     use claims::{assert_err, assert_matches, assert_ok, assert_some};
     use rstest::rstest;
@@ -380,13 +383,9 @@ mod tests {
             atomic::{AtomicBool, AtomicUsize, Ordering},
         },
     };
-    use tempfile::{TempDir, tempdir};
+    use tempfile::TempDir;
 
     const KEY: &str = "OPS-7";
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
 
     fn key() -> TicketKey {
         assert_some!(TicketKey::parse(KEY))
@@ -498,8 +497,7 @@ mod tests {
         not_mine: bool,
         slack_context: Context,
     ) -> Setup {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (dir, store) = open_store().await;
         let now = ts("2026-12-14T10:00:00Z");
         let earlier = ts("2026-12-14T09:00:00Z");
         let cached = cached
@@ -1007,8 +1005,7 @@ mod tests {
         const LUNCH: (bool, &str, &str) = (false, "Lunch?", "2026-12-14T09:05:00Z");
         const SURE: (bool, &str, &str) = (true, "Sure", "2026-12-14T09:10:00Z");
         const BROKE: (bool, &str, &str) = (false, "The export broke", "2026-12-14T09:20:00Z");
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (_dir, store) = open_store().await;
         let merged = dm("", &[READY, LUNCH, SURE, BROKE], Some(KEY));
         let synced = ts("2026-12-14T09:30:00Z");
         assert_ok!(

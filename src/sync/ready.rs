@@ -73,6 +73,7 @@ mod tests {
         store::Store,
         sync::{
             ContextSource, DraftFinisher, ReviewSharer, SharePullRequest, SourceError, SourceFetch,
+            tests::open_store,
         },
     };
     use claims::{assert_err, assert_ok, assert_some};
@@ -83,7 +84,7 @@ mod tests {
         future::{Future, ready},
         sync::{Arc, Mutex, PoisonError},
     };
-    use tempfile::{TempDir, tempdir};
+    use tempfile::TempDir;
 
     const REPO: &str = "acme/api";
 
@@ -173,12 +174,6 @@ mod tests {
                 Ok(())
             }))
         }
-    }
-
-    async fn open_store() -> (TempDir, Store) {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
-        (dir, store)
     }
 
     async fn service(world: &World, slack: bool) -> (TempDir, SyncService) {

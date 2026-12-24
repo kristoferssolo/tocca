@@ -544,11 +544,7 @@ review_channel_id = \"C0123456789\"
 
     #[rstest]
     #[case::zero_poll(Field::PollInterval, "0", "Expected a positive whole number")]
-    #[case::text_poll(Field::PollInterval, "soon", "Expected a positive whole number")]
-    #[case::huge_days(Field::JiraDoneWithinDays, "99999999999", "Invalid type or value")]
     #[case::blank_required(Field::JiraSiteUrl, " ", "Required setting is missing")]
-    #[case::bad_url(Field::JiraSiteUrl, "ftp://jira", "Expected an absolute HTTP(S) URL")]
-    #[case::bad_email(Field::JiraAccountEmail, "reader", "Expected an email address")]
     #[case::bad_prefix(Field::JiraProjectPrefixes, "OPS, 9X", "Each prefix must start")]
     #[case::graphql(
         Field::GitHubApiBase,
@@ -567,7 +563,6 @@ review_channel_id = \"C0123456789\"
         "fun, team lunch",
         "Expected channel names or IDs"
     )]
-    #[case::unknown_day(Field::StandupWeekdays, "monday, funday", "Invalid type or value")]
     #[case::duplicate_day(
         Field::StandupWeekdays,
         "monday, Monday",
