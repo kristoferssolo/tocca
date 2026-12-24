@@ -22,7 +22,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 /// The items that are the user's move
 #[component]
@@ -133,11 +133,7 @@ fn MoveRow(item: Item, age: String) -> Element {
     let request = current
         .clone()
         .or_else(|| item.steps.first().map(|step| step.id.clone()));
-    let finished = if shown {
-        state.attention.finished(&id)
-    } else {
-        Vec::new()
-    };
+    let finished = use_finished(&id, shown);
     let now = Timestamp::now();
     rsx! {
         li {
@@ -226,6 +222,17 @@ fn StepRow(step: Request, shown: bool, current: bool, age: String) -> Element {
             span { class: "side-aside", "{age}" }
         }
     }
+}
+
+/// The finished steps of item `id` while it is `shown`, and from then on the
+/// last ones it had, so that they fold away with its other steps.
+fn use_finished(id: &ThreadId, shown: bool) -> Vec<(String, String)> {
+    let state = use_context::<AppState>();
+    let last = use_hook(|| Rc::new(RefCell::new(Vec::new())));
+    if shown {
+        last.replace(state.attention.finished(id));
+    }
+    last.borrow().clone()
 }
 
 /// Whether the main pane shows item `id`
