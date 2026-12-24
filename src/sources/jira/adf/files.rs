@@ -74,7 +74,8 @@ impl Files {
         if attr(node, "type").is_some_and(|kind| kind != "file") {
             return None;
         }
-        let by_id = attr(node, "id").and_then(|media_id| self.by_media_index.get(media_id).copied());
+        let by_id =
+            attr(node, "id").and_then(|media_id| self.by_media_index.get(media_id).copied());
         let index = by_id.or_else(|| {
             let alt = attr(node, "alt")?;
             self.newest_by_filename.get(alt).copied()

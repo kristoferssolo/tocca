@@ -3,7 +3,10 @@
 
 use crate::{
     domain::{Message, Person, TicketKey},
-    sources::slack::{Page, ResponseMetadata, SlackError, error::{self, SlackPayload}},
+    sources::slack::{
+        Page, ResponseMetadata, SlackError,
+        error::{self, SlackPayload},
+    },
 };
 use serde::Deserialize;
 use std::{collections::HashMap, mem};

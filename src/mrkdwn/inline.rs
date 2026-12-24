@@ -154,10 +154,8 @@ fn reference(inner: &str) -> Option<Span> {
         .any(|scheme| target.starts_with(scheme))
     {
         let url = unescape(target);
-        let label = raw_label.map_or_else(
-            || url.trim_start_matches("mailto:").to_owned(),
-            unescape,
-        );
+        let label =
+            raw_label.map_or_else(|| url.trim_start_matches("mailto:").to_owned(), unescape);
         return Some(Span::Link { label, url });
     }
     if let Some(id) = target.strip_prefix("attachment:")

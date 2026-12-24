@@ -112,9 +112,9 @@ pub fn use_shortcuts_state() -> ShortcutsState {
         Command::ALL
             .into_iter()
             .map(|command| {
-                keymap
-                    .chord(command)
-                    .map_or((None, None), |chord| (Some(chord.label(mac)), Some(chord.aria(mac))))
+                keymap.chord(command).map_or((None, None), |chord| {
+                    (Some(chord.label(mac)), Some(chord.aria(mac)))
+                })
             })
             .collect()
     });

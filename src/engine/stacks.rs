@@ -47,12 +47,9 @@ pub(super) fn build_stack_actions<'a>(
         }
     }
 
-    let share = unshared_stack_actions(
-        stacks_from_prs(open),
-        shared,
-        key_buf,
-        |repo, numbers| Action::ShareStack { repo, numbers },
-    );
+    let share = unshared_stack_actions(stacks_from_prs(open), shared, key_buf, |repo, numbers| {
+        Action::ShareStack { repo, numbers }
+    });
     let ready = if has_draft {
         unshared_stack_actions(
             stacks_from_prs(with_drafts),

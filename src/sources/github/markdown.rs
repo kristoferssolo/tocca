@@ -462,10 +462,7 @@ mod tests {
 
     #[test]
     fn comment_suggestions_parse_as_suggested_changes() {
-        let blocks = mrkdwn::parse(&comment_to_mrkdwn(
-            "```suggestion\na && b\n```",
-            &["a & b"],
-        ));
+        let blocks = mrkdwn::parse(&comment_to_mrkdwn("```suggestion\na && b\n```", &["a & b"]));
         assert_eq!(
             blocks,
             [Block::Suggestion {

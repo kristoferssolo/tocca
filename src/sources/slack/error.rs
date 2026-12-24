@@ -117,11 +117,8 @@ pub(super) fn decode<T: SlackPayload>(method: &'static str, body: &[u8]) -> Resu
     match serde_json::from_slice::<T>(body) {
         Ok(payload) if payload.is_ok() => Ok(payload),
         Ok(_) => {
-            let envelope: Envelope =
-                serde_json::from_slice(body).map_err(|source| SlackError::Decode {
-                    method,
-                    source,
-                })?;
+            let envelope: Envelope = serde_json::from_slice(body)
+                .map_err(|source| SlackError::Decode { method, source })?;
             Err(from_envelope(method, envelope))
         }
         Err(source) => {

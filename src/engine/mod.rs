@@ -335,9 +335,9 @@ fn build_thread(
     let updated_at = latest_updated.unwrap_or(Timestamp::UNIX_EPOCH);
     // Settling hides the thread, so a ticket still to be moved on, by hand or
     // once its code is on staging, keeps it in view
-    let settled_on_merge = authored.merged_at.filter(|_| {
-        input.auto_settle_on_merge && authored.all_finished() && !has_unmoved_ticket
-    });
+    let settled_on_merge = authored
+        .merged_at
+        .filter(|_| input.auto_settle_on_merge && authored.all_finished() && !has_unmoved_ticket);
     let mark = with_merge_settle(stored, settled_on_merge, now);
     let active_at = latest_active.unwrap_or(updated_at);
     let derived = thread_state(

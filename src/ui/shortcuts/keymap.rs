@@ -321,15 +321,16 @@ impl Keymap {
         self.matches_normalized(command, &query.to_lowercase(), mac)
     }
 
-    /// Same as [`Self::matches`] when `query` is already trimmed and lowercased
+    /// Whether `command` matches `query` (already trimmed and lowercased),
+    /// checking its name, aliases, and assigned key.
     #[must_use]
     pub fn matches_normalized(&self, command: Command, query: &str, mac: bool) -> bool {
         if query.is_empty() {
             return true;
         }
-        let is_key = self.chord(command).is_some_and(|chord| {
-            chord.0 == query || chord.label(mac).to_lowercase() == query
-        });
+        let is_key = self
+            .chord(command)
+            .is_some_and(|chord| chord.0 == query || chord.label(mac).to_lowercase() == query);
         if is_key {
             return true;
         }

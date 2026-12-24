@@ -318,11 +318,7 @@ fn replies(thread: &Thread) -> Vec<Entry> {
             thread: thread.id.clone(),
             tab: context.context.key(),
             icon: ContextIcon::for_context(&context.context),
-            title: format!(
-                "{} · {}",
-                message.author.name,
-                ShortPlace(&context.context)
-            ),
+            title: format!("{} · {}", message.author.name, ShortPlace(&context.context)),
             detail: mrkdwn::plain(&message.text),
             at: Some(at),
             unread: context.unread.is_some_and(|since| at > since),

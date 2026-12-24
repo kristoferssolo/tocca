@@ -57,7 +57,9 @@ pub fn Shelves() -> Element {
     rsx! {
         div { class: "shrink-0 border-t border-border",
             if !shown.is_empty() {
-                div { class: "max-h-[38vh] overflow-y-auto", "data-motion-scroll": "",
+                div {
+                    class: "max-h-[38vh] overflow-y-auto",
+                    "data-motion-scroll": "",
                     div { class: "work-outline mx-auto w-full max-w-[1100px] px-5",
                         for shelf in shown.iter().copied() {
                             ShelfList {

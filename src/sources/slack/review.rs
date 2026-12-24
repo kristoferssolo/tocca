@@ -110,8 +110,12 @@ fn push_review_text(out: &mut String, title: &str, url: &str) {
 /// several are a stack, numbered in the order to review them.
 fn post_text(posts: &[ReviewPost<'_>]) -> String {
     if let [post] = posts {
-        let mut out =
-            String::with_capacity(post.url.len().saturating_add(post.title.len()).saturating_add(3));
+        let mut out = String::with_capacity(
+            post.url
+                .len()
+                .saturating_add(post.title.len())
+                .saturating_add(3),
+        );
         push_review_text(&mut out, post.title, post.url);
         return out;
     }

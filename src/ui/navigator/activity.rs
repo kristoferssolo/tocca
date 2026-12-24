@@ -152,9 +152,7 @@ impl fmt::Display for ShortPlace<'_> {
             Context::PullRequest(pr) => write!(f, "{}#{}", view::repo_name(&pr.repo), pr.number),
             Context::Slack(slack) => match slack.kind {
                 ChannelKind::Channel => write!(f, "#{}", slack.channel_name),
-                ChannelKind::DirectMessage | ChannelKind::Group => {
-                    f.write_str(&slack.channel_name)
-                }
+                ChannelKind::DirectMessage | ChannelKind::Group => f.write_str(&slack.channel_name),
             },
             Context::Note(_) => f.write_str("Note"),
         }

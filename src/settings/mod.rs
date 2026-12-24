@@ -8,10 +8,10 @@
 
 mod fields;
 
-pub use crate::settings::fields::{Field, Kind, Section};
 use crate::api::Inbox;
 #[cfg(feature = "server")]
 use crate::backend;
+pub use crate::settings::fields::{Field, Kind, Section};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

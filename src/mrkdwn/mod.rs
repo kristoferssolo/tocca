@@ -113,9 +113,7 @@ pub fn parse(text: &str) -> Vec<Block> {
 /// The message as one line of plain text, for titles.
 #[must_use]
 pub fn plain(text: &str) -> String {
-    if !text.contains(['\n', '`', '<', '*', '_', '~', '&'])
-        && !has_list_prefix(text.trim_start())
-    {
+    if !text.contains(['\n', '`', '<', '*', '_', '~', '&']) && !has_list_prefix(text.trim_start()) {
         return text.trim().to_owned();
     }
     let mut out = String::with_capacity(text.len());
@@ -344,10 +342,7 @@ fn list_item(line: &str, indented: bool) -> Option<(String, &str, bool)> {
 /// Joins `lines` with single empty lines between blocks and none at the ends
 #[cfg(any(feature = "jira", feature = "github"))]
 pub(crate) fn join_lines(lines: &[String]) -> String {
-    let cap: usize = lines
-        .iter()
-        .map(|line| line.len().saturating_add(1))
-        .sum();
+    let cap: usize = lines.iter().map(|line| line.len().saturating_add(1)).sum();
     let mut out = String::with_capacity(cap);
     let mut pending_blank = false;
     for line in lines {

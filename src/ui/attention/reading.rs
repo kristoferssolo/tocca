@@ -84,11 +84,7 @@ pub fn ReadingPane() -> Element {
             // A one-item keyed list, so another request starts at the top with
             // its own forms and New divider.
             for (request, related) in iter::once((request, related)) {
-                Reading {
-                    key: "{request.id}",
-                    request,
-                    related,
-                }
+                Reading { key: "{request.id}", request, related }
             }
         }
     }

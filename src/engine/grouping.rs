@@ -21,7 +21,8 @@ pub(super) fn group_contexts<'a>(
     let mut pull_requests: Option<HashMap<u64, Vec<&'a PullRequest>>> = None;
     let aliases = TicketAliases::new(placements);
 
-    let mut groups = HashMap::<ThreadId, Vec<&'a Context>>::with_capacity(total_contexts.div_ceil(2));
+    let mut groups =
+        HashMap::<ThreadId, Vec<&'a Context>>::with_capacity(total_contexts.div_ceil(2));
     let mut notes = BTreeMap::new();
     let mut key_buf = String::new();
     let mut id_buf = String::new();
@@ -47,10 +48,7 @@ pub(super) fn group_contexts<'a>(
                     placement.map_or(note.thread.as_ref(), |placed| placed.target.as_ref());
                 notes.insert(
                     ThreadId::for_note(&note.id),
-                    (
-                        target.map(|target| aliases.resolve_owned(target)),
-                        context,
-                    ),
+                    (target.map(|target| aliases.resolve_owned(target)), context),
                 );
                 continue;
             }

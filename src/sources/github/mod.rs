@@ -157,8 +157,7 @@ impl GitHubClient {
             self.fetch_search(Search::Reviewed, &ticket_projects),
             self.fetch_search(Search::Merged { cutoff }, &ticket_projects),
         );
-        let (authored, requested, reviewed, merged) =
-            (authored?, requested?, reviewed?, merged?);
+        let (authored, requested, reviewed, merged) = (authored?, requested?, reviewed?, merged?);
         let total = authored
             .len()
             .saturating_add(requested.len())

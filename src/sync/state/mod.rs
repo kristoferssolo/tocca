@@ -451,11 +451,7 @@ mod tests {
     use claims::assert_ok;
     use std::{hint::black_box, time::Instant};
 
-    fn test_inputs(
-        jira: Vec<Context>,
-        github: Vec<Context>,
-        slack: Vec<Context>,
-    ) -> CachedInputs {
+    fn test_inputs(jira: Vec<Context>, github: Vec<Context>, slack: Vec<Context>) -> CachedInputs {
         CachedInputs {
             jira,
             github,
@@ -494,7 +490,9 @@ mod tests {
         let slack = (1_u32..=200)
             .map(|i| {
                 bench::slack(i, base_ts, |msg| {
-                    format!("Checking on rollout status for OPS-{i} message {msg}, logs look steady.")
+                    format!(
+                        "Checking on rollout status for OPS-{i} message {msg}, logs look steady."
+                    )
                 })
             })
             .collect::<Vec<_>>();
