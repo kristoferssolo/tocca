@@ -2,10 +2,16 @@
 //! shares. The normal Slack thread fetch handles inbox contexts, with each
 //! top-level channel post belonging to its own Slack thread.
 
+#[cfg(test)]
+use crate::domain::PullRequest;
 use crate::{
-    domain::{PullRequest, pull_request_url},
+    domain::pull_request_url,
     mrkdwn::push_escaped,
-    sources::slack::{SlackClient, SlackError, error, messages::SlackMessage},
+    sources::slack::{
+        SlackClient, SlackError,
+        error::{self, SlackPayload},
+        messages::SlackMessage,
+    },
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -90,27 +96,33 @@ fn pull_request_links(text: &str) -> impl Iterator<Item = (&str, u64)> {
         .filter_map(pull_request_url)
 }
 
-/// The review post: the pull request's title, linked to it. Slack needs `&`,
-/// `<`, and `>` escaped in message text, and shows them unescaped.
-fn review_text(title: &str, url: &str) -> String {
-    let mut out = String::with_capacity(url.len().saturating_add(title.len()).saturating_add(3));
+/// Appends a pull request's linked title to `out`. Slack needs `&`, `<`, and
+/// `>` escaped in message text, and shows them unescaped.
+fn push_review_text(out: &mut String, title: &str, url: &str) {
     out.push('<');
     out.push_str(url);
     out.push('|');
-    push_escaped(&mut out, title);
+    push_escaped(out, title);
     out.push('>');
-    out
 }
 
 /// The text of one review post. A single pull request is its linked title;
 /// several are a stack, numbered in the order to review them.
 fn post_text(posts: &[ReviewPost<'_>]) -> String {
     if let [post] = posts {
-        return review_text(post.title, post.url);
+        let mut out = String::with_capacity(
+            post.url
+                .len()
+                .saturating_add(post.title.len())
+                .saturating_add(3),
+        );
+        push_review_text(&mut out, post.title, post.url);
+        return out;
     }
     let mut out = String::from("Stacked, review in order:");
     for (position, post) in (1_u32..).zip(posts) {
-        let _ = write!(out, "\n{position}. {}", review_text(post.title, post.url));
+        let _ = write!(out, "\n{position}. ");
+        push_review_text(&mut out, post.title, post.url);
     }
     out
 }
@@ -122,6 +134,7 @@ pub(super) struct ReviewPost<'a> {
     pub(super) url: &'a str,
 }
 
+#[cfg(test)]
 impl<'a> From<&'a PullRequest> for ReviewPost<'a> {
     fn from(pr: &'a PullRequest) -> Self {
         Self {
@@ -146,47 +159,18 @@ struct PostMessage<'a> {
 /// read.
 #[derive(Debug, Deserialize)]
 struct Posted {
+    #[serde(default)]
+    ok: bool,
     ts: String,
 }
 
+impl SlackPayload for Posted {
+    fn is_ok(&self) -> bool {
+        self.ok
+    }
+}
+
 impl SlackClient {
-    /// Every GitHub pull request posted to the review channel `channel_id`
-    /// within the lookback window. Only top-level messages count, including
-    /// replies also sent to the channel.
-    ///
-    /// # Errors
-    ///
-    /// Any [`SlackError`] from a request, or
-    /// [`SlackError::InvalidTimestamp`] for a post whose `ts` cannot be read.
-    pub async fn shared_pull_requests(
-        &self,
-        channel_id: &str,
-    ) -> Result<SharedPullRequests, SlackError> {
-        self.shared_since(channel_id, self.oldest()).await
-    }
-
-    /// Posts `pull_requests` to the review channel `channel_id` in one
-    /// message, with unfurling off, unless one of them was already posted
-    /// there within the lookback window. Several pull requests are posted as a
-    /// stack to review in the given order.
-    ///
-    /// # Errors
-    ///
-    /// [`SlackError::AlreadyShared`] without posting if a pull request is
-    /// already in the channel, [`SlackError::NotInChannel`] if the user has
-    /// not joined it, or any other [`SlackError`] from a request.
-    pub async fn share_for_review(
-        &self,
-        channel_id: &str,
-        pull_requests: &[PullRequest],
-    ) -> Result<Vec<SharedPullRequest>, SlackError> {
-        let posts = pull_requests
-            .iter()
-            .map(ReviewPost::from)
-            .collect::<Vec<_>>();
-        self.share_since(channel_id, &posts, self.oldest()).await
-    }
-
     pub(super) async fn shared_since(
         &self,
         channel_id: &str,

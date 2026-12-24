@@ -34,7 +34,7 @@ impl MeetingSchedule {
     /// The local date of `at`
     #[must_use]
     pub fn date(&self, at: Timestamp) -> Date {
-        at.to_zoned_datetime(self.zone.clone()).date()
+        self.zone.to_datetime(at).date()
     }
 
     /// The meeting a draft made at `now` is for: the one on that local day,
@@ -67,7 +67,7 @@ impl MeetingSchedule {
             .zone
             .to_ambiguous_timestamp(date.to_datetime(self.time))
             .compatible()?;
-        Ok((timestamp.to_zoned_datetime(self.zone.clone()).date() == date).then_some(timestamp))
+        Ok((self.zone.to_datetime(timestamp).date() == date).then_some(timestamp))
     }
 
     fn adjacent(&self, mut date: Date, forward: bool) -> Result<Timestamp, ScheduleError> {

@@ -109,7 +109,11 @@ impl PullRequestNode {
             number: self.number,
             title: self.title,
             url: self.url,
-            description: markdown::to_mrkdwn(&self.body),
+            description: if self.body.is_empty() {
+                String::new()
+            } else {
+                markdown::to_mrkdwn(&self.body)
+            },
             author: Actor::person(self.author),
             role,
             state,
@@ -355,7 +359,12 @@ impl Comment {
     /// The comment as mrkdwn, or the text GitHub shows when the Markdown
     /// holds nothing but HTML, which the converter drops.
     fn text(&self) -> String {
-        let text = markdown::comment_to_mrkdwn(&self.body, self.commented_lines());
+        let commented = if self.body.contains("suggestion") {
+            self.commented_lines()
+        } else {
+            Vec::new()
+        };
+        let text = markdown::comment_to_mrkdwn(&self.body, &commented);
         if !text.is_empty() || self.body_text.trim().is_empty() {
             return text;
         }
@@ -368,7 +377,7 @@ impl Comment {
     /// replaces: the last lines of the new side of its diff hunk. Empty for a
     /// comment on the whole file or on removed lines, which take no
     /// suggestion.
-    fn commented_lines(&self) -> Vec<String> {
+    fn commented_lines(&self) -> Vec<&str> {
         let Some(last) = self.original_line else {
             return Vec::new();
         };
@@ -390,7 +399,6 @@ impl Comment {
             .rev()
             .filter_map(|line| line.strip_prefix([' ', '+']))
             .take(count)
-            .map(str::to_owned)
             .collect::<Vec<_>>();
         new_side.reverse();
         new_side

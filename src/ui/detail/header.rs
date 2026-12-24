@@ -188,17 +188,17 @@ pub fn ActionButtons(actions: Vec<Action>) -> Element {
 
 /// Applies a one-click fix.
 #[component]
-fn ActionButton(action: Action, primary: bool) -> Element {
+fn ActionButton(action: ReadSignal<Action>, primary: bool) -> Element {
     let state = use_context::<AppState>();
-    let pending = state.pending_action.read().as_ref() == Some(&action);
-    let label = view::action_label(&action);
+    let pending = use_memo(move || state.pending_action.read().as_ref() == Some(&*action.read()))();
+    let label = view::action_label(&action.read());
     rsx! {
         button {
             r#type: "button",
             class: "btn btn-small",
             class: if primary { "btn-primary" },
             disabled: pending,
-            onclick: move |_| state.perform(action.clone()),
+            onclick: move |_| state.perform(action.read().clone()),
             if pending {
                 "{label}…"
             } else {

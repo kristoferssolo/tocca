@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                        INSERT INTO\n                            context_reads (context_key, read_at, marked_unread)\n                        VALUES\n                            (?1, ?2, 1) ON CONFLICT (context_key) DO\n                        UPDATE\n                        SET\n                            marked_unread = 1\n                        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "f69a9b7428a808559cb463858de93d5247440387c7a3d8d7b5fa99f6c2ee5fc4"
+}

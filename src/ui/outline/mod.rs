@@ -39,7 +39,14 @@ use std::{iter, sync::Arc};
 #[component]
 pub fn Outline() -> Element {
     let state = use_context::<AppState>();
-    let groups = state.groups.read();
+    let (todo_count, todo_unread, any_unread) = use_memo(move || {
+        let groups = state.groups.read();
+        (
+            groups.todo.len(),
+            groups.section_unread(Section::Todo),
+            !groups.unread.is_empty(),
+        )
+    })();
     let section = (state.section)();
     let query = state.active_query.read();
     let unread_only = (state.unread_only)();
@@ -83,9 +90,9 @@ pub fn Outline() -> Element {
                 count,
                 pop,
                 searching: query.is_some(),
-                todo_count: groups.todo.len(),
-                todo_unread: groups.section_unread(Section::Todo),
-                any_unread: !groups.unread.is_empty(),
+                todo_count,
+                todo_unread,
+                any_unread,
             }
             SearchBar {}
             Notices {}

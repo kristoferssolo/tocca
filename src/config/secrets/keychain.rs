@@ -19,6 +19,7 @@ use std::{
     path::PathBuf,
     process::{Command, Output, Stdio},
 };
+use zeroize::Zeroizing;
 
 const SECURITY: &str = "/usr/bin/security";
 /// `security` exits with this when no matching item exists.
@@ -73,11 +74,14 @@ impl SecretStore for LoginKeychain {
         if !output.status.success() {
             return Err(keychain_error("read", kind, &output));
         }
-        let value = String::from_utf8(output.stdout).map_err(|_| SecretError::InvalidToken {
-            kind,
-            reason: "expected UTF-8 text in the login Keychain",
-        })?;
-        SecretToken::new(kind, value.trim_end_matches('\n').to_owned())
+        let mut value =
+            String::from_utf8(output.stdout).map_err(|_| SecretError::InvalidToken {
+                kind,
+                reason: "expected UTF-8 text in the login Keychain",
+            })?;
+        let trimmed = value.trim_end_matches('\n').len();
+        value.truncate(trimmed);
+        SecretToken::new(kind, value)
     }
 
     /// Sends the command on stdin to `security -i`, so the token never
@@ -92,12 +96,12 @@ impl SecretStore for LoginKeychain {
                 reason: "expected no quotes or backslashes",
             });
         }
-        let command = format!(
+        let command = Zeroizing::new(format!(
             "add-generic-password -U -s {} -a {} -w \"{value}\" \"{}\"\n",
             self.service,
             kind.account(),
             self.keychain.display(),
-        );
+        ));
         let mut child = Command::new(&self.program)
             .arg("-i")
             .stdin(Stdio::piped())

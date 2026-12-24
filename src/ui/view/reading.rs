@@ -8,15 +8,20 @@ use crate::{
 use jiff::{SignedDuration, Timestamp};
 use std::{collections::HashMap, sync::Arc};
 
-/// Messages after the user's last reply in a Slack thread.
+/// Messages after the user's last reply.
 #[must_use]
-pub fn unanswered(slack: &SlackThread) -> &[Message] {
-    let start = slack
-        .messages
+pub fn after_mine(messages: &[Message]) -> &[Message] {
+    let start = messages
         .iter()
         .rposition(|message| message.from_me)
         .map_or(0, |mine| mine.saturating_add(1));
-    slack.messages.get(start..).unwrap_or_default()
+    messages.get(start..).unwrap_or_default()
+}
+
+/// Messages after the user's last reply in a Slack thread.
+#[must_use]
+pub fn unanswered(slack: &SlackThread) -> &[Message] {
+    after_mine(&slack.messages)
 }
 
 /// Whether any context of `thread` is unread
@@ -340,8 +345,7 @@ pub fn mention_parts<'a>(text: &'a str, names: &[String]) -> Vec<(&'a str, bool)
         };
         let Some(length) = names
             .iter()
-            .filter(|name| mentions(rest, name))
-            .map(String::len)
+            .filter_map(|name| mention_len(rest, name))
             .max()
         else {
             continue;
@@ -361,26 +365,43 @@ pub fn mention_parts<'a>(text: &'a str, names: &[String]) -> Vec<(&'a str, bool)
     parts
 }
 
-/// Whether `rest` starts with the whole of `name`, in any case
-fn mentions(rest: &str, name: &str) -> bool {
+/// Returns the matched byte length in `rest` when `rest` starts with the whole
+/// of `name`, in any case.
+fn mention_len(rest: &str, name: &str) -> Option<usize> {
     if name.is_empty() {
-        return false;
+        return None;
     }
-    let (Some(candidate), Some(after)) = (rest.get(..name.len()), rest.get(name.len()..)) else {
-        return false;
+    let matched = if name.is_ascii() {
+        let candidate = rest.get(..name.len())?;
+        if !candidate.eq_ignore_ascii_case(name) {
+            return None;
+        }
+        name.len()
+    } else {
+        let mut name_lower = name.chars().flat_map(char::to_lowercase).peekable();
+        let mut end = 0_usize;
+        for ch in rest.chars() {
+            for lower in ch.to_lowercase() {
+                if name_lower.next() != Some(lower) {
+                    return None;
+                }
+            }
+            end = end.saturating_add(ch.len_utf8());
+            if name_lower.peek().is_none() {
+                break;
+            }
+        }
+        if name_lower.peek().is_some() {
+            return None;
+        }
+        end
     };
+    let after = rest.get(matched..)?;
     let continues = after
         .chars()
         .next()
         .is_some_and(|next| next.is_alphanumeric() || matches!(next, '_' | '-'));
-    if continues {
-        return false;
-    }
-    if name.is_ascii() {
-        candidate.eq_ignore_ascii_case(name)
-    } else {
-        candidate.to_lowercase() == name.to_lowercase()
-    }
+    (!continues).then_some(matched)
 }
 
 #[cfg(test)]

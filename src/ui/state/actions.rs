@@ -139,9 +139,17 @@ impl AppState {
             (inbox.generation, inbox.revision) > (current.generation, current.revision)
         };
         if newer {
-            self.keep_request(&inbox.threads);
-            self.inbox.set(inbox);
+            self.on_inbox_update(|| self.inbox.set(inbox));
         }
+    }
+
+    pub(in crate::ui) fn thread_title(self, id: &ThreadId) -> String {
+        self.inbox
+            .peek()
+            .threads
+            .iter()
+            .find(|thread| thread.id == *id)
+            .map_or_else(|| "thread".to_owned(), |thread| thread.title.clone())
     }
 
     pub(in crate::ui) fn fail(mut self, error: &ServerFnError) {
@@ -184,13 +192,7 @@ impl AppState {
     }
 
     pub(in crate::ui) fn settle(self, id: ThreadId) {
-        let title = self
-            .inbox
-            .peek()
-            .threads
-            .iter()
-            .find(|thread| thread.id == id)
-            .map_or_else(|| "thread".to_owned(), |thread| thread.title.clone());
+        let title = self.thread_title(&id);
         let text = format!("Settled {title}");
         self.mark(api::settle(id.clone()), id, text, Some(view::ITEM_RETURNS));
     }

@@ -60,7 +60,15 @@ impl Context {
     /// [`ContextMark`] by. The format must not change once data exists.
     #[must_use]
     pub fn key(&self) -> String {
-        let mut out = String::new();
+        let cap = match self {
+            Self::Ticket(ticket) => 7_usize.saturating_add(ticket.key.as_str().len()),
+            Self::PullRequest(pr) => 12_usize.saturating_add(pr.repo.len()),
+            Self::Slack(slack) => 7_usize
+                .saturating_add(slack.channel_id.len())
+                .saturating_add(slack.thread_ts.len()),
+            Self::Note(note) => 5_usize.saturating_add(note.id.0.len()),
+        };
+        let mut out = String::with_capacity(cap);
         self.write_key(&mut out);
         out
     }
@@ -85,6 +93,11 @@ impl Context {
                 .strip_prefix("pr:")
                 .and_then(|rest| rest.strip_prefix(pr.repo.as_str()))
                 .and_then(|rest| rest.strip_prefix('#'))
+                .filter(|number| {
+                    !number.is_empty()
+                        && number.bytes().all(|byte| byte.is_ascii_digit())
+                        && (number.len() == 1 || !number.starts_with('0'))
+                })
                 .and_then(|number| number.parse::<u64>().ok())
                 .is_some_and(|number| number == pr.number),
             Self::Slack(slack) => {
@@ -108,7 +121,6 @@ impl Context {
             Self::PullRequest(_) | Self::Note(_) => return None,
         };
         messages
-            .iter()
             .last()
             .filter(|message| message.from_me && message.text.trim_end().ends_with('?'))
     }

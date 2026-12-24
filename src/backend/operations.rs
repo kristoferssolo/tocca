@@ -1,13 +1,10 @@
 use crate::{
-    api::{
-        DraftedStandup, Inbox, NoteAdded, SavedStandup, SourceStatus, StandupId, StandupPeriod,
-        StandupPlan,
-    },
-    backend::{ApiError, Backend, Live, standup},
-    domain::{Action, Context, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
+    api::{Inbox, NoteAdded, SourceStatus},
+    backend::{ApiError, Backend, Live},
+    domain::{Action, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
     fixtures,
     store::Source,
-    sync::{InboxSnapshot, PollConfig, SyncError},
+    sync::{InboxSnapshot, PollConfig},
 };
 use jiff::Timestamp;
 use std::{
@@ -19,7 +16,7 @@ use std::{
 const SOURCES: [Source; 3] = [Source::Jira, Source::GitHub, Source::Slack];
 
 impl Backend {
-    fn live(&self) -> Result<&Live, ApiError> {
+    pub(super) fn live(&self) -> Result<&Live, ApiError> {
         match self {
             Self::Live(live) => Ok(live),
             Self::Unavailable { setup, .. } => Err(ApiError::Unavailable(setup.join("; "))),
@@ -111,7 +108,7 @@ impl Backend {
     }
 
     /// Waits for an inbox newer than `since`. Returns `None` for non-live
-    /// backends or when the sync service shuts down; [`super::Shared::next_change`]
+    /// backends or when the sync service shuts down; [`crate::backend::Shared::next_change`]
     /// also wakes when a newer backend replaces this one.
     pub(super) async fn wait_for_next_change(&self, since: u64) -> Option<Inbox> {
         let Self::Live(live) = self else {
@@ -273,37 +270,6 @@ impl Backend {
         Ok(live.inbox(&snapshot))
     }
 
-    /// The image attachment `id` as a `data:` URL. Only an image that a
-    /// ticket in the inbox shows in place can be asked for.
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or Jira, for any other attachment, or
-    /// when Jira does not send it.
-    pub async fn jira_attachment(&self, id: &str) -> Result<String, ApiError> {
-        let live = self.live()?;
-        let images = live
-            .attachments
-            .as_ref()
-            .ok_or(ApiError::JiraNotConfigured)?;
-        let snapshot = live.service.snapshot();
-        let attachment = snapshot
-            .threads
-            .iter()
-            .flat_map(|thread| &thread.contexts)
-            .filter_map(|context| match &context.context {
-                Context::Ticket(ticket) => Some(&ticket.discussion.attachments),
-                _ => None,
-            })
-            .flatten()
-            .find(|attachment| attachment.id == id && attachment.shows_inline())
-            .ok_or_else(|| ApiError::UnknownAttachment(id.to_owned()))?;
-        images
-            .data_url(attachment)
-            .await
-            .map_err(ApiError::Attachment)
-    }
-
     /// The Jira site's issue link types
     ///
     /// # Errors
@@ -410,75 +376,6 @@ impl Backend {
         let snapshot = live.service.mark_unread(context_keys).await?;
         Ok(live.inbox(&snapshot))
     }
-
-    /// What the next standup covers, and the one already saved for it, if any
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or when the standups cannot be read.
-    pub async fn standup_plan(&self) -> Result<StandupPlan, ApiError> {
-        let live = self.live()?;
-        let held = live.store.held_standups().await.map_err(SyncError::from)?;
-        let last = live.store.load_standup().await.map_err(SyncError::from)?;
-        Ok(standup::plan(
-            &live.standup,
-            live.loaded.clone(),
-            &held,
-            last,
-            Timestamp::now(),
-        )?)
-    }
-
-    /// Drafts a standup for `period` from the inbox and records what it
-    /// reports as done
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend, for an empty period, or when the CLI
-    /// does not reply.
-    pub async fn draft_standup(&self, period: StandupPeriod) -> Result<DraftedStandup, ApiError> {
-        let live = self.live()?;
-        let cli = standup::cli(&live.standup);
-        let snapshot = live.service.snapshot();
-        let saved = live
-            .store
-            .standup_reports()
-            .await
-            .map_err(SyncError::from)?;
-        let now = Timestamp::now();
-        let (draft, reports) = standup::draft(
-            &snapshot.threads,
-            &live.standup.prompt,
-            saved,
-            period,
-            now,
-            |prompt| async move { cli.run(&prompt).await },
-        )
-        .await?;
-        let id = live
-            .store
-            .record_standup_draft(now, period, reports.iter())
-            .await
-            .map_err(SyncError::from)?;
-        Ok(DraftedStandup { id, draft, period })
-    }
-
-    /// Saves `text` as the standup drafted as `id`, keeping the ones saved
-    /// before. Later drafts then leave out what it reported as done.
-    ///
-    /// # Errors
-    ///
-    /// Fails for blank text, without a live backend, or when the standup
-    /// cannot be saved.
-    pub async fn save_standup(&self, id: StandupId, text: &str) -> Result<SavedStandup, ApiError> {
-        let live = self.live()?;
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(ApiError::BlankStandup);
-        }
-        let saved = live.store.save_standup(id, text, Timestamp::now()).await;
-        Ok(saved.map_err(SyncError::from)?)
-    }
 }
 
 fn note_text(text: &str) -> Result<&str, ApiError> {
@@ -493,11 +390,12 @@ impl Live {
     pub(super) fn inbox(&self, snapshot: &InboxSnapshot) -> Inbox {
         let sources = SOURCES
             .into_iter()
-            .map(|source| {
+            .zip(self.configured)
+            .map(|(source, configured)| {
                 let state = snapshot.sync_states.get(&source);
                 SourceStatus {
                     name: source_name(source).to_owned(),
-                    configured: self.service.is_source_configured(source),
+                    configured,
                     last_synced_at: state.and_then(|state| state.last_synced_at),
                     last_error: state.and_then(|state| state.last_error.clone()),
                 }

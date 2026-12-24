@@ -60,10 +60,13 @@ impl CachedInputs {
         &self,
         incoming: &[Context],
     ) -> Vec<(String, ContextMark)> {
+        if !self.has_merged_dm_rows {
+            return Vec::new();
+        }
         let mut carried = Vec::new();
         let mut seen = HashSet::new();
         let mut key_buf = String::new();
-        for context in &self.contexts {
+        for context in &self.slack {
             let Context::Slack(merged) = context else {
                 continue;
             };
@@ -138,7 +141,7 @@ impl CachedInputs {
                 _ => None,
             })
         }
-        let before = mine(&self.contexts)
+        let before = mine(&self.jira)
             .map(|ticket| (&ticket.key, ticket.category == StatusCategory::ToDo))
             .collect::<HashMap<_, _>>();
         if before.is_empty() {

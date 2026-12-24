@@ -98,15 +98,38 @@ struct Envelope {
     provided: Option<String>,
 }
 
+/// A Slack Web API payload that includes the top-level `ok` flag so successful
+/// responses can be decoded in a single JSON pass.
+pub(super) trait SlackPayload: DeserializeOwned {
+    fn is_ok(&self) -> bool;
+}
+
+#[cfg(test)]
+impl SlackPayload for serde_json::Value {
+    fn is_ok(&self) -> bool {
+        self.get("ok").and_then(Self::as_bool).unwrap_or(false)
+    }
+}
+
 /// Decodes the body of an HTTP 200 response from `method`, turning
 /// `ok: false` into the matching error.
-pub fn decode<T: DeserializeOwned>(method: &'static str, body: &[u8]) -> Result<T, SlackError> {
-    let decode_error = |source| SlackError::Decode { method, source };
-    let envelope: Envelope = serde_json::from_slice(body).map_err(decode_error)?;
-    if !envelope.ok {
-        return Err(from_envelope(method, envelope));
+pub(super) fn decode<T: SlackPayload>(method: &'static str, body: &[u8]) -> Result<T, SlackError> {
+    match serde_json::from_slice::<T>(body) {
+        Ok(payload) if payload.is_ok() => Ok(payload),
+        Ok(_) => {
+            let envelope: Envelope = serde_json::from_slice(body)
+                .map_err(|source| SlackError::Decode { method, source })?;
+            Err(from_envelope(method, envelope))
+        }
+        Err(source) => {
+            if let Ok(envelope) = serde_json::from_slice::<Envelope>(body)
+                && !envelope.ok
+            {
+                return Err(from_envelope(method, envelope));
+            }
+            Err(SlackError::Decode { method, source })
+        }
     }
-    serde_json::from_slice(body).map_err(decode_error)
 }
 
 fn from_envelope(method: &'static str, envelope: Envelope) -> SlackError {

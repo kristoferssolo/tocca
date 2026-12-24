@@ -190,20 +190,24 @@
             if (!positions.has(node) && position.height > 0) fadeCount++;
           }
         }
-        return { next, fadeCount };
+        // Read scroll metrics during the read phase so apply() stays write-only.
+        let shift = 0;
+        let nextScrollTop = scrollTop;
+        if (scroller !== null) {
+          const currentScrollTop = scroller.scrollTop;
+          if (!nested) {
+            const max = scroller.scrollHeight - scroller.clientHeight;
+            if (scrollTop > max && currentScrollTop >= max - 1) shift = currentScrollTop - scrollTop;
+          }
+          nextScrollTop = currentScrollTop;
+        }
+        return { next, fadeCount, shift, nextScrollTop };
       },
 
       /** Animates from the last recorded layout to `next` and records `next`. */
-      apply(next, animate) {
+      apply(plan, animate) {
+        const { next, shift, nextScrollTop } = plan;
         const shouldAnimate = animate && positions !== null;
-        // A removal near the bottom shrinks the list and the browser clamps scrollTop, moving
-        // every row on screen; offsets include that shift so those rows slide instead of jump.
-        let shift = 0;
-        // A list nested in another list's row rides that row's shift already.
-        if (scroller !== null && !nested) {
-          const max = scroller.scrollHeight - scroller.clientHeight;
-          if (scrollTop > max && scroller.scrollTop >= max - 1) shift = scroller.scrollTop - scrollTop;
-        }
         const movedDelta = new Map();
         const movedX = new Map();
         const nextOrder = [...next.keys()];
@@ -227,9 +231,11 @@
             movedDelta.set(node, previous.top + remainingOffset(node) - position.top + shift);
             movedX.set(node, previous.left + remainingOffsetX(node) - position.left);
           }
+          let oldIndex = 0;
           for (const [node, position] of positions) {
+            const index = oldIndex++;
             if (next.has(node)) continue;
-            const delta = ridingDelta(oldOrder, oldOrder.indexOf(node), (n) => next.has(n));
+            const delta = ridingDelta(oldOrder, index, (n) => next.has(n));
             fadeOut(node, position, delta === undefined ? rowTravel(position.height) : -delta, shift);
           }
         }
@@ -272,7 +278,7 @@
           }
         }
         positions = next;
-        if (scroller !== null) scrollTop = scroller.scrollTop;
+        if (scroller !== null) scrollTop = nextScrollTop;
       },
 
       dispose() {
@@ -300,20 +306,32 @@
       }
       const plan = motion.measure();
       if (plan === null) continue;
-      plans.push([motion, plan.next]);
+      plans.push([motion, plan]);
       fadeCount += plan.fadeCount;
     }
     const shouldAnimate = animate && !reducedMotion.matches && fadeCount <= MAX_FADED_ROWS_PER_UPDATE;
-    for (const [motion, next] of plans) motion.apply(next, shouldAnimate);
+    for (const [motion, plan] of plans) motion.apply(plan, shouldAnimate);
   }
 
-  const onlyGhosts = (record) => [...record.addedNodes, ...record.removedNodes].every((node) => ghosts.has(node));
+  const allGhosts = (nodes) => {
+    for (const node of nodes) {
+      if (!ghosts.has(node)) return false;
+    }
+    return true;
+  };
+  const onlyGhosts = (record) => allGhosts(record.addedNodes) && allGhosts(record.removedNodes);
+  const containsList = (nodes) => {
+    for (const node of nodes) {
+      if (node instanceof Element && (node.matches("[data-motion-list]") || node.querySelector("[data-motion-list]"))) {
+        return true;
+      }
+    }
+    return false;
+  };
   const touchesList = (record) =>
     (record.target instanceof Element && record.target.closest("[data-motion-list]") !== null) ||
-    [...record.addedNodes, ...record.removedNodes].some(
-      (node) =>
-        node instanceof Element && (node.matches("[data-motion-list]") || node.querySelector("[data-motion-list]")),
-    );
+    containsList(record.addedNodes) ||
+    containsList(record.removedNodes);
 
   // Only rows entering, leaving, or reordering animate. A change inside a row,
   // such as an item expanding, records the new layout without moving rows.
@@ -321,11 +339,28 @@
 
   const start = () => {
     new MutationObserver((records) => {
-      const relevant = records.filter((record) => !onlyGhosts(record) && touchesList(record));
-      if (relevant.length > 0) update(relevant.some(changesRows));
+      let relevant = false;
+      let animate = false;
+      for (const record of records) {
+        if (onlyGhosts(record) || !touchesList(record)) continue;
+        relevant = true;
+        if (changesRows(record)) animate = true;
+      }
+      if (relevant) update(animate);
     }).observe(document.body, { childList: true, subtree: true });
     // A resize can rewrap rows; record the new layout without animating it.
-    window.addEventListener("resize", () => update(false), { passive: true });
+    let resizeFrame = 0;
+    window.addEventListener(
+      "resize",
+      () => {
+        if (resizeFrame !== 0) return;
+        resizeFrame = requestAnimationFrame(() => {
+          resizeFrame = 0;
+          update(false);
+        });
+      },
+      { passive: true },
+    );
     update(false);
   };
   if (document.body === null) document.addEventListener("DOMContentLoaded", start, { once: true });

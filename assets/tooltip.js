@@ -64,6 +64,7 @@
   };
 
   const hide = () => {
+    if (anchor === null && pending === null) return;
     clearTimeout(openTimer);
     pending = null;
     if (anchor !== null) closedAt = performance.now();
@@ -107,7 +108,7 @@
     // An action can remove its own trigger, which then never reports pointerout.
     document.addEventListener("pointerdown", hide, true);
     document.addEventListener("keydown", hide, true);
-    document.addEventListener("scroll", hide, true);
+    document.addEventListener("scroll", hide, { capture: true, passive: true });
     window.addEventListener("blur", hide);
   };
   if (document.body === null) document.addEventListener("DOMContentLoaded", start, { once: true });

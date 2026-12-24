@@ -1,8 +1,8 @@
 use crate::{
     domain::{
-        ChannelKind, Checks, Context, ContextMark, ContextStatus, Mark, Message, Placed, Placement,
-        PrRole, PrState, PullRequest, ReadMark, ReviewDecision, SlackThread, StatusCategory,
-        ThreadContext, ThreadId, Turn,
+        ChannelKind, Checks, Context, ContextMark, ContextStatus, Mark, Placed, Placement, PrRole,
+        PrState, PullRequest, ReadMark, ReviewDecision, SlackThread, StatusCategory, ThreadContext,
+        ThreadId, Turn,
     },
     engine::workflow::TicketStep,
 };
@@ -75,48 +75,35 @@ pub fn slack_turn(slack: &SlackThread) -> Turn {
     }
 }
 
-/// Messages after the user's last one
-fn unanswered(messages: &[Message]) -> &[Message] {
-    let start = messages
-        .iter()
-        .rposition(|message| message.from_me)
-        .map_or(0, |mine| mine.saturating_add(1));
-    messages.get(start..).unwrap_or_default()
-}
-
-/// The latest message someone else wrote that mentions the user and that the
-/// user has not answered since
-fn unanswered_mention(messages: &[Message]) -> Option<Timestamp> {
-    unanswered(messages)
-        .iter()
-        .filter(|message| message.mentions_me && !message.from_me)
-        .map(|message| message.at)
-        .max()
-}
-
 /// Whether `context`, whose derived turn is `auto`, asks the user while no
 /// status is set on it
 #[must_use]
 pub fn asks(context: &Context, auto: Turn) -> bool {
-    ask_at(context, auto, None).is_some()
+    ask_at(
+        context,
+        auto,
+        None,
+        MessageActivity::of(context).unanswered_mention,
+    )
+    .is_some()
 }
 
 /// When `context`, whose derived turn is `auto`, started asking the user.
 /// `placement` is where the user put it by hand, if they did.
-fn ask_at(context: &Context, auto: Turn, placement: Option<&Placement>) -> Option<Timestamp> {
+fn ask_at(
+    context: &Context,
+    auto: Turn,
+    placement: Option<&Placement>,
+    unanswered_mention: Option<Timestamp>,
+) -> Option<Timestamp> {
     let new = auto == Turn::New;
     match context {
         Context::Ticket(ticket) if ticket.not_mine => {
             let added_at = placement.and_then(|placement| placement.added_at);
-            unanswered_mention(&ticket.discussion.comments)
-                .filter(|&at| added_at.is_none_or(|added_at| at > added_at))
+            unanswered_mention.filter(|&at| added_at.is_none_or(|added_at| at > added_at))
         }
-        Context::Ticket(ticket) => new
-            .then_some(ticket.updated_at)
-            .max(unanswered_mention(&ticket.discussion.comments)),
-        Context::PullRequest(pr) => new
-            .then_some(pr.updated_at)
-            .max(unanswered_mention(&pr.unanswered)),
+        Context::Ticket(ticket) => new.then_some(ticket.updated_at).max(unanswered_mention),
+        Context::PullRequest(pr) => new.then_some(pr.updated_at).max(unanswered_mention),
         Context::Slack(slack) => new
             .then(|| slack.messages.last().map(|message| message.at))
             .flatten(),
@@ -145,6 +132,8 @@ pub(super) struct MessageActivity {
     pub(super) outgoing: Option<Timestamp>,
     /// Includes reviews without comments, which do not change the turn
     pub(super) others: Option<Timestamp>,
+    /// Latest direct mention from someone else after the user's last message
+    pub(super) unanswered_mention: Option<Timestamp>,
 }
 
 impl MessageActivity {
@@ -159,17 +148,25 @@ impl MessageActivity {
         };
         let mut incoming: Option<Timestamp> = None;
         let mut outgoing: Option<Timestamp> = None;
+        let mut unanswered_mention: Option<Timestamp> = None;
         for message in messages {
-            if !message.from_me {
+            if message.from_me {
+                unanswered_mention = None;
+                if track_outgoing {
+                    outgoing = outgoing.max(Some(message.at));
+                }
+            } else {
                 incoming = incoming.max(Some(message.at));
-            } else if track_outgoing {
-                outgoing = outgoing.max(Some(message.at));
+                if message.mentions_me {
+                    unanswered_mention = unanswered_mention.max(Some(message.at));
+                }
             }
         }
         Self {
             incoming,
             outgoing,
             others: incoming.max(reviewed_at),
+            unanswered_mention,
         }
     }
 }
@@ -240,11 +237,6 @@ pub(super) fn quiet_channel_since(
 /// [`ContextStatus::Done`] on a [`ChannelKind::Channel`] Slack conversation
 /// holds until someone else mentions the user directly after `mark.at`, even
 /// when `auto` changes.
-#[must_use]
-pub fn mark_holds(context: &Context, auto: Turn, mark: &ContextMark) -> bool {
-    holds_at(context, auto, mark, incoming_at(context))
-}
-
 pub(super) fn holds_at(
     context: &Context,
     auto: Turn,
@@ -267,6 +259,7 @@ pub(super) fn with_mark(
     auto: Turn,
     mark: Option<&ContextMark>,
     placement: Option<&Placement>,
+    unanswered_mention: Option<Timestamp>,
 ) -> ThreadContext {
     let manual = mark.map(|mark| mark.status);
     ThreadContext {
@@ -276,7 +269,7 @@ pub(super) fn with_mark(
         ask: if manual.is_some() {
             None
         } else {
-            ask_at(context, auto, placement)
+            ask_at(context, auto, placement, unanswered_mention)
         },
         placed: placement.map(|placement| {
             if placement.added_at.is_some() {

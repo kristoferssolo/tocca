@@ -32,22 +32,24 @@
     }
   };
 
-  const listWidth = (divider) => divider.previousElementSibling.getBoundingClientRect().width;
+  const listWidth = (divider) => divider.previousElementSibling?.getBoundingClientRect().width ?? 0;
 
-  const report = (divider) => {
-    const total = divider.parentElement.clientWidth;
-    if (total > 0) divider.setAttribute("aria-valuenow", String(Math.round((100 * listWidth(divider)) / total)));
+  const report = (divider, width = listWidth(divider), total = divider.parentElement?.clientWidth ?? 0) => {
+    if (total > 0) divider.setAttribute("aria-valuenow", String(Math.round((100 * width) / total)));
   };
 
   /* Sets the width, then stores what the stylesheet's limits left of it, so
      dragging back from past a limit takes effect at once. */
   const resize = (divider, pixels) => {
-    const total = divider.parentElement.clientWidth;
+    const parent = divider.parentElement;
+    if (parent === null) return;
+    const total = parent.clientWidth;
     if (total === 0) return;
     const set = (width) => root.style.setProperty(WIDTH, `${((100 * width) / total).toFixed(2)}%`);
     set(Math.max(0, Math.min(pixels, total)));
-    set(listWidth(divider));
-    report(divider);
+    const clamped = listWidth(divider);
+    set(clamped);
+    report(divider, clamped, total);
   };
 
   const save = () => store(root.style.getPropertyValue(WIDTH) || null);
@@ -63,18 +65,32 @@
 
   document.addEventListener("pointerdown", (event) => {
     const divider = dividerOf(event);
-    if (divider === null || event.button !== 0) return;
+    if (divider === null || event.button !== 0 || divider.parentElement === null) return;
     event.preventDefault();
     divider.focus({ preventScroll: true });
     divider.setPointerCapture(event.pointerId);
     divider.dataset.dragging = "";
     const offset = event.clientX - divider.getBoundingClientRect().left;
+    let frame = 0;
+    let pendingX = null;
+    const flush = () => {
+      frame = 0;
+      if (pendingX === null || divider.parentElement === null) return;
+      const clientX = pendingX;
+      pendingX = null;
+      resize(divider, clientX - offset - divider.parentElement.getBoundingClientRect().left);
+    };
     const drag = (move) => {
-      resize(divider, move.clientX - offset - divider.parentElement.getBoundingClientRect().left);
+      pendingX = move.clientX;
+      if (frame === 0) frame = requestAnimationFrame(flush);
     };
     const stop = () => {
       divider.removeEventListener("pointermove", drag);
       divider.removeEventListener("lostpointercapture", stop);
+      if (frame !== 0) {
+        cancelAnimationFrame(frame);
+        flush();
+      }
       delete divider.dataset.dragging;
       save();
     };
@@ -94,7 +110,7 @@
 
   document.addEventListener("keydown", (event) => {
     const divider = dividerOf(event);
-    if (divider === null || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (divider === null || divider.parentElement === null || event.metaKey || event.ctrlKey || event.altKey) return;
     const width = listWidth(divider);
     const target = {
       ArrowLeft: width - STEP,

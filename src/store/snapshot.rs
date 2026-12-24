@@ -2,7 +2,9 @@ use crate::{
     domain::{Context, ContextMark, Mark, Note, Placement, ReadState, ThreadId, TicketKey, Wait},
     store::{
         Result, Source, Store, SyncState,
-        contexts::{replace_contexts_in_tx, serialize_snapshot},
+        contexts::{
+            SerializedContext, decode_payloads, replace_contexts_in_tx, serialize_snapshot,
+        },
         shared_prs::encode_pr_number,
         time::format_timestamp,
     },
@@ -10,7 +12,7 @@ use crate::{
 use jiff::Timestamp;
 use serde::Serialize;
 use sqlx::{Sqlite, Transaction};
-use std::{collections::HashMap, io};
+use std::collections::HashMap;
 
 /// All persisted tables needed to build the initial inbox snapshot
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +49,7 @@ pub enum SourceSyncWrite<'a> {
 
 enum ContextsWrite {
     Unchanged,
-    Replace(Option<String>),
+    Replace(Vec<SerializedContext>),
 }
 
 enum PreparedWrite<'a> {
@@ -81,7 +83,7 @@ impl Store {
     /// cannot be decoded.
     pub async fn load_startup_snapshot(&self) -> Result<StartupSnapshot> {
         let mut tx = self.pool.begin().await?;
-        let contexts = Self::load_contexts_with(&mut *tx).await?;
+        let context_payloads = Self::load_context_payloads_with(&mut *tx).await?;
         let notes = Self::list_notes_with(&mut *tx).await?;
         let marks = Self::load_marks_with(&mut *tx).await?;
         let waits = Self::load_waits_with(&mut *tx).await?;
@@ -92,6 +94,8 @@ impl Store {
         let auto_transitions = Self::load_auto_transitions_with(&mut *tx).await?;
         let sync_states = Self::load_sync_states_with(&mut *tx).await?;
         tx.commit().await?;
+
+        let contexts = decode_payloads(&context_payloads)?;
 
         Ok(StartupSnapshot {
             contexts,
@@ -206,8 +210,8 @@ impl Store {
                     shared_json,
                     stored_at,
                 } => {
-                    if let ContextsWrite::Replace(batch_json) = contexts {
-                        replace_contexts_in_tx(&mut tx, source_name, batch_json.as_deref()).await?;
+                    if let ContextsWrite::Replace(rows) = contexts {
+                        replace_contexts_in_tx(&mut tx, source_name, &rows).await?;
                     }
                     Self::upsert_sync_success_in_tx(&mut tx, source_name, &stored_at).await?;
                     Self::insert_shared_prs_in_tx(&mut tx, &stored_at, shared_json.as_deref())
@@ -287,10 +291,7 @@ fn serialize_shared_prs(shared_prs: &[(&str, u64)]) -> Result<Option<String>> {
         });
     }
 
-    let mut buf = Vec::with_capacity(shared_prs.len().saturating_mul(64));
-    serde_json::to_writer(&mut buf, &entries)?;
-    let json = String::from_utf8(buf)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let json = serde_json::to_string(&entries)?;
     Ok(Some(json))
 }
 

@@ -6,7 +6,7 @@ use crate::{
         Context, ContextMark, Mark, Placement, ReadState, Thread, ThreadId, ThreadState, TicketKey,
         Wait,
     },
-    engine::{Input, WorkflowConfig, build_threads},
+    engine::{Input, WorkflowConfig, build_threads_from_slices},
     store::{Source, Store, SyncState},
     sync::{error::Result, source::PullRequestRef},
 };
@@ -63,12 +63,6 @@ impl InboxSubscription {
     pub fn has_changed(&self) -> bool {
         self.rx.has_changed().unwrap_or(false)
     }
-
-    /// Unwrap the underlying watch receiver for direct use in `tokio::select!`
-    #[must_use]
-    pub fn into_watch_receiver(self) -> watch::Receiver<Arc<InboxSnapshot>> {
-        self.rx
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -96,7 +90,11 @@ pub(super) enum AppliedSourceUpdate {
 /// In-memory mirror of the store's inputs so rebuilds never re-read SQLite
 #[derive(Debug)]
 pub(super) struct CachedInputs {
-    contexts: Vec<Context>,
+    jira: Vec<Context>,
+    github: Vec<Context>,
+    slack: Vec<Context>,
+    notes: Vec<Context>,
+    has_merged_dm_rows: bool,
     marks: HashMap<ThreadId, Mark>,
     waits: HashMap<ThreadId, Wait>,
     /// Waits a rebuild saw lapse, with when each was set, until the store
@@ -110,6 +108,9 @@ pub(super) struct CachedInputs {
     reads: ReadState,
     sync_states: HashMap<Source, SyncState>,
     dirty_threads: bool,
+    threads_version: u64,
+    last_built_at: Timestamp,
+    next_expiry: Option<Timestamp>,
 }
 
 impl CachedInputs {
@@ -117,10 +118,23 @@ impl CachedInputs {
     pub(super) async fn load_from_store(store: &Store) -> Result<Self> {
         let loaded = store.load_startup_snapshot().await?;
 
-        let mut contexts =
-            Vec::with_capacity(loaded.contexts.len().saturating_add(loaded.notes.len()));
-        contexts.extend(loaded.contexts);
-        contexts.extend(loaded.notes.into_iter().map(Context::Note));
+        let mut jira = Vec::new();
+        let mut github = Vec::new();
+        let mut slack = Vec::new();
+        let mut notes = Vec::with_capacity(loaded.notes.len());
+        let mut has_merged_dm_rows = false;
+        for context in loaded.contexts {
+            match &context {
+                Context::Ticket(_) => jira.push(context),
+                Context::PullRequest(_) => github.push(context),
+                Context::Slack(thread) => {
+                    has_merged_dm_rows |= thread.thread_ts.is_empty();
+                    slack.push(context);
+                }
+                Context::Note(_) => notes.push(context),
+            }
+        }
+        notes.extend(loaded.notes.into_iter().map(Context::Note));
 
         let shared_for_review = loaded
             .shared_prs
@@ -129,7 +143,11 @@ impl CachedInputs {
             .collect();
 
         Ok(Self {
-            contexts,
+            jira,
+            github,
+            slack,
+            notes,
+            has_merged_dm_rows,
             marks: loaded.marks,
             waits: loaded.waits,
             lapsed_waits: Vec::new(),
@@ -140,7 +158,30 @@ impl CachedInputs {
             reads: loaded.reads,
             sync_states: loaded.sync_states,
             dirty_threads: false,
+            threads_version: 0,
+            last_built_at: Timestamp::MIN,
+            next_expiry: None,
         })
+    }
+
+    pub(super) const fn threads_version(&self) -> u64 {
+        self.threads_version
+    }
+
+    fn bucket(&self, source: Source) -> &[Context] {
+        match source {
+            Source::Jira => &self.jira,
+            Source::GitHub => &self.github,
+            Source::Slack => &self.slack,
+        }
+    }
+
+    const fn bucket_mut(&mut self, source: Source) -> &mut Vec<Context> {
+        match source {
+            Source::Jira => &mut self.jira,
+            Source::GitHub => &mut self.github,
+            Source::Slack => &mut self.slack,
+        }
     }
 
     /// The tickets the user added by hand, which Jira refreshes read, in key
@@ -163,20 +204,22 @@ impl CachedInputs {
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>();
-        build_threads(
-            &Input {
-                contexts: &self.contexts,
-                marks: &self.marks,
-                waits: &self.waits,
-                context_marks: &self.context_marks,
-                shared_for_review: &self.shared_for_review,
-                jira_projects: &jira_projects,
-                workflow: &config.workflow,
-                auto_transitions: &self.auto_transitions,
-                auto_settle_on_merge: config.auto_settle_on_merge,
-                placements: &self.placements,
-                reads: &self.reads,
-            },
+        let input = Input {
+            contexts: &[],
+            marks: &self.marks,
+            waits: &self.waits,
+            context_marks: &self.context_marks,
+            shared_for_review: &self.shared_for_review,
+            jira_projects: &jira_projects,
+            workflow: &config.workflow,
+            auto_transitions: &self.auto_transitions,
+            auto_settle_on_merge: config.auto_settle_on_merge,
+            placements: &self.placements,
+            reads: &self.reads,
+        };
+        build_threads_from_slices(
+            &input,
+            &[&self.jira, &self.github, &self.slack, &self.notes],
             now,
         )
     }
@@ -189,11 +232,28 @@ impl CachedInputs {
     ) -> Arc<InboxSnapshot> {
         let threads = self.build_threads(config, now);
         self.note_lapsed_waits(&threads);
+        self.record_expiry(&threads, now);
         Arc::new(InboxSnapshot {
             revision: 0,
             threads: threads.into_iter().map(Arc::new).collect(),
             sync_states: self.sync_states.clone(),
         })
+    }
+
+    fn record_expiry(&mut self, threads: &[Thread], now: Timestamp) {
+        self.last_built_at = now;
+        let mut earliest: Option<Timestamp> = None;
+        for thread in threads {
+            let candidate = match thread.state {
+                ThreadState::Snoozed { until } => Some(until),
+                ThreadState::Waiting => thread.waiting.and_then(|waiting| waiting.remind_at),
+                _ => None,
+            };
+            if let Some(at) = candidate {
+                earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
+            }
+        }
+        self.next_expiry = earliest;
     }
 
     /// Moves each wait whose item is present in `threads` without it, which
@@ -236,6 +296,7 @@ impl CachedInputs {
 
         let built = self.build_threads(config, now);
         self.note_lapsed_waits(&built);
+        self.record_expiry(&built, now);
         self.dirty_threads = false;
         let mut reused = Vec::with_capacity(built.len());
         let mut prev_by_id: Option<HashMap<&ThreadId, &Arc<Thread>>> = None;
@@ -271,6 +332,7 @@ impl CachedInputs {
         let threads: Arc<[Arc<Thread>]> = if threads_unchanged {
             Arc::clone(&previous.threads)
         } else {
+            self.threads_version = self.threads_version.saturating_add(1);
             Arc::from(reused)
         };
         let next = Arc::new(InboxSnapshot {
@@ -285,6 +347,9 @@ impl CachedInputs {
     /// Whether no snooze ended and no wait reminder fell due since
     /// `previous` was built
     fn snooze_state_unchanged(&self, previous: &[Arc<Thread>], now: Timestamp) -> bool {
+        if now >= self.last_built_at {
+            return self.next_expiry.is_none_or(|at| now < at);
+        }
         let any_snooze = self
             .marks
             .values()
@@ -310,10 +375,7 @@ impl CachedInputs {
 
     /// Return true when cached contexts for `source` already equal `incoming`
     pub(super) fn contexts_match(&self, source: Source, incoming: &[Context]) -> bool {
-        self.contexts
-            .iter()
-            .filter(|context| context_source(context) == Some(source))
-            .eq(incoming.iter())
+        self.bucket(source) == incoming
     }
 
     /// Return true when `(repo, number)` is already recorded in `shared_for_review`
@@ -329,30 +391,6 @@ impl CachedInputs {
 
     /// Apply a batch of per-source refresh outcomes in one pass without cloning unchanged sources
     pub(super) fn apply_refresh_updates(&mut self, updates: Vec<AppliedSourceUpdate>) {
-        let mut replaced_mask: u8 = 0;
-        let mut incoming_count: usize = 0;
-
-        for update in &updates {
-            if let AppliedSourceUpdate::Succeeded {
-                source,
-                contexts: Some(contexts),
-                ..
-            } = update
-            {
-                replaced_mask |= source_bit(*source);
-                incoming_count = incoming_count.saturating_add(contexts.len());
-            }
-        }
-
-        if replaced_mask != 0 {
-            self.dirty_threads = true;
-            self.contexts.retain(|context| {
-                context_source(context)
-                    .is_none_or(|source| (replaced_mask & source_bit(source)) == 0)
-            });
-            self.contexts.reserve(incoming_count);
-        }
-
         for update in updates {
             match update {
                 AppliedSourceUpdate::Succeeded {
@@ -362,7 +400,13 @@ impl CachedInputs {
                     synced_at,
                 } => {
                     if let Some(contexts) = contexts {
-                        self.contexts.extend(contexts);
+                        self.dirty_threads = true;
+                        if source == Source::Slack {
+                            self.has_merged_dm_rows = contexts.iter().any(|context| {
+                                matches!(context, Context::Slack(thread) if thread.thread_ts.is_empty())
+                            });
+                        }
+                        *self.bucket_mut(source) = contexts;
                     }
                     if !shared_prs.is_empty() {
                         self.dirty_threads = true;
@@ -396,23 +440,6 @@ impl CachedInputs {
     }
 }
 
-const fn source_bit(source: Source) -> u8 {
-    match source {
-        Source::Jira => 1,
-        Source::GitHub => 2,
-        Source::Slack => 4,
-    }
-}
-
-const fn context_source(context: &Context) -> Option<Source> {
-    match context {
-        Context::Ticket(_) => Some(Source::Jira),
-        Context::PullRequest(_) => Some(Source::GitHub),
-        Context::Slack(_) => Some(Source::Slack),
-        Context::Note(_) => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,28 +451,13 @@ mod tests {
     use claims::assert_ok;
     use std::{hint::black_box, time::Instant};
 
-    #[test]
-    #[ignore = "manual performance benchmark"]
-    fn benchmark_rebuild_500_contexts() {
-        const WARMUP: u32 = 10;
-        const ITERATIONS: u32 = 200;
-
-        let base_ts: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
-        let mut contexts = Vec::with_capacity(500);
-        contexts.extend((1_u32..=150).map(|i| Context::Ticket(bench::ticket(i, base_ts))));
-        contexts.extend(
-            (1_u64..=150)
-                .map(|i| Context::PullRequest(bench::pull_request(bench::REPO, i, 2, base_ts))),
-        );
-        contexts.extend((1_u32..=200).map(|i| {
-            bench::slack(i, base_ts, |msg| {
-                format!("Checking on rollout status for OPS-{i} message {msg}, logs look steady.")
-            })
-        }));
-        assert_eq!(contexts.len(), 500);
-
-        let mut inputs = CachedInputs {
-            contexts,
+    fn test_inputs(jira: Vec<Context>, github: Vec<Context>, slack: Vec<Context>) -> CachedInputs {
+        CachedInputs {
+            jira,
+            github,
+            slack,
+            notes: Vec::new(),
+            has_merged_dm_rows: false,
             marks: HashMap::new(),
             waits: HashMap::new(),
             lapsed_waits: Vec::new(),
@@ -456,7 +468,37 @@ mod tests {
             reads: ReadState::default(),
             sync_states: HashMap::new(),
             dirty_threads: false,
-        };
+            threads_version: 0,
+            last_built_at: Timestamp::MIN,
+            next_expiry: None,
+        }
+    }
+
+    #[test]
+    #[ignore = "manual performance benchmark"]
+    fn benchmark_rebuild_500_contexts() {
+        const WARMUP: u32 = 10;
+        const ITERATIONS: u32 = 200;
+
+        let base_ts: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
+        let jira = (1_u32..=150)
+            .map(|i| Context::Ticket(bench::ticket(i, base_ts)))
+            .collect::<Vec<_>>();
+        let github = (1_u64..=150)
+            .map(|i| Context::PullRequest(bench::pull_request(bench::REPO, i, 2, base_ts)))
+            .collect::<Vec<_>>();
+        let slack = (1_u32..=200)
+            .map(|i| {
+                bench::slack(i, base_ts, |msg| {
+                    format!(
+                        "Checking on rollout status for OPS-{i} message {msg}, logs look steady."
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(jira.len() + github.len() + slack.len(), 500);
+
+        let mut inputs = test_inputs(jira, github, slack);
         let config = RebuildConfig {
             jira_projects: vec!["OPS".to_owned()],
             workflow: WorkflowConfig::default(),
@@ -521,19 +563,7 @@ mod tests {
             }
             context
         };
-        let mut inputs = CachedInputs {
-            contexts: vec![draft(Checks::Passing)],
-            marks: HashMap::new(),
-            waits: HashMap::new(),
-            lapsed_waits: Vec::new(),
-            context_marks: HashMap::new(),
-            shared_for_review: HashSet::new(),
-            auto_transitions: HashMap::new(),
-            placements: HashMap::new(),
-            reads: ReadState::default(),
-            sync_states: HashMap::new(),
-            dirty_threads: false,
-        };
+        let mut inputs = test_inputs(Vec::new(), vec![draft(Checks::Passing)], Vec::new());
         let config = RebuildConfig {
             jira_projects: vec!["OPS".to_owned()],
             workflow: WorkflowConfig::default(),
@@ -572,22 +602,14 @@ mod tests {
     #[test]
     fn rebuild_reuses_arc_pointers_for_unchanged_threads() {
         let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
-        let mut inputs = CachedInputs {
-            contexts: vec![
+        let mut inputs = test_inputs(
+            vec![
                 Context::Ticket(bench::ticket(1, now)),
                 Context::Ticket(bench::ticket(2, now)),
             ],
-            marks: HashMap::new(),
-            waits: HashMap::new(),
-            lapsed_waits: Vec::new(),
-            context_marks: HashMap::new(),
-            shared_for_review: HashSet::new(),
-            auto_transitions: HashMap::new(),
-            placements: HashMap::new(),
-            reads: ReadState::default(),
-            sync_states: HashMap::new(),
-            dirty_threads: false,
-        };
+            Vec::new(),
+            Vec::new(),
+        );
         let config = RebuildConfig {
             jira_projects: vec!["OPS".to_owned()],
             workflow: WorkflowConfig::default(),

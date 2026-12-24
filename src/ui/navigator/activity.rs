@@ -1,7 +1,9 @@
 //! Recent activity and upcoming wake-ups for the right sidebar.
 
 use crate::{
-    domain::{Context, Message, PullRequest, ReviewDecision, Thread, ThreadId, ThreadState},
+    domain::{
+        ChannelKind, Context, Message, PullRequest, ReviewDecision, Thread, ThreadId, ThreadState,
+    },
     ui::{
         snooze::presets,
         time,
@@ -9,7 +11,7 @@ use crate::{
     },
 };
 use jiff::{Timestamp, tz::TimeZone};
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 /// One line in the right sidebar that opens a tab of an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +80,7 @@ pub fn recent_activity(threads: &[Arc<Thread>]) -> Vec<Entry> {
             tab: context.context.key(),
             icon: ContextIcon::for_context(&context.context),
             title: event_title(&context.context, event),
-            detail: format!("{} · {}", thread.title, short_place(&context.context)),
+            detail: format!("{} · {}", thread.title, ShortPlace(&context.context)),
             at: Some(at),
             unread: context.unread.is_some(),
         })
@@ -140,14 +142,27 @@ fn activity_title(context: &Context, message: &Message) -> String {
     }
 }
 
+/// Zero-allocation formatter for [`short_place`].
+pub(super) struct ShortPlace<'a>(pub(super) &'a Context);
+
+impl fmt::Display for ShortPlace<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Context::Ticket(ticket) => f.write_str(ticket.key.as_str()),
+            Context::PullRequest(pr) => write!(f, "{}#{}", view::repo_name(&pr.repo), pr.number),
+            Context::Slack(slack) => match slack.kind {
+                ChannelKind::Channel => write!(f, "#{}", slack.channel_name),
+                ChannelKind::DirectMessage | ChannelKind::Group => f.write_str(&slack.channel_name),
+            },
+            Context::Note(_) => f.write_str("Note"),
+        }
+    }
+}
+
 /// Where a context lives, in a few words: a ticket key, `repo#12`, or a
 /// channel.
 pub(super) fn short_place(context: &Context) -> String {
-    match context {
-        Context::Ticket(ticket) => ticket.key.to_string(),
-        Context::PullRequest(pr) => format!("{}#{}", view::repo_name(&pr.repo), pr.number),
-        Context::Slack(_) | Context::Note(_) => view::place(context),
-    }
+    ShortPlace(context).to_string()
 }
 
 /// Wake-ups the activity page lists at most.

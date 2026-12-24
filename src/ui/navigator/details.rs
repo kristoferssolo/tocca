@@ -8,7 +8,7 @@ use crate::{
     },
     mrkdwn,
     ui::{
-        navigator::activity::{Entry, keep_latest, messages, short_place},
+        navigator::activity::{Entry, ShortPlace, keep_latest, messages, short_place},
         time,
         view::{self, ContextIcon},
     },
@@ -199,7 +199,7 @@ fn awaited_blocker(
         detail: match awaited.kind {
             AwaitedKind::Review => "Waiting for review".to_owned(),
             AwaitedKind::Reply => "Waiting for a reply".to_owned(),
-            AwaitedKind::Move => view::status(context),
+            AwaitedKind::Move => view::status(context).into_owned(),
         },
         opens: Opens::Tab(thread.id.clone(), context.key()),
     }
@@ -227,7 +227,11 @@ fn linked(thread: &Thread, tab: &view::Tab, current: bool) -> Option<Linked> {
             pr.title.clone(),
             pull_request_facts(pr.state, pr.role, pr.review, pr.checks),
         ),
-        Context::Slack(_) => (short_place(context), view::status(context), Vec::new()),
+        Context::Slack(_) => (
+            short_place(context),
+            view::status(context).into_owned(),
+            Vec::new(),
+        ),
         Context::Note(_) => {
             let count = contexts.len();
             let detail = if count == 1 {
@@ -314,11 +318,7 @@ fn replies(thread: &Thread) -> Vec<Entry> {
             thread: thread.id.clone(),
             tab: context.context.key(),
             icon: ContextIcon::for_context(&context.context),
-            title: format!(
-                "{} · {}",
-                message.author.name,
-                short_place(&context.context)
-            ),
+            title: format!("{} · {}", message.author.name, ShortPlace(&context.context)),
             detail: mrkdwn::plain(&message.text),
             at: Some(at),
             unread: context.unread.is_some_and(|since| at > since),

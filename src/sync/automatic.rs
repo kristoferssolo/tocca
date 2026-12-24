@@ -28,11 +28,26 @@ impl SyncService {
         &self,
         mut report: RefreshReport,
     ) -> Result<RefreshReport> {
-        if self.apply_automatic_transitions().await? {
-            report.snapshot = self.snapshot();
-        }
         if let Some(snapshot) = self.follow_ticket_moves().await? {
             report.snapshot = snapshot;
+        }
+        let (version, has_lapsed_waits) = {
+            let state = self.inner.lock_state();
+            (state.threads_version(), state.has_lapsed_waits())
+        };
+        let already_maintained = !has_lapsed_waits
+            && *self
+                .inner
+                .maintained_threads_version
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                == Some(version);
+        if already_maintained {
+            return Ok(report);
+        }
+
+        if self.apply_automatic_transitions().await? {
+            report.snapshot = self.snapshot();
         }
         if let Some(snapshot) = self.prune_context_marks().await? {
             report.snapshot = snapshot;
@@ -41,6 +56,12 @@ impl SyncService {
         if let Some(snapshot) = self.record_read_asks().await? {
             report.snapshot = snapshot;
         }
+        let final_version = self.inner.lock_state().threads_version();
+        *self
+            .inner
+            .maintained_threads_version
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(final_version);
         Ok(report)
     }
 

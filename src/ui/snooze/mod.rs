@@ -46,16 +46,7 @@ impl AppState {
     /// responds first, and offers Undo.
     pub(super) fn wait(self, id: ThreadId, remind_at: Option<Timestamp>) {
         let text = remind_at.map_or_else(
-            || {
-                let title = self
-                    .inbox
-                    .peek()
-                    .threads
-                    .iter()
-                    .find(|thread| thread.id == id)
-                    .map_or_else(|| "thread".to_owned(), |thread| thread.title.clone());
-                format!("Waiting on {title}")
-            },
+            || format!("Waiting on {}", self.thread_title(&id)),
             |remind_at| presets::reminder_text(remind_at, &local_now()),
         );
         let returns = Some(view::WAIT_RETURNS);

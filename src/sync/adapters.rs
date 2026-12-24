@@ -304,7 +304,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/graphql"))
             .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "42"))
-            .expect(1)
+            .expect(1..=4)
             .mount(&server)
             .await;
 

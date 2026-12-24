@@ -9,7 +9,7 @@ use crate::{
 };
 use jiff::Timestamp;
 use serde::Serialize;
-use std::{borrow::Borrow, collections::BTreeSet};
+use std::borrow::Borrow;
 
 /// Evidence for one reported thread, with source references removed
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -167,20 +167,34 @@ fn add_open_work(
     }
     let title = redactor.text(&thread.title);
     let notes = redacted_notes(thread, now, redactor);
-    if !in_progress.is_empty() {
-        facts.in_progress.push(Fact {
-            title: title.clone(),
-            details: redacted_details(&in_progress, redactor),
-            notes: notes.clone(),
-        });
-    } else if !up_next.is_empty() {
-        facts.up_next.push(Fact {
-            title: title.clone(),
-            details: redacted_details(&up_next, redactor),
-            notes: notes.clone(),
-        });
-    }
-    if !blockers.is_empty() {
+    if blockers.is_empty() {
+        if !in_progress.is_empty() {
+            facts.in_progress.push(Fact {
+                title,
+                details: redacted_details(&in_progress, redactor),
+                notes,
+            });
+        } else if !up_next.is_empty() {
+            facts.up_next.push(Fact {
+                title,
+                details: redacted_details(&up_next, redactor),
+                notes,
+            });
+        }
+    } else {
+        if !in_progress.is_empty() {
+            facts.in_progress.push(Fact {
+                title: title.clone(),
+                details: redacted_details(&in_progress, redactor),
+                notes: notes.clone(),
+            });
+        } else if !up_next.is_empty() {
+            facts.up_next.push(Fact {
+                title: title.clone(),
+                details: redacted_details(&up_next, redactor),
+                notes: notes.clone(),
+            });
+        }
         facts.blockers.push(Fact {
             title,
             details: redacted_details(&blockers, redactor),
@@ -194,12 +208,13 @@ fn redacted_details<'a>(
     details: impl IntoIterator<Item = &'a String>,
     redactor: &mut Redactor<'_>,
 ) -> Vec<String> {
-    details
+    let mut out = details
         .into_iter()
         .map(|detail| redactor.text(detail))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+        .collect::<Vec<_>>();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 fn redacted_notes(thread: &Thread, end: Timestamp, redactor: &mut Redactor<'_>) -> Vec<String> {

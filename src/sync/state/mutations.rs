@@ -3,8 +3,7 @@ use crate::{
         Context, ContextMark, Mark, Note, NoteId, Placement, PullRequest, ReadMark, ReadState,
         StatusCategory, ThreadId, Ticket, TicketKey, Wait,
     },
-    store::Source,
-    sync::state::{CachedInputs, context_source},
+    sync::state::CachedInputs,
 };
 use jiff::Timestamp;
 use std::mem;
@@ -139,12 +138,7 @@ impl CachedInputs {
     /// The cached Jira tickets with `ticket` in place of the one with its key,
     /// or added after them
     pub(in crate::sync) fn jira_contexts_with(&self, ticket: &Ticket) -> Vec<Context> {
-        let mut contexts = self
-            .contexts
-            .iter()
-            .filter(|context| context_source(context) == Some(Source::Jira))
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut contexts = self.jira.clone();
         upsert_ticket(&mut contexts, ticket.clone());
         contexts
     }
@@ -152,35 +146,32 @@ impl CachedInputs {
     /// Puts `ticket` in place of the cached ticket with its key, or adds it
     pub(in crate::sync) fn upsert_ticket(&mut self, ticket: Ticket) {
         self.dirty_threads = true;
-        upsert_ticket(&mut self.contexts, ticket);
+        upsert_ticket(&mut self.jira, ticket);
     }
 
     /// Records that Jira moved `key` to `status`, ahead of the next fetch,
     /// returning whether the ticket is cached
     pub(in crate::sync) fn start_ticket(&mut self, key: &TicketKey, status: &str) -> bool {
-        let mut found = false;
-        for context in &mut self.contexts {
+        for context in &mut self.jira {
             if let Context::Ticket(ticket) = context
                 && ticket.key == *key
             {
                 status.clone_into(&mut ticket.status);
                 ticket.category = StatusCategory::InProgress;
-                found = true;
+                self.dirty_threads = true;
+                return true;
             }
         }
-        if found {
-            self.dirty_threads = true;
-        }
-        found
+        false
     }
 
     pub(in crate::sync) fn add_note(&mut self, note: Note) {
         self.dirty_threads = true;
-        self.contexts.push(Context::Note(note));
+        self.notes.push(Context::Note(note));
     }
 
     pub(in crate::sync) fn edit_note(&mut self, updated: &Note) -> bool {
-        for context in &mut self.contexts {
+        for context in &mut self.notes {
             if let Context::Note(existing) = context
                 && existing.id == updated.id
             {
@@ -193,10 +184,10 @@ impl CachedInputs {
     }
 
     pub(in crate::sync) fn delete_note(&mut self, id: &NoteId) -> bool {
-        let before = self.contexts.len();
-        self.contexts
+        let before = self.notes.len();
+        self.notes
             .retain(|context| !matches!(context, Context::Note(note) if note.id == *id));
-        let deleted = self.contexts.len() < before;
+        let deleted = self.notes.len() < before;
         if deleted {
             self.dirty_threads = true;
         }
@@ -233,7 +224,7 @@ impl CachedInputs {
         repo: &str,
         number: u64,
     ) -> Option<&PullRequest> {
-        self.contexts.iter().find_map(|context| match context {
+        self.github.iter().find_map(|context| match context {
             Context::PullRequest(pr) if pr.repo == repo && pr.number == number => Some(pr),
             _ => None,
         })

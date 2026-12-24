@@ -75,14 +75,6 @@ pub(super) fn project(contexts: &[&Context]) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub(super) fn updated_at(contexts: &[&Context]) -> Timestamp {
-    contexts
-        .iter()
-        .filter_map(|context| context_updated_at(context))
-        .max()
-        .unwrap_or(Timestamp::UNIX_EPOCH)
-}
-
 /// The latest update that can reopen a settled item
 pub(super) fn context_active_at(
     context: &Context,
@@ -98,7 +90,7 @@ pub(super) fn context_active_at(
     }
 }
 
-fn context_updated_at(context: &Context) -> Option<Timestamp> {
+pub(super) fn context_updated_at(context: &Context) -> Option<Timestamp> {
     match context {
         Context::Ticket(ticket) => Some(ticket.updated_at),
         Context::PullRequest(pr) => Some(pr.updated_at),

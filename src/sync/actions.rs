@@ -3,16 +3,12 @@ use crate::{
     store::Source,
     sync::{
         SourceOutcome, SyncService,
-        error::{Result, SourceError, SyncError},
+        error::{Result, SyncError},
         source::SharePullRequest,
         state::InboxSnapshot,
     },
 };
-use std::{
-    slice,
-    sync::{Arc, PoisonError},
-};
-use tokio::time;
+use std::{slice, sync::Arc};
 
 /// Result of executing a remote [`Action`] and refreshing its source
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,22 +89,8 @@ impl SyncService {
             .ok_or(SyncError::SourceNotConfigured(Source::Slack))?;
 
         let prs = self.build_share_payload(repo, numbers);
-        let timeout = self.inner.source_timeout;
-        match time::timeout(timeout, sharer.share_for_review(&prs)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                return Err(SyncError::ActionFailed {
-                    source: Source::Slack,
-                    error,
-                });
-            }
-            Err(_) => {
-                return Err(SyncError::ActionFailed {
-                    source: Source::Slack,
-                    error: SourceError::timeout(Source::Slack, timeout),
-                });
-            }
-        }
+        self.call_source(Source::Slack, sharer.share_for_review(&prs))
+            .await?;
 
         let shared_at = (self.inner.clock)();
         for &number in numbers {
@@ -118,11 +100,7 @@ impl SyncService {
                 .await?;
         }
 
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.inner.lock_state();
         for &number in numbers {
             state.mark_pr_shared(repo, number);
         }
@@ -131,11 +109,7 @@ impl SyncService {
     }
 
     fn build_share_payload(&self, repo: &str, numbers: &[u64]) -> Vec<SharePullRequest> {
-        let state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let state = self.inner.lock_state();
         numbers
             .iter()
             .map(|&number| {
@@ -175,7 +149,7 @@ mod tests {
         domain::{Context, PullRequest, StatusCategory, TicketKey},
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, ReviewSharer, SourceFetch, TicketTransitioner},
+        sync::{ContextSource, ReviewSharer, SourceError, SourceFetch, TicketTransitioner},
     };
     use claims::{assert_err, assert_none, assert_ok, assert_some, assert_some_eq};
     use jiff::Timestamp;

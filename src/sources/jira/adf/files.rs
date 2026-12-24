@@ -13,9 +13,10 @@ use std::{
 #[derive(Debug, Default)]
 pub struct Files {
     attachments: Vec<Attachment>,
-    /// Attachment id by Media Services file id, for the attachments whose
-    /// media id is known
-    by_media_id: HashMap<String, String>,
+    /// Index into `attachments` by Media Services file id
+    by_media_index: HashMap<String, usize>,
+    /// Index of the newest attachment (largest numeric id) for each filename
+    newest_by_filename: HashMap<String, usize>,
     /// Indexes into `attachments` that the text refers to
     used: RefCell<BTreeSet<usize>>,
 }
@@ -23,9 +24,34 @@ pub struct Files {
 impl Files {
     #[must_use]
     pub fn new(attachments: Vec<Attachment>, by_media_id: HashMap<String, String>) -> Self {
+        let mut id_to_index = HashMap::with_capacity(attachments.len());
+        let mut newest_by_filename: HashMap<String, (u64, usize)> =
+            HashMap::with_capacity(attachments.len());
+        for (index, file) in attachments.iter().enumerate() {
+            id_to_index.insert(file.id.as_str(), index);
+            let numeric = file.id.parse::<u64>().unwrap_or_default();
+            newest_by_filename
+                .entry(file.filename.clone())
+                .and_modify(|(best_id, best_index)| {
+                    if numeric >= *best_id {
+                        *best_id = numeric;
+                        *best_index = index;
+                    }
+                })
+                .or_insert((numeric, index));
+        }
+        let by_media_index = by_media_id
+            .into_iter()
+            .filter_map(|(media_id, id)| Some((media_id, *id_to_index.get(id.as_str())?)))
+            .collect();
+        let newest_by_filename = newest_by_filename
+            .into_iter()
+            .map(|(name, (_, index))| (name, index))
+            .collect();
         Self {
             attachments,
-            by_media_id,
+            by_media_index,
+            newest_by_filename,
             used: RefCell::default(),
         }
     }
@@ -48,17 +74,11 @@ impl Files {
         if attr(node, "type").is_some_and(|kind| kind != "file") {
             return None;
         }
-        let by_id = attr(node, "id")
-            .and_then(|media_id| self.by_media_id.get(media_id))
-            .and_then(|id| self.attachments.iter().position(|file| file.id == *id));
+        let by_id =
+            attr(node, "id").and_then(|media_id| self.by_media_index.get(media_id).copied());
         let index = by_id.or_else(|| {
             let alt = attr(node, "alt")?;
-            self.attachments
-                .iter()
-                .enumerate()
-                .filter(|(_, file)| file.filename == alt)
-                .max_by_key(|(_, file)| file.id.parse::<u64>().unwrap_or_default())
-                .map(|(index, _)| index)
+            self.newest_by_filename.get(alt).copied()
         })?;
         self.used.borrow_mut().insert(index);
         self.attachments.get(index)
@@ -70,7 +90,7 @@ impl Files {
     #[cfg(test)]
     #[must_use]
     pub fn needs_media_ids(&self, doc: &Value) -> bool {
-        needs_media_ids_with(doc, &|id| self.by_media_id.contains_key(id), &|alt| {
+        needs_media_ids_with(doc, &|id| self.by_media_index.contains_key(id), &|alt| {
             self.attachments
                 .iter()
                 .filter(|file| file.filename == alt)

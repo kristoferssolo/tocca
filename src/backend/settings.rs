@@ -16,6 +16,7 @@ use crate::{
         slack::{SlackClient, SlackError},
     },
 };
+use reqwest::Client;
 use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -63,7 +64,12 @@ const fn token_kind(service: Service) -> TokenKind {
 
 /// config.toml, the token states, and where the database is
 pub async fn view() -> SettingsView {
-    let running = backend::shared().await;
+    // Drop the backend operation guard before talking to the keyring, which
+    // may block on an unlock prompt and would otherwise stall restarts.
+    let running_db = backend::shared()
+        .await
+        .database_path()
+        .map(Path::to_path_buf);
     let path = match Config::default_path() {
         Ok(path) => path,
         Err(error) => return unreadable(&error),
@@ -71,7 +77,7 @@ pub async fn view() -> SettingsView {
     let tokens = with_credentials(|store| Ok(token_states(store)))
         .await
         .unwrap_or_else(|error| unreadable_tokens(&error));
-    view_of(&path, tokens, running.database_path())
+    view_of(&path, tokens, running_db.as_deref())
 }
 
 /// A view with no settings that says why
@@ -289,13 +295,22 @@ pub async fn test_connection(
     probe(service, &config, &token).await
 }
 
+fn probe_http_client() -> Result<Client, reqwest::Error> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = shared_http_client()?;
+    Ok(CLIENT.get_or_init(|| client).clone())
+}
+
 /// One cheap read-only request to `service` as `token`
 async fn probe(
     service: Service,
     config: &Config,
     token: &SecretToken,
 ) -> Result<String, SettingsError> {
-    let http = shared_http_client()?;
+    let http = probe_http_client()?;
     let signed_in = match service {
         Service::Jira => {
             let jira = &config.jira;

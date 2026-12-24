@@ -69,28 +69,53 @@ impl Store {
     ///
     /// Returns an error if a database write or the transaction fails.
     pub async fn mark_read(&self, reads: &[(String, Timestamp)]) -> Result<()> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        for (context_key, through) in reads {
-            let read_at = format_timestamp(*through);
-            sqlx::query!(
-                r#"
-                INSERT INTO
-                    context_reads (context_key, read_at, marked_unread)
-                VALUES
-                    (?1, ?2, 0) ON CONFLICT (context_key) DO
-                UPDATE
-                SET
-                    read_at = MAX(read_at, excluded.read_at),
-                    marked_unread = 0
-                "#,
-                context_key,
-                read_at,
-            )
-            .execute(&mut *tx)
-            .await?;
+        match reads {
+            [] => Ok(()),
+            [(context_key, through)] => {
+                let read_at = format_timestamp(*through);
+                sqlx::query!(
+                    r#"
+                    INSERT INTO
+                        context_reads (context_key, read_at, marked_unread)
+                    VALUES
+                        (?1, ?2, 0) ON CONFLICT (context_key) DO
+                    UPDATE
+                    SET
+                        read_at = MAX(read_at, excluded.read_at),
+                        marked_unread = 0
+                    "#,
+                    context_key,
+                    read_at,
+                )
+                .execute(&self.pool)
+                .await?;
+                Ok(())
+            }
+            _ => {
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+                for (context_key, through) in reads {
+                    let read_at = format_timestamp(*through);
+                    sqlx::query!(
+                        r#"
+                        INSERT INTO
+                            context_reads (context_key, read_at, marked_unread)
+                        VALUES
+                            (?1, ?2, 0) ON CONFLICT (context_key) DO
+                        UPDATE
+                        SET
+                            read_at = MAX(read_at, excluded.read_at),
+                            marked_unread = 0
+                        "#,
+                        context_key,
+                        read_at,
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                tx.commit().await?;
+                Ok(())
+            }
         }
-        tx.commit().await?;
-        Ok(())
     }
 
     /// Mark the contexts with `context_keys` unread by hand. One the user
@@ -100,27 +125,51 @@ impl Store {
     ///
     /// Returns an error if a database write or the transaction fails.
     pub async fn mark_unread(&self, context_keys: &[String], since: Timestamp) -> Result<()> {
-        let since = format_timestamp(since);
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        for context_key in context_keys {
-            sqlx::query!(
-                r#"
-                INSERT INTO
-                    context_reads (context_key, read_at, marked_unread)
-                VALUES
-                    (?1, ?2, 1) ON CONFLICT (context_key) DO
-                UPDATE
-                SET
-                    marked_unread = 1
-                "#,
-                context_key,
-                since,
-            )
-            .execute(&mut *tx)
-            .await?;
+        match context_keys {
+            [] => Ok(()),
+            [context_key] => {
+                let since = format_timestamp(since);
+                sqlx::query!(
+                    r#"
+                    INSERT INTO
+                        context_reads (context_key, read_at, marked_unread)
+                    VALUES
+                        (?1, ?2, 1) ON CONFLICT (context_key) DO
+                    UPDATE
+                    SET
+                        marked_unread = 1
+                    "#,
+                    context_key,
+                    since,
+                )
+                .execute(&self.pool)
+                .await?;
+                Ok(())
+            }
+            _ => {
+                let since = format_timestamp(since);
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+                for context_key in context_keys {
+                    sqlx::query!(
+                        r#"
+                        INSERT INTO
+                            context_reads (context_key, read_at, marked_unread)
+                        VALUES
+                            (?1, ?2, 1) ON CONFLICT (context_key) DO
+                        UPDATE
+                        SET
+                            marked_unread = 1
+                        "#,
+                        context_key,
+                        since,
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                tx.commit().await?;
+                Ok(())
+            }
         }
-        tx.commit().await?;
-        Ok(())
     }
 
     /// Count activity before `since` as read, in place of the first launch

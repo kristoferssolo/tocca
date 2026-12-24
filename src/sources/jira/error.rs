@@ -154,20 +154,25 @@ impl JiraErrorBody {
 
 impl fmt::Display for JiraErrorBody {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let field_messages = self
-            .errors
-            .iter()
-            .map(|(field, message)| format!("{field}: {message}"));
-        let parts = self
-            .error_messages
-            .iter()
-            .cloned()
-            .chain(field_messages)
-            .collect::<Vec<_>>();
-        if parts.is_empty() {
-            return formatter.write_str("no details");
+        let mut first = true;
+        for message in &self.error_messages {
+            if !first {
+                formatter.write_str("; ")?;
+            }
+            formatter.write_str(message)?;
+            first = false;
         }
-        formatter.write_str(&parts.join("; "))
+        for (field, message) in &self.errors {
+            if !first {
+                formatter.write_str("; ")?;
+            }
+            write!(formatter, "{field}: {message}")?;
+            first = false;
+        }
+        if first {
+            formatter.write_str("no details")?;
+        }
+        Ok(())
     }
 }
 

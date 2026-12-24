@@ -38,15 +38,21 @@ pub struct Tab {
 
 const NOTES_TAB: &str = "notes";
 
+/// The readable context keys for a tab with `key`: none for notes.
+#[must_use]
+pub fn tab_readable_keys(key: &str) -> Vec<String> {
+    if key == NOTES_TAB {
+        Vec::new()
+    } else {
+        vec![key.to_owned()]
+    }
+}
+
 impl Tab {
     /// The keys of its contexts that can be read or unread: none for notes
     #[must_use]
     pub fn readable_keys(&self) -> Vec<String> {
-        if self.key == NOTES_TAB {
-            Vec::new()
-        } else {
-            vec![self.key.clone()]
-        }
+        tab_readable_keys(&self.key)
     }
 }
 
@@ -57,7 +63,7 @@ impl Tab {
 /// number when that is shared too.
 #[must_use]
 pub fn tabs(thread: &Thread) -> Vec<Tab> {
-    let mut tabs: Vec<Tab> = Vec::new();
+    let mut tabs: Vec<Tab> = Vec::with_capacity(thread.contexts.len());
     for (
         index,
         ThreadContext {
@@ -127,7 +133,13 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
         _ => None,
     });
     number_shared(&mut tabs);
-    tabs.sort_by_key(|tab| tab.icon != ContextIcon::Ticket);
+    let has_out_of_order_ticket = tabs
+        .iter()
+        .skip_while(|tab| tab.icon == ContextIcon::Ticket)
+        .any(|tab| tab.icon == ContextIcon::Ticket);
+    if has_out_of_order_ticket {
+        tabs.sort_by_key(|tab| tab.icon != ContextIcon::Ticket);
+    }
     tabs
 }
 

@@ -12,6 +12,9 @@ fn inline(text: &str, style: Style, out: &mut Vec<Span>) {
     let mut previous = None;
     let mut no_backtick = false;
     let mut no_gt = false;
+    let mut no_bold = false;
+    let mut no_italic = false;
+    let mut no_strike = false;
     while let Some(rest) = text.get(pos..) {
         let Some(offset) = rest.find(['`', '<', '*', '_', '~']) else {
             break;
@@ -69,19 +72,28 @@ fn inline(text: &str, style: Style, out: &mut Vec<Span>) {
                 }
             }
             '*' | '_' | '~' if previous.is_none_or(|before: char| !before.is_alphanumeric()) => {
-                if let Some(end) = closing(after, current)
-                    && let Some((inside, _)) = enclosed(after, end)
-                {
-                    flush_slice(
-                        text.get(plain_start..marker_pos).unwrap_or_default(),
-                        style,
-                        out,
-                    );
-                    inline(inside, styled(style, current), out);
-                    pos = after_pos.saturating_add(end).saturating_add(1);
-                    plain_start = pos;
-                    previous = Some(current);
-                    continue;
+                let exhausted = match current {
+                    '*' => &mut no_bold,
+                    '_' => &mut no_italic,
+                    _ => &mut no_strike,
+                };
+                if !*exhausted {
+                    if let Some(end) = closing(after, current) {
+                        if let Some((inside, _)) = enclosed(after, end) {
+                            flush_slice(
+                                text.get(plain_start..marker_pos).unwrap_or_default(),
+                                style,
+                                out,
+                            );
+                            inline(inside, styled(style, current), out);
+                            pos = after_pos.saturating_add(end).saturating_add(1);
+                            plain_start = pos;
+                            previous = Some(current);
+                            continue;
+                        }
+                    } else if after.chars().next().is_some_and(|c| !c.is_whitespace()) {
+                        *exhausted = true;
+                    }
                 }
             }
             _ => {}
@@ -129,8 +141,8 @@ fn closing(text: &str, marker: char) -> Option<usize> {
 /// The inside of `<...>`: a link, a channel, group, or broadcast reference,
 /// or a user Slack could not name.
 fn reference(inner: &str) -> Option<Span> {
-    let (target, label) = match inner.split_once('|') {
-        Some((target, label)) => (target, Some(unescape(label))),
+    let (target, raw_label) = match inner.split_once('|') {
+        Some((target, label)) => (target, Some(label)),
         None => (inner, None),
     };
     let text = |text: String| Span::Text {
@@ -142,7 +154,8 @@ fn reference(inner: &str) -> Option<Span> {
         .any(|scheme| target.starts_with(scheme))
     {
         let url = unescape(target);
-        let label = label.unwrap_or_else(|| url.trim_start_matches("mailto:").to_owned());
+        let label =
+            raw_label.map_or_else(|| url.trim_start_matches("mailto:").to_owned(), unescape);
         return Some(Span::Link { label, url });
     }
     if let Some(id) = target.strip_prefix("attachment:")
@@ -151,18 +164,20 @@ fn reference(inner: &str) -> Option<Span> {
     {
         return Some(Span::Attachment {
             id: id.to_owned(),
-            label: label.unwrap_or_else(|| "attachment".to_owned()),
+            label: raw_label.map_or_else(|| "attachment".to_owned(), unescape),
         });
     }
     if let Some(channel) = target.strip_prefix('#') {
-        return Some(text(format!("#{}", label.as_deref().unwrap_or(channel))));
+        let name = raw_label.map(unescape);
+        return Some(text(format!("#{}", name.as_deref().unwrap_or(channel))));
     }
     if let Some(user) = target.strip_prefix('@') {
-        return Some(text(format!("@{}", label.as_deref().unwrap_or(user))));
+        let name = raw_label.map(unescape);
+        return Some(text(format!("@{}", name.as_deref().unwrap_or(user))));
     }
     let special = target.strip_prefix('!')?;
-    if let Some(label) = label {
-        return Some(text(label));
+    if let Some(label) = raw_label {
+        return Some(text(unescape(label)));
     }
     matches!(special, "here" | "channel" | "everyone").then(|| text(format!("@{special}")))
 }

@@ -4,11 +4,10 @@ use crate::{
     store::Source,
     sync::{
         ActionOutcome, SyncService,
-        error::{Result, SourceError, SyncError},
+        error::{Result, SyncError},
         source::ErasedDraftFinisher,
     },
 };
-use tokio::time;
 
 impl SyncService {
     /// Marks the drafts among pull requests `numbers` of `repo` ready for
@@ -57,15 +56,9 @@ impl SyncService {
         repo: &str,
         numbers: &[u64],
     ) -> Result<()> {
-        let timeout = self.inner.source_timeout;
         for &number in numbers {
-            time::timeout(timeout, finisher.mark_ready(repo, number))
-                .await
-                .unwrap_or_else(|_| Err(SourceError::timeout(Source::GitHub, timeout)))
-                .map_err(|error| SyncError::ActionFailed {
-                    source: Source::GitHub,
-                    error,
-                })?;
+            self.call_source(Source::GitHub, finisher.mark_ready(repo, number))
+                .await?;
         }
         Ok(())
     }
@@ -78,7 +71,9 @@ mod tests {
         domain::{Action, Context, PrState, PullRequest},
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, DraftFinisher, ReviewSharer, SharePullRequest, SourceFetch},
+        sync::{
+            ContextSource, DraftFinisher, ReviewSharer, SharePullRequest, SourceError, SourceFetch,
+        },
     };
     use claims::{assert_err, assert_ok, assert_some};
     use jiff::Timestamp;

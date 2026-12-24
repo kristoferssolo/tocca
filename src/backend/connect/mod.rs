@@ -20,6 +20,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tokio::join;
 
 /// Per-request timeout shared by every external source client
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -36,7 +37,8 @@ pub async fn start(generation: u64) -> Backend {
         Err(error) => return needs_config(&error, generation),
     };
     let poll = PollConfig::new(config.poll_interval);
-    connect_with(config, read_tokens().await, None, generation)
+    let (tokens, opened) = join!(read_tokens(), Store::open(&config.database_path));
+    connect_with_store(config, tokens, opened, generation)
         .await
         .start_polling(poll)
 }
@@ -254,6 +256,19 @@ async fn connect_with(
     store: Option<Store>,
     generation: u64,
 ) -> Backend {
+    let opened = match store {
+        Some(store) => Ok(store),
+        None => Store::open(&config.database_path).await,
+    };
+    connect_with_store(config, tokens, opened, generation).await
+}
+
+async fn connect_with_store(
+    config: Config,
+    tokens: Tokens,
+    opened: crate::store::Result<Store>,
+    generation: u64,
+) -> Backend {
     let loaded = loaded_days(&config, &tokens);
     let Tokens {
         jira,
@@ -261,10 +276,6 @@ async fn connect_with(
         slack,
         mut problems,
     } = tokens;
-    let opened = match store {
-        Some(store) => Ok(store),
-        None => Store::open(&config.database_path).await,
-    };
     let store = match opened {
         Ok(store) => store,
         Err(error) => {
@@ -326,8 +337,14 @@ async fn connect_with(
                 setup_problems = problems.len(),
                 "Backend ready"
             );
+            let configured = [
+                service.is_source_configured(Source::Jira),
+                service.is_source_configured(Source::GitHub),
+                service.is_source_configured(Source::Slack),
+            ];
             Backend::Live(Live {
                 service,
+                configured,
                 store,
                 database_path: config.database_path,
                 setup: problems,

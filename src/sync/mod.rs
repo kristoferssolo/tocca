@@ -57,10 +57,14 @@ use jiff::Timestamp;
 use std::{
     collections::BTreeMap,
     fmt,
-    sync::{Arc, Mutex as StdMutex, PoisonError},
+    future::Future,
+    sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError},
     time::Duration,
 };
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::{
+    sync::{Mutex as AsyncMutex, watch},
+    time,
+};
 
 /// Default per-source timeout applied to fetches and remote actions
 pub const DEFAULT_SOURCE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -139,16 +143,21 @@ struct SyncServiceInner {
     automatic_lock: AsyncMutex<()>,
     refresh_slot: StdMutex<RefreshSlot>,
     ticket_moves: StdMutex<TicketMoves>,
+    maintained_threads_version: StdMutex<Option<u64>>,
 }
 
 impl SyncServiceInner {
+    fn lock_state(&self) -> MutexGuard<'_, CachedInputs> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn current_snapshot(&self) -> Arc<InboxSnapshot> {
         Arc::clone(&self.watch_tx.borrow())
     }
 
     fn mutate_and_rebuild(&self, mutate: impl FnOnce(&mut CachedInputs)) -> Arc<InboxSnapshot> {
         let now = (self.clock)();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.lock_state();
         mutate(&mut state);
         state.rebuild_and_publish(&self.rebuild_config, now, &self.watch_tx)
     }
@@ -220,12 +229,6 @@ impl SyncService {
         self.apply_automatic_after(report).await
     }
 
-    /// Re-evaluate derived threads against the current clock (for example, to expire snoozes)
-    #[must_use]
-    pub fn rebuild(&self) -> Arc<InboxSnapshot> {
-        self.inner.mutate_and_rebuild(|_| {})
-    }
-
     /// List the external sources registered with this service
     #[must_use]
     pub fn configured_sources(&self) -> Vec<Source> {
@@ -241,6 +244,21 @@ impl SyncService {
     async fn refresh_sources(&self, sources: &[Source]) -> Result<RefreshReport> {
         let report = self.inner.refresh_selected(sources).await?;
         self.apply_automatic_after(report).await
+    }
+
+    /// Runs one remote action against `source` within the configured timeout.
+    pub(super) async fn call_source<T>(
+        &self,
+        source: Source,
+        call: impl Future<Output = std::result::Result<T, SourceError>>,
+    ) -> Result<T> {
+        let timeout = self.inner.source_timeout;
+        let error = match time::timeout(timeout, call).await {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(error)) => error,
+            Err(_) => SourceError::timeout(source, timeout),
+        };
+        Err(SyncError::ActionFailed { source, error })
     }
 }
 

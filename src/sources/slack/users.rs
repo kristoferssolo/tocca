@@ -1,5 +1,6 @@
 //! Display names from `users.info`.
 
+use crate::sources::slack::error::SlackPayload;
 use serde::Deserialize;
 
 pub const METHOD: &str = "users.info";
@@ -7,7 +8,15 @@ pub const METHOD: &str = "users.info";
 /// Response of `users.info`.
 #[derive(Debug, Deserialize)]
 pub struct UserInfo {
+    #[serde(default)]
+    ok: bool,
     user: User,
+}
+
+impl SlackPayload for UserInfo {
+    fn is_ok(&self) -> bool {
+        self.ok
+    }
 }
 
 #[derive(Debug, Deserialize)]

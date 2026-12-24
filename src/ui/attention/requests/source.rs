@@ -43,12 +43,15 @@ impl<'a> Source<'a> {
             Context::PullRequest(pr) => self.pull_request(pr),
             Context::Slack(slack) => vec![self.slack(slack)],
             Context::Note(note) => {
-                let mut request = self.step(Kind::Note, "Note".to_owned(), note.created_at);
-                request.lines = vec![Line {
-                    author: None,
-                    text: mrkdwn::plain(&note.text),
-                }];
-                vec![request]
+                vec![self.request(
+                    Kind::Note,
+                    "Note".to_owned(),
+                    note.created_at,
+                    vec![Line {
+                        author: None,
+                        text: mrkdwn::plain(&note.text),
+                    }],
+                )]
             }
         };
         // The user put the source on their list though nothing in it asks.
@@ -63,7 +66,7 @@ impl<'a> Source<'a> {
 
     fn ticket(self, ticket: &Ticket) -> Vec<Request> {
         let mut found = Vec::new();
-        let mentions = after_mine(&ticket.discussion.comments)
+        let mentions = view::after_mine(&ticket.discussion.comments)
             .iter()
             .filter(|comment| comment.mentions_me && !comment.from_me)
             .collect::<Vec<_>>();
@@ -104,12 +107,14 @@ impl<'a> Source<'a> {
             .iter()
             .filter(|comment| !comment.from_me)
             .collect::<Vec<_>>();
-        let place = match comments.len() {
-            1 => format!("PR #{number}"),
-            count => format!("PR #{number} · {count} comments"),
-        };
         let mut found = Vec::new();
-        found.extend(self.reply(&comments, place));
+        if !comments.is_empty() {
+            let place = match comments.len() {
+                1 => format!("PR #{number}"),
+                count => format!("PR #{number} · {count} comments"),
+            };
+            found.extend(self.reply(&comments, place));
+        }
         if matches!(pr.state, PrState::Merged | PrState::Closed) {
             return found;
         }
@@ -183,14 +188,15 @@ impl<'a> Source<'a> {
             }
         }
         let several = authors.len() > 1;
-        let mut request = self.step(Kind::Reply, authors.join(", "), at);
-        request.place = Some(place);
-        request.more = comments.len().saturating_sub(QUOTED);
-        request.lines = comments
+        let more = comments.len().saturating_sub(QUOTED);
+        let lines = comments
             .iter()
-            .skip(request.more)
+            .skip(more)
             .map(|comment| line(comment, several))
             .collect();
+        let mut request = self.request(Kind::Reply, authors.join(", "), at, lines);
+        request.place = Some(place);
+        request.more = more;
         Some(request)
     }
 
@@ -205,19 +211,37 @@ impl<'a> Source<'a> {
             Context::Note(note) => (Default::default(), note.created_at),
         };
         let last = messages.last();
-        let mut request = self.step(
+        let lines = last.map_or_else(
+            || {
+                vec![Line {
+                    author: None,
+                    text: self.thread.title.clone(),
+                }]
+            },
+            |message| vec![line(message, false)],
+        );
+        self.request(
             Kind::Reply,
             format!("Reply in {}", view::place(context)),
             last.map_or(fallback, |message| message.at),
-        );
-        if let Some(message) = last {
-            request.lines = vec![line(message, false)];
-        }
-        request
+            lines,
+        )
     }
 
     /// A request that shows its work item's title under its own
     pub(super) fn step(self, kind: Kind, title: String, at: Timestamp) -> Request {
+        self.request(
+            kind,
+            title,
+            at,
+            vec![Line {
+                author: None,
+                text: self.thread.title.clone(),
+            }],
+        )
+    }
+
+    fn request(self, kind: Kind, title: String, at: Timestamp, lines: Vec<Line>) -> Request {
         let context = &self.entry.context;
         Request {
             id: format!("{}/{}", kind.slug(), context.key()),
@@ -228,10 +252,7 @@ impl<'a> Source<'a> {
             title,
             place: None,
             ticket: ticket_of(self.thread, context),
-            lines: vec![Line {
-                author: None,
-                text: self.thread.title.clone(),
-            }],
+            lines,
             more: 0,
             at,
             unread: self.entry.unread.is_some(),
@@ -247,9 +268,8 @@ fn ticket_of(thread: &Thread, context: &Context) -> Option<String> {
         Context::Slack(slack) => slack.ticket.as_ref(),
         Context::Note(_) => None,
     };
-    own.cloned()
-        .or_else(|| thread.ticket_key())
-        .map(|key| key.to_string())
+    own.map(|key| key.as_str().to_owned())
+        .or_else(|| thread.ticket_key().map(|key| key.as_str().to_owned()))
 }
 
 fn slack_place(slack: &SlackThread) -> String {
@@ -258,14 +278,6 @@ fn slack_place(slack: &SlackThread) -> String {
         ChannelKind::DirectMessage => "Direct message".to_owned(),
         ChannelKind::Group => slack.channel_name.clone(),
     }
-}
-
-/// The messages after the user's last one
-fn after_mine(messages: &[Message]) -> &[Message] {
-    messages
-        .rsplit(|message| message.from_me)
-        .next()
-        .unwrap_or_default()
 }
 
 pub(super) fn line(message: &Message, named: bool) -> Line {

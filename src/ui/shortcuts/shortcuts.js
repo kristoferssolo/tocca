@@ -55,6 +55,7 @@ const takesText = (element) =>
 // oxlint-disable-next-line no-unused-vars
 const listen = async (channel) => {
   const mac = /mac|iphone|ipad/i.test(navigator.platform);
+  const wideQuery = window.matchMedia("(width >= 1180px)");
   let bindings = {};
   let recording = false;
 
@@ -85,12 +86,17 @@ const listen = async (channel) => {
       item: focused?.closest("[data-item]")?.dataset.item ?? null,
       request: focused?.closest("[data-request]")?.dataset.request ?? null,
       place: on(".work-toggle") ? "row" : on("[role=tab]") ? "tab" : on(".attention-reading") ? "reading" : "elsewhere",
-      wide: window.matchMedia("(width >= 1180px)").matches,
+      wide: wideQuery.matches,
     });
   };
 
   window.addEventListener("keydown", record, true);
   document.addEventListener("keydown", run);
-  channel.send({ type: "ready", mac });
-  for (;;) ({ bindings, recording } = await channel.recv());
+  try {
+    channel.send({ type: "ready", mac });
+    for (;;) ({ bindings, recording } = await channel.recv());
+  } finally {
+    window.removeEventListener("keydown", record, true);
+    document.removeEventListener("keydown", run);
+  }
 };

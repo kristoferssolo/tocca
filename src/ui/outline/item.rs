@@ -71,25 +71,22 @@ pub(super) fn WorkItem(
     } else {
         (None, None, None, Vec::new(), None)
     };
-    let detail_id = format!("work-{}", thread.id);
     let toggle_id = thread.id.clone();
-    let item_id = format!("item-{}", thread.id);
     let row = row_id(&thread.id);
-    let data_id = thread.id.clone();
     let menu_thread = Arc::clone(&thread);
     rsx! {
         li {
-            id: "{item_id}",
+            id: "item-{thread.id}",
             class: "work-item",
-            "data-item": "{data_id}",
+            "data-item": "{thread.id}",
             class: if reading.is_some() { "review-reading" },
             div { class: "work-line",
                 button {
                     r#type: "button",
-                    id: "{row}",
+                    id: row,
                     class: "work-toggle",
                     aria_expanded: expanded,
-                    aria_controls: "{detail_id}",
+                    aria_controls: "work-{thread.id}",
                     aria_keyshortcuts: state.shortcuts.aria(Command::ToggleRead),
                     onclick: move |_| state.toggle(&toggle_id),
                     oncontextmenu: move |event| {
@@ -111,7 +108,7 @@ pub(super) fn WorkItem(
                         "{title}"
                     }
                     if reading.is_none() {
-                        if let Some(key) = key.filter(|key| !reviews || !title.starts_with(key)) {
+                        if let Some(key) = key.filter(|key| !reviews || !title.starts_with(key.as_ref())) {
                             span { class: "work-key", "{key}" }
                         }
                         span { class: "work-icons",
@@ -170,7 +167,7 @@ pub(super) fn WorkItem(
             }
             if expanded {
                 Detail {
-                    id: detail_id.clone(),
+                    id: format!("work-{}", thread.id),
                     thread: Arc::clone(&thread),
                     reviews,
                     source_in_header,

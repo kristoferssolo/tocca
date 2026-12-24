@@ -15,11 +15,11 @@
 
 mod files;
 
-use crate::mrkdwn::{is_rule, push_escaped, table_row, table_rule};
+use crate::mrkdwn::{is_rule, join_lines, push_escaped, table_row, table_rule};
 pub use crate::sources::jira::adf::files::{Files, needs_media_ids_for_names};
 use jiff::Timestamp;
 use serde_json::Value;
-use std::{fmt::Write, slice};
+use std::{borrow::Cow, fmt::Write, slice};
 
 /// The document `doc` as mrkdwn, with an empty line between blocks. Media
 /// refers to the attachments in `files`.
@@ -27,18 +27,7 @@ use std::{fmt::Write, slice};
 pub fn to_mrkdwn(doc: &Value, files: &Files) -> String {
     let mut lines = Vec::new();
     blocks(children(doc), files, &mut lines);
-    let mut kept: Vec<String> = Vec::with_capacity(lines.len());
-    for line in lines {
-        let blank = line.trim().is_empty();
-        if blank && kept.last().is_none_or(String::is_empty) {
-            continue;
-        }
-        kept.push(if blank { String::new() } else { line });
-    }
-    if kept.last().is_some_and(String::is_empty) {
-        kept.pop();
-    }
-    kept.join("\n")
+    join_lines(&lines)
 }
 
 /// Whether the document mentions the account `account_id`
@@ -175,11 +164,12 @@ fn list(node: &Value, depth: usize, files: &Files, out: &mut Vec<String>) {
         .and_then(Value::as_u64)
         .unwrap_or(1);
     let indent = "    ".repeat(depth);
+    let mut lines = Vec::new();
     for (number, item) in (start..).zip(children(node)) {
-        let marker = if ordered {
-            format!("{number}.")
+        let marker: Cow<'static, str> = if ordered {
+            Cow::Owned(format!("{number}."))
         } else {
-            "•".to_owned()
+            Cow::Borrowed("•")
         };
         let mut first = true;
         for child in children(item) {
@@ -187,7 +177,7 @@ fn list(node: &Value, depth: usize, files: &Files, out: &mut Vec<String>) {
                 list(child, depth.saturating_add(1), files, out);
                 continue;
             }
-            let mut lines = Vec::new();
+            lines.clear();
             blocks(slice::from_ref(child), files, &mut lines);
             for line in lines.iter().filter(|line| !line.trim().is_empty()) {
                 if first {

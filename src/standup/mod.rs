@@ -32,7 +32,18 @@ pub fn render_prompt(
     input: &StandupInput,
 ) -> Result<String, serde_json::Error> {
     let data = serde_json::to_string_pretty(input.facts())?;
-    let mut out = format!("{}\n\n{RULES}\n<standup-data>\n", instructions.trim());
+    let trimmed = instructions.trim();
+    let mut out = String::with_capacity(
+        trimmed
+            .len()
+            .saturating_add(RULES.len())
+            .saturating_add(data.len())
+            .saturating_add(64),
+    );
+    out.push_str(trimmed);
+    out.push_str("\n\n");
+    out.push_str(RULES);
+    out.push_str("\n<standup-data>\n");
     let mut rest = data.as_str();
     while let Some(pos) = rest.find(['<', '>']) {
         out.push_str(rest.get(..pos).unwrap_or_default());

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                    DELETE FROM\n                        thread_waits\n                    WHERE\n                        thread_id = ?1\n                        AND waited_at = ?2\n                    ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "4fdc2e0d0a3647ee1664f9944a9c660298fbe54da3581fd3cd90c6e435a47d78"
+}

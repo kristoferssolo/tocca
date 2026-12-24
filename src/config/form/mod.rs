@@ -76,11 +76,6 @@ impl ConfigFile {
         })
     }
 
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// Whether the file exists
     #[must_use]
     pub const fn exists(&self) -> bool {

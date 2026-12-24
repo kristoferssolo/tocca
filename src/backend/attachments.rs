@@ -8,19 +8,23 @@
 //! stay in a disk cache keyed by attachment id, bounded by size and age.
 
 use crate::{
-    domain::Attachment,
+    backend::{ApiError, Backend},
+    domain::{Attachment, Context},
     sources::jira::{JiraClient, JiraError},
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{Engine, encoded_len, engine::general_purpose::STANDARD};
 use dioxus::logger::tracing::warn;
 use std::{
+    cmp::Reverse,
+    ffi::OsStr,
+    fmt::Write as _,
     io,
     path::{Path, PathBuf},
     process,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime},
 };
-use tokio::fs;
+use tokio::{fs, spawn};
 
 /// How much the cache keeps at most before dropping its oldest files
 const MAX_CACHE_BYTES: u64 = 200 * 1024 * 1024;
@@ -28,8 +32,44 @@ const MAX_CACHE_BYTES: u64 = 200 * 1024 * 1024;
 /// How long the cache keeps a file at most
 const MAX_CACHE_AGE: Duration = Duration::from_hours(30 * 24);
 
+/// How long a `.partial` file is spared before `prune` drops it as abandoned
+const STALE_PARTIAL_AGE: Duration = Duration::from_mins(5);
+
 /// Numbers the cache's writes, to name their temporary files
 static WRITES: AtomicU64 = AtomicU64::new(0);
+
+impl Backend {
+    /// The image attachment `id` as a `data:` URL. Only an image that a
+    /// ticket in the inbox shows in place can be asked for.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a live backend or Jira, for any other attachment, or
+    /// when Jira does not send it.
+    pub async fn jira_attachment(&self, id: &str) -> Result<String, ApiError> {
+        let live = self.live()?;
+        let images = live
+            .attachments
+            .as_ref()
+            .ok_or(ApiError::JiraNotConfigured)?;
+        let snapshot = live.service.snapshot();
+        let attachment = snapshot
+            .threads
+            .iter()
+            .flat_map(|thread| &thread.contexts)
+            .filter_map(|context| match &context.context {
+                Context::Ticket(ticket) => Some(&ticket.discussion.attachments),
+                _ => None,
+            })
+            .flatten()
+            .find(|attachment| attachment.id == id && attachment.shows_inline())
+            .ok_or_else(|| ApiError::UnknownAttachment(id.to_owned()))?;
+        images
+            .data_url(attachment)
+            .await
+            .map_err(ApiError::Attachment)
+    }
+}
 
 /// Downloads attachment images and keeps them on disk
 #[derive(Debug)]
@@ -76,16 +116,21 @@ impl AttachmentImages {
 }
 
 fn data_url(attachment: &Attachment, bytes: &[u8]) -> String {
-    format!(
-        "data:{};base64,{}",
-        attachment.mime_type,
-        STANDARD.encode(bytes)
-    )
+    let encoded = encoded_len(bytes.len(), true).unwrap_or(0);
+    let mut out = String::with_capacity(
+        "data:;base64,"
+            .len()
+            .saturating_add(attachment.mime_type.len())
+            .saturating_add(encoded),
+    );
+    let _ = write!(out, "data:{};base64,", attachment.mime_type);
+    STANDARD.encode_string(bytes, &mut out);
+    out
 }
 
 /// Files named by attachment id in `dir`. Each write drops files older than
 /// `max_age`, then the oldest ones until the rest fit in `max_bytes`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct DiskCache {
     dir: PathBuf,
     max_bytes: u64,
@@ -113,16 +158,30 @@ impl DiskCache {
         fs::create_dir_all(&self.dir).await?;
         let write = WRITES.fetch_add(1, Ordering::Relaxed);
         let partial = path.with_extension(format!("{}-{write}.partial", process::id()));
-        fs::write(&partial, bytes).await?;
-        fs::rename(&partial, &path).await?;
-        self.prune().await
+        if let Err(error) = fs::write(&partial, bytes).await {
+            let _ = fs::remove_file(&partial).await;
+            return Err(error);
+        }
+        if let Err(error) = fs::rename(&partial, &path).await {
+            let _ = fs::remove_file(&partial).await;
+            return Err(error);
+        }
+        let cache = self.clone();
+        spawn(async move {
+            if let Err(error) = cache.prune().await {
+                warn!(failure = %error.kind(), "Could not prune cached Jira attachments");
+            }
+        });
+        Ok(())
     }
 
     async fn prune(&self) -> io::Result<()> {
         let now = SystemTime::now();
+        let partial_ttl = self.max_age.min(STALE_PARTIAL_AGE);
         let mut kept = Vec::new();
         let mut entries = fs::read_dir(&self.dir).await?;
         while let Some(entry) = entries.next_entry().await? {
+            let path = entry.path();
             // A concurrent write may rename or drop a file mid-scan
             let Ok(metadata) = entry.metadata().await else {
                 continue;
@@ -134,13 +193,19 @@ impl DiskCache {
                 continue;
             }
             let age = now.duration_since(modified).unwrap_or_default();
+            if path.extension() == Some(OsStr::new("partial")) {
+                if age > partial_ttl {
+                    remove(&path).await;
+                }
+                continue;
+            }
             if age > self.max_age {
-                remove(&entry.path()).await;
+                remove(&path).await;
             } else {
-                kept.push((modified, metadata.len(), entry.path()));
+                kept.push((modified, metadata.len(), path));
             }
         }
-        kept.sort_by_key(|(modified, ..)| std::cmp::Reverse(*modified));
+        kept.sort_by_key(|(modified, ..)| Reverse(*modified));
         let mut total: u64 = 0;
         for (_, len, path) in kept {
             total = total.saturating_add(len);
@@ -261,6 +326,28 @@ mod tests {
             .collect::<Vec<_>>();
         left.sort();
         assert_eq!(left, ["3", "4"]);
+    }
+
+    #[tokio::test]
+    async fn pruning_drops_stale_partials_and_spares_fresh_ones() {
+        let dir = assert_ok!(tempdir());
+        let cache = DiskCache {
+            dir: dir.path().to_path_buf(),
+            max_bytes: 1024,
+            max_age: Duration::from_hours(24),
+        };
+        let now = SystemTime::now();
+        let stale = dir.path().join("1.1-0.partial");
+        let fresh = dir.path().join("2.1-1.partial");
+        assert_ok!(std::fs::write(&stale, b"stale"));
+        assert_ok!(std::fs::write(&fresh, b"fresh"));
+        let stale_file = assert_ok!(File::options().write(true).open(&stale));
+        assert_ok!(stale_file.set_modified(assert_some!(now.checked_sub(Duration::from_mins(10)))));
+
+        assert_ok!(cache.prune().await);
+
+        assert!(!stale.exists());
+        assert!(fresh.exists());
     }
 
     #[test]

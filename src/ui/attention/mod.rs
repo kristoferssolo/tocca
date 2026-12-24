@@ -3,6 +3,7 @@
 //! [`split`] lists them, [`reading`] shows the selected one, and [`keys`] runs
 //! the keyboard's actions on it.
 
+mod done_menu;
 mod keys;
 mod reading;
 pub mod requests;

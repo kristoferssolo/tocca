@@ -38,6 +38,9 @@ pub const FIELDS: [&str; 10] = [
     "attachment",
 ];
 
+const FIELDS_CSV: &str =
+    "summary,status,updated,description,comment,assignee,parent,subtasks,issuelinks,attachment";
+
 /// Jira may return fewer per page when many fields are requested.
 const PAGE_SIZE: u32 = 100;
 
@@ -67,7 +70,7 @@ pub fn keys_jql(keys: &[TicketKey]) -> String {
 
 /// Path of `GET /rest/api/3/issue/{key}` with the fields [`ticket`] reads
 pub fn issue_path(key: &TicketKey) -> String {
-    format!("/rest/api/3/issue/{key}?fields={}", FIELDS.join(","))
+    format!("/rest/api/3/issue/{key}?fields={FIELDS_CSV}")
 }
 
 /// Body of `POST /rest/api/3/search/jql`. The first page has no token.

@@ -19,6 +19,7 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
+use tokio::{join, try_join};
 
 /// Reusable client for one GitHub account and organization
 pub struct GitHubClient {
@@ -34,6 +35,12 @@ struct StagingCandidate {
     /// Position in the fetched pull requests
     index: usize,
     default_branch: String,
+}
+
+struct FetchedPullRequest {
+    id: String,
+    staging_branch: Option<String>,
+    pull_request: PullRequest,
 }
 
 impl GitHubClient {
@@ -144,24 +151,36 @@ impl GitHubClient {
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>();
-        let mut seen = HashSet::new();
-        let mut pull_requests = Vec::new();
+        let (authored, requested, reviewed, merged) = join!(
+            self.fetch_search(Search::Authored, &ticket_projects),
+            self.fetch_search(Search::Requested, &ticket_projects),
+            self.fetch_search(Search::Reviewed, &ticket_projects),
+            self.fetch_search(Search::Merged { cutoff }, &ticket_projects),
+        );
+        let (authored, requested, reviewed, merged) = (authored?, requested?, reviewed?, merged?);
+        let total = authored
+            .len()
+            .saturating_add(requested.len())
+            .saturating_add(reviewed.len())
+            .saturating_add(merged.len());
+        let mut seen = HashSet::with_capacity(total);
+        let mut pull_requests = Vec::with_capacity(total);
         let mut candidates = Vec::new();
-        // A PR can match both reviewer searches after a re-request
-        for search in [
-            Search::Authored,
-            Search::Requested,
-            Search::Reviewed,
-            Search::Merged { cutoff },
-        ] {
-            self.fetch_search(
-                search,
-                &ticket_projects,
-                &mut seen,
-                &mut pull_requests,
-                &mut candidates,
-            )
-            .await?;
+        // A PR can match both reviewer searches after a re-request; keep
+        // Requested ahead of Reviewed so requested=true wins.
+        for batch in [authored, requested, reviewed, merged] {
+            for fetched in batch {
+                if !seen.insert(fetched.id) {
+                    continue;
+                }
+                if let Some(default_branch) = fetched.staging_branch {
+                    candidates.push(StagingCandidate {
+                        index: pull_requests.len(),
+                        default_branch,
+                    });
+                }
+                pull_requests.push(fetched.pull_request);
+            }
         }
         if let Some(workflow) = &self.staging_workflow {
             self.resolve_staging(workflow, candidates, &mut pull_requests)
@@ -188,13 +207,28 @@ impl GitHubClient {
                 .1
                 .push(candidate.index);
         }
+        let repos = by_repo.into_iter().collect::<Vec<_>>();
         let mut resolved = Vec::new();
-        for (repo, (branch, indices)) in by_repo {
-            let Some(runs) = self.staging_runs(repo, &branch, workflow).await? else {
-                continue;
-            };
-            let latest_run = runs.latest_created_at();
-            resolved.extend(indices.into_iter().map(|index| (index, latest_run)));
+        let (chunks, remainder) = repos.as_chunks::<4>();
+        for [a, b, c, d] in chunks {
+            let (ra, rb, rc, rd) = try_join!(
+                self.staging_runs(a.0, &(a.1).0, workflow),
+                self.staging_runs(b.0, &(b.1).0, workflow),
+                self.staging_runs(c.0, &(c.1).0, workflow),
+                self.staging_runs(d.0, &(d.1).0, workflow),
+            )?;
+            for (entry, runs) in [(a, ra), (b, rb), (c, rc), (d, rd)] {
+                if let Some(runs) = runs {
+                    let latest_run = runs.latest_created_at();
+                    resolved.extend((entry.1).1.iter().map(|&index| (index, latest_run)));
+                }
+            }
+        }
+        for (repo, (branch, indices)) in remainder {
+            if let Some(runs) = self.staging_runs(repo, branch, workflow).await? {
+                let latest_run = runs.latest_created_at();
+                resolved.extend(indices.iter().map(|&index| (index, latest_run)));
+            }
         }
         for (index, latest_run) in resolved {
             let Some(pr) = pull_requests.get_mut(index) else {
@@ -257,11 +291,10 @@ impl GitHubClient {
         &self,
         search: Search,
         ticket_projects: &[&str],
-        seen: &mut HashSet<String>,
-        pull_requests: &mut Vec<PullRequest>,
-        candidates: &mut Vec<StagingCandidate>,
-    ) -> Result<(), GitHubError> {
+    ) -> Result<Vec<FetchedPullRequest>, GitHubError> {
         let query = search.query(&self.organization, &self.login);
+        let mut seen = HashSet::new();
+        let mut fetched = Vec::new();
         let mut cursor = None;
         loop {
             let data: SearchData = self
@@ -297,25 +330,24 @@ impl GitHubClient {
                 } else {
                     Vec::new()
                 };
-                if role == PrRole::Author
-                    && node.state == State::Merged
-                    && let Some(branch) = node.default_branch_base()
-                {
-                    candidates.push(StagingCandidate {
-                        index: pull_requests.len(),
-                        default_branch: branch.to_owned(),
-                    });
-                }
-                pull_requests.push(node.into_pull_request(
-                    role,
-                    &self.login,
-                    ticket_projects,
-                    threads,
-                ));
+                let staging_branch = (role == PrRole::Author && node.state == State::Merged)
+                    .then(|| node.default_branch_base().map(str::to_owned))
+                    .flatten();
+                let id = node.id.clone();
+                fetched.push(FetchedPullRequest {
+                    id,
+                    staging_branch,
+                    pull_request: node.into_pull_request(
+                        role,
+                        &self.login,
+                        ticket_projects,
+                        threads,
+                    ),
+                });
             }
             cursor = data.search.page.page_info.next_cursor(cursor.as_deref())?;
             if cursor.is_none() {
-                return Ok(());
+                return Ok(fetched);
             }
         }
     }

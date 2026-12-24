@@ -2,7 +2,7 @@
 
 use crate::{
     domain::ChannelKind,
-    sources::slack::{Page, ResponseMetadata},
+    sources::slack::{Page, ResponseMetadata, error::SlackPayload},
 };
 use serde::Deserialize;
 
@@ -46,17 +46,21 @@ impl Conversation {
     }
 
     /// Whether it is a channel that `channels` lists by name or id. DMs and
-    /// group DMs never are.
+    /// group DMs never are. `channels` are expected to be lowercased.
     pub fn is_listed_in(&self, channels: &[String]) -> bool {
-        if self.is_direct() {
+        if channels.is_empty() || self.is_direct() {
             return false;
         }
-        let name = self.name.as_deref().map(str::to_lowercase);
+        let mut lower_name = None;
         channels.iter().any(|channel| {
             self.id.eq_ignore_ascii_case(channel)
-                || name
-                    .as_ref()
-                    .is_some_and(|name| *name == channel.to_lowercase())
+                || self.name.as_deref().is_some_and(|name| {
+                    if name.is_ascii() && channel.is_ascii() {
+                        name.eq_ignore_ascii_case(channel)
+                    } else {
+                        lower_name.get_or_insert_with(|| name.to_lowercase()) == channel
+                    }
+                })
         })
     }
 
@@ -88,8 +92,16 @@ fn group_name(name: &str) -> String {
 #[derive(Debug, Deserialize)]
 pub struct ConversationPage {
     #[serde(default)]
+    ok: bool,
+    #[serde(default)]
     channels: Vec<Conversation>,
     response_metadata: Option<ResponseMetadata>,
+}
+
+impl SlackPayload for ConversationPage {
+    fn is_ok(&self) -> bool {
+        self.ok
+    }
 }
 
 impl Page for ConversationPage {
