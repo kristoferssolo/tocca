@@ -306,11 +306,15 @@ mod tests {
         api::SourceStatus,
         bench,
         domain::{Thread, ThreadId, ThreadState},
-        ui::{navigator::Panels, view::Section},
+        ui::{
+            navigator::{Panels, Side},
+            view::{Section, Shelf},
+        },
     };
-    use claims::assert_ok;
+    use claims::{assert_none, assert_ok, assert_some};
     use dioxus::core::{Mutations, NoOpMutations};
     use jiff::Timestamp;
+    use rstest::rstest;
     use std::{
         collections::HashSet,
         sync::Arc,
@@ -460,6 +464,140 @@ mod tests {
     pub(super) fn fixture_threads() -> Vec<Thread> {
         let now: Timestamp = assert_ok!("2026-12-10T12:00:00Z".parse());
         crate::fixtures::threads(now).expect("fixture threads")
+    }
+
+    #[rstest]
+    #[case::closing_it("close")]
+    #[case::searching_away("search")]
+    #[case::switching_section("section")]
+    #[case::toggling_unread_filter("unread_only")]
+    fn unread_hold_stays_until_closed_or_list_changes(#[case] action: &str) {
+        let unread_at: Timestamp = assert_ok!("2026-12-01T00:00:00Z".parse());
+        let mark = |threads: &mut Vec<Thread>, unread: bool| {
+            for thread in threads
+                .iter_mut()
+                .filter(|thread| thread.title == "Hold expiry")
+            {
+                for context in &mut thread.contexts {
+                    context.unread = unread.then_some(unread_at);
+                }
+            }
+        };
+        let mut threads = fixture_threads();
+        mark(&mut threads, true);
+        let mut screen = Screen::start(threads);
+        let id = screen.id("Hold expiry");
+        screen.after(|state| {
+            state.show(Section::Unread);
+            state.toggle(&id);
+        });
+        let thread = assert_some!(screen.threads.iter().find(|thread| thread.id == id));
+        let seen = view::unread_activity(std::iter::once(&**thread), |_| true);
+        screen.after(|state| state.hold_seen(&seen));
+
+        let mut read = fixture_threads();
+        mark(&mut read, false);
+        screen.sync(read);
+        assert!(screen.state.held.peek().contains(&id));
+        assert!(
+            screen
+                .state
+                .outline_threads
+                .peek()
+                .iter()
+                .any(|thread| thread.id == id)
+        );
+        assert_eq!(screen.state.groups.peek().unread, Vec::new());
+
+        match action {
+            "close" => screen.after(|state| state.toggle(&id)),
+            "search" => {
+                screen.after(|state| state.set_query(Some("hold".to_owned())));
+                screen.after(|state| state.set_query(None));
+            }
+            "section" => screen.after(|state| state.show(Section::Inbox)),
+            "unread_only" => screen.after(AppState::toggle_unread_only),
+            other => panic!("unexpected action {other}"),
+        }
+        assert!(!screen.state.held.peek().contains(&id));
+    }
+
+    #[test]
+    fn navigation_guards_storage_panels_and_go_to() {
+        // Before preferences load, shelf/pin/panel clicks are inert
+        let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
+        let threads: Arc<[Arc<Thread>]> = bench::threads().into();
+        let mut vdom = VirtualDom::new_with_props(
+            StateHarness,
+            HarnessProps {
+                initial: bench_inbox(1, Arc::clone(&threads)),
+                handle: Rc::clone(&handle),
+            },
+        );
+        vdom.rebuild_in_place();
+        let raw_state = handle.borrow().expect("state initialized");
+        let first_id = threads[0].id.clone();
+        vdom.in_runtime(|| {
+            raw_state.toggle_shelf(Shelf::Snoozed);
+            raw_state.toggle_pin(&first_id);
+            raw_state.toggle_panel(Side::Left);
+        });
+        assert_none!(&*raw_state.shelves.peek());
+        assert_none!(&*raw_state.pins.peek());
+        assert_none!(*raw_state.panels.peek());
+
+        // PR reviews keeps its own session-only right-sidebar override
+        let mut screen = Screen::start_arc(Arc::clone(&threads));
+        screen.after(|state| state.show(Section::Reviews));
+        assert!(!screen.in_runtime_panel(Side::Right));
+        assert!(screen.in_runtime_panel(Side::Left));
+        screen.after(|state| state.toggle_panel(Side::Right));
+        assert!(screen.in_runtime_panel(Side::Right));
+        assert_eq!(
+            *screen.state.panels.peek(),
+            Some(Panels {
+                left: true,
+                right: true,
+            })
+        );
+        screen.after(|state| {
+            state.show(Section::Inbox);
+            state.toggle_panel(Side::Right);
+        });
+        assert!(!screen.in_runtime_panel(Side::Right));
+        screen.after(|state| state.show(Section::Reviews));
+        assert!(screen.in_runtime_panel(Side::Right));
+
+        // go_to pages settled items, selects a tab, and closes any open drawer
+        let eleventh = screen
+            .state
+            .groups
+            .peek()
+            .settled
+            .get(10)
+            .expect("an 11th settled item")
+            .id
+            .clone();
+        let tab = format!("tab:{eleventh}");
+        screen.after(|state| {
+            state.toggle_drawer(Side::Right);
+            state.go_to(&eleventh, Some(tab.clone()));
+        });
+        assert_eq!(
+            *screen.state.shelves.peek(),
+            Some(HashSet::from([Shelf::Settled]))
+        );
+        assert_eq!(*screen.state.settled_shown.peek(), 35);
+        assert_eq!(screen.state.tabs.peek().get(&eleventh), Some(&tab));
+        assert_eq!(screen.active(), Some(eleventh));
+        assert_none!(*screen.state.drawer.peek());
+    }
+
+    impl Screen {
+        fn in_runtime_panel(&self, side: Side) -> bool {
+            let state = self.state;
+            self.vdom.in_runtime(|| state.panel_shown(side))
+        }
     }
 
     #[test]

@@ -269,7 +269,10 @@ mod tests {
     use crate::{
         settings::{Field, Section, Service, SettingsForm, SettingsView, TokenState},
         ui::{
-            settings::state::{TokenNote, changed},
+            settings::{
+                fields::customized,
+                state::{TokenNote, changed},
+            },
             tests::Screen,
         },
     };
@@ -352,7 +355,9 @@ mod tests {
         let mut form = SettingsForm::default();
         form.set(Field::PollInterval, "300".to_owned());
         form.set(Field::GitHubOrganization, "before".to_owned());
-        screen.after(|state| state.settings.loaded(view(Some(1), form.clone()), None));
+        screen.after(|state| {
+            state.settings.loaded(view(Some(1), form.clone()), None);
+        });
         let since = screen.state.settings.draft.peek().clone();
 
         screen.after(|state| {
@@ -396,5 +401,41 @@ mod tests {
             settings.revert();
         });
         assert_none!(screen.state.settings.tokens.peek().get(&Service::Jira));
+    }
+
+    #[test]
+    fn prompt_strips_default_placeholder_and_remounts_on_reload_or_revert() {
+        let field = Field::StandupPrompt;
+        let mut screen = Screen::start(Vec::new());
+        screen.after(|state| {
+            state
+                .settings
+                .loaded(view(Some(1), SettingsForm::default()), None);
+        });
+        let initial = *screen.state.settings.prompts.peek();
+
+        assert_eq!(customized(field, format!("{}\n", field.placeholder())), "");
+        assert_eq!(
+            customized(field, "Keep it short.".to_owned()),
+            "Keep it short."
+        );
+
+        let mut form = SettingsForm::default();
+        form.set(field, "Keep it short.".to_owned());
+        screen.after(|state| {
+            state.settings.loaded(view(Some(2), form), None);
+        });
+        let after_load = *screen.state.settings.prompts.peek();
+        assert_ne!(after_load, initial);
+
+        screen.after(|state| {
+            state.settings.edit(field, "Shorter.".to_owned());
+            state.settings.revert();
+        });
+        assert_ne!(*screen.state.settings.prompts.peek(), after_load);
+        assert_eq!(
+            screen.state.settings.draft.peek().get(field),
+            "Keep it short."
+        );
     }
 }
