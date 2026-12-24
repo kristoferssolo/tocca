@@ -4,7 +4,7 @@ One inbox for the Jira tickets, GitHub pull requests, and Slack threads
 waiting on you. A ticket and everything mentioning its key form one work item;
 the app opens on the replies, reviews, and fixes that need your move.
 
-![tocca moving through the work that needs a reply or review](docs/media/demo.gif)
+![tocca finishing the steps of a work item one after another](docs/media/demo.gif)
 
 ## Install
 
