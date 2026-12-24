@@ -19,7 +19,7 @@ use crate::{
     },
 };
 use dioxus::prelude::*;
-use std::{iter, sync::Arc};
+use std::{borrow::Cow, iter, sync::Arc};
 
 pub const PANE_ID: &str = "attention-reading";
 /// The narrow window's way back to the list
@@ -109,7 +109,7 @@ fn Reading(request: Request, related: Vec<Request>) -> Element {
         return rsx! {};
     };
     let source_key = source.context.key();
-    let item_key = view::key(thread);
+    let item_key = view::key(thread).map(Cow::into_owned);
     let start = view::start_kind(thread);
     let ending = Ending::of(&request);
     let ends = ending.is_some();

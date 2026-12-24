@@ -1,14 +1,11 @@
 //! Collapsible bottom shelves (Waiting, Snoozed, Settled) and sync status bar.
 
-use crate::{
-    domain::Thread,
-    ui::{
-        AppState,
-        icons::{Glyph, Icon},
-        navigator::{self, SETTLED_PAGE},
-        outline::item::WorkItem,
-        view::{self, Shelf},
-    },
+use crate::ui::{
+    AppState,
+    icons::{Glyph, Icon},
+    navigator::{self, SETTLED_PAGE},
+    outline::item::WorkItem,
+    view::{self, Shelf},
 };
 use dioxus::prelude::*;
 use jiff::Timestamp;
@@ -23,7 +20,15 @@ use std::sync::Arc;
 #[component]
 pub fn Shelves() -> Element {
     let state = use_context::<AppState>();
-    let groups = state.groups.read();
+    let counts = use_memo(move || {
+        let groups = state.groups.read();
+        [
+            groups.waiting.len(),
+            groups.snoozed.len(),
+            groups.settled.len(),
+        ]
+    })();
+    let [waiting_count, snoozed_count, settled_count] = counts;
     let searching = use_memo(move || state.query.read().is_some())();
     let settled_shown = state.settled_shown;
     let sources = use_memo(move || state.inbox.read().sources.clone());
@@ -43,30 +48,29 @@ pub fn Shelves() -> Element {
             .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    let toggles = Shelf::ALL.map(|shelf| (shelf, shown.contains(&shelf)));
+    let toggles = [
+        (Shelf::Waiting, waiting_count),
+        (Shelf::Snoozed, snoozed_count),
+        (Shelf::Settled, settled_count),
+    ]
+    .map(|(shelf, count)| (shelf, count, shown.contains(&shelf)));
     rsx! {
         div { class: "shrink-0 border-t border-border",
             if !shown.is_empty() {
-                {
-                    let listed = state.listed.read();
-                    rsx! {
-                        div { class: "max-h-[38vh] overflow-y-auto", "data-motion-scroll": "",
-                            div { class: "work-outline mx-auto w-full max-w-[1100px] px-5",
-                                for shelf in shown.iter().copied() {
-                                    ShelfList {
-                                        key: "{shelf.key()}",
-                                        shelf,
-                                        threads: navigator::shelf_rows(&groups, shelf, &listed),
-                                        settled_shown,
-                                    }
-                                }
+                div { class: "max-h-[38vh] overflow-y-auto", "data-motion-scroll": "",
+                    div { class: "work-outline mx-auto w-full max-w-[1100px] px-5",
+                        for shelf in shown.iter().copied() {
+                            ShelfList {
+                                key: "{shelf.key()}",
+                                shelf,
+                                settled_shown,
                             }
                         }
                     }
                 }
             }
             div { class: "work-outline mx-auto flex w-full max-w-[1100px] flex-wrap items-center gap-x-3 gap-y-1 px-5 py-1.5 text-xs text-muted",
-                for (shelf, expanded) in toggles {
+                for (shelf, count, expanded) in toggles {
                     button {
                         r#type: "button",
                         class: "shelf-toggle",
@@ -74,7 +78,7 @@ pub fn Shelves() -> Element {
                         aria_controls: if expanded { "shelf-{shelf.key()}" },
                         onclick: move |_| state.press_shelf(shelf),
                         "{shelf.title()}"
-                        span { class: "tabular-nums", "{groups.shelf(shelf).len()}" }
+                        span { class: "tabular-nums", "{count}" }
                         span { class: "chevron",
                             Icon { glyph: Glyph::ChevronRight }
                         }
@@ -100,7 +104,11 @@ pub fn Shelves() -> Element {
 /// One open shelf: its name, then its items as the outline lists them.
 /// Settled lists its most recent items a page at a time.
 #[component]
-fn ShelfList(shelf: Shelf, threads: Vec<Arc<Thread>>, settled_shown: Signal<usize>) -> Element {
+fn ShelfList(shelf: Shelf, settled_shown: Signal<usize>) -> Element {
+    let state = use_context::<AppState>();
+    let threads =
+        use_memo(move || navigator::shelf_rows(&state.groups.read(), shelf, &state.listed.read()));
+    let threads = threads.read();
     let limit = if shelf == Shelf::Settled {
         settled_shown()
     } else {

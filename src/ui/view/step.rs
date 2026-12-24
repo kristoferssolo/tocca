@@ -10,7 +10,7 @@ use crate::{
         time,
         view::{
             context::{action_label, channel_label, context_status},
-            reading::unanswered,
+            reading::{after_mine, unanswered},
         },
     },
 };
@@ -19,13 +19,7 @@ use jiff::{Timestamp, tz::TimeZone};
 /// The latest message that mentions the user and that the user has not
 /// answered since, among `messages`.
 fn unanswered_mention(messages: &[Message]) -> Option<&Message> {
-    let start = messages
-        .iter()
-        .rposition(|message| message.from_me)
-        .map_or(0, |mine| mine.saturating_add(1));
-    messages
-        .get(start..)
-        .unwrap_or_default()
+    after_mine(messages)
         .iter()
         .rev()
         .find(|message| message.mentions_me && !message.from_me)
@@ -191,7 +185,7 @@ pub fn next_step(thread: &Thread, now: Timestamp, zone: &TimeZone) -> Option<Nex
             mine: true,
         });
     }
-    with_turn(Turn::Theirs).and_then(|context| muted(context_status(context)))
+    with_turn(Turn::Theirs).and_then(|context| muted(context_status(context).into_owned()))
 }
 
 fn step(context: &Context, turn: Turn) -> String {

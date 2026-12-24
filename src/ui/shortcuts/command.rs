@@ -125,6 +125,52 @@ impl Command {
         Self::Keybindings,
     ];
 
+    /// Position in [`Self::ALL`], for indexed lookup tables.
+    #[must_use]
+    pub(super) const fn index(self) -> usize {
+        match self {
+            Self::NextItem => 0,
+            Self::PreviousItem => 1,
+            Self::ToggleItem => 2,
+            Self::NextTab => 3,
+            Self::PreviousTab => 4,
+            Self::Start => 5,
+            Self::Settle => 6,
+            Self::Snooze => 7,
+            Self::Wait => 8,
+            Self::Reopen => 9,
+            Self::Pin => 10,
+            Self::ToggleRead => 11,
+            Self::TabDone => 12,
+            Self::OpenInBrowser => 13,
+            Self::AddNote => 14,
+            Self::Attention => 15,
+            Self::MyWork => 16,
+            Self::Todo => 17,
+            Self::Unread => 18,
+            Self::Reviews => 19,
+            Self::MyPrs => 20,
+            Self::Waiting => 21,
+            Self::Snoozed => 22,
+            Self::Settled => 23,
+            Self::Search => 24,
+            Self::NewNote => 25,
+            Self::UnreadOnly => 26,
+            Self::MarkAllRead => 27,
+            Self::Undo => 28,
+            Self::Refresh => 29,
+            Self::DraftStandup => 30,
+            Self::SaveStandup => 31,
+            Self::CopyStandup => 32,
+            Self::RedraftStandup => 33,
+            Self::CloseStandup => 34,
+            Self::LeftSidebar => 35,
+            Self::RightSidebar => 36,
+            Self::Settings => 37,
+            Self::Keybindings => 38,
+        }
+    }
+
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {

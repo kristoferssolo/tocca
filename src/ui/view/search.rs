@@ -93,6 +93,8 @@ impl SearchQuery {
 pub(super) fn contains_ci(text: &str, needle: &str, ascii: bool) -> bool {
     if ascii {
         contains_ascii_ci(text.as_bytes(), needle.as_bytes())
+    } else if text.is_ascii() {
+        false
     } else {
         text.to_lowercase().contains(needle)
     }
@@ -102,10 +104,22 @@ fn contains_ascii_ci(text: &[u8], needle: &[u8]) -> bool {
     let Some((&first, rest)) = needle.split_first() else {
         return true;
     };
-    let upper = first.to_ascii_uppercase();
+    if text.len() < needle.len() {
+        return false;
+    }
+    let upper_first = first.to_ascii_uppercase();
+    let Some((&last, middle)) = rest.split_last() else {
+        return text
+            .iter()
+            .any(|&byte| byte == first || byte == upper_first);
+    };
+    let upper_last = last.to_ascii_uppercase();
     text.windows(needle.len()).any(|window| {
-        window.split_first().is_some_and(|(&byte, tail)| {
-            (byte == first || byte == upper) && tail.eq_ignore_ascii_case(rest)
+        window.split_first().is_some_and(|(&head, tail)| {
+            (head == first || head == upper_first)
+                && tail.split_last().is_some_and(|(&end, inner)| {
+                    (end == last || end == upper_last) && inner.eq_ignore_ascii_case(middle)
+                })
         })
     })
 }

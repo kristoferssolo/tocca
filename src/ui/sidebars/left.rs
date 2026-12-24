@@ -23,28 +23,66 @@ pub const SEARCH_FIELD_ID: &str = "navigator-search";
 const BLUR_SCRIPT: &str =
     "const id = await dioxus.recv(); document.getElementById(id)?.blur(); return true;";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct NavCounts {
+    inbox: (usize, usize),
+    todo: (usize, usize),
+    unread: usize,
+    reviews: (usize, usize),
+    my_prs: (usize, usize),
+}
+
+impl NavCounts {
+    const fn of(self, section: Section) -> (usize, usize) {
+        match section {
+            Section::Attention => (0, 0),
+            Section::Inbox => self.inbox,
+            Section::Todo => self.todo,
+            Section::Unread => (self.unread, 0),
+            Section::Reviews => self.reviews,
+            Section::MyPrs => self.my_prs,
+        }
+    }
+}
+
 /// The left sidebar: search, the outline's sections with their counts, the
 /// pinned items, the user's pull requests, then Settings and the standup draft.
 #[component]
 pub fn Navigator() -> Element {
     let state = use_context::<AppState>();
-    let groups = state.groups.read();
+    let counts = use_memo(move || {
+        let groups = state.groups.read();
+        NavCounts {
+            inbox: (groups.inbox.len(), groups.section_unread(Section::Inbox)),
+            todo: (groups.todo.len(), groups.section_unread(Section::Todo)),
+            unread: groups.unread.len(),
+            reviews: (
+                groups.reviews.len(),
+                groups.section_unread(Section::Reviews),
+            ),
+            my_prs: (groups.my_prs.len(), groups.section_unread(Section::MyPrs)),
+        }
+    })();
     let searching = use_memo(move || state.active_query.read().is_some())();
     let section = (state.section)();
     let reviewing = state.reviewing();
     let pinned = use_memo(move || {
         let pins = state.pins.read();
-        navigator::pinned(pins.as_deref().unwrap_or_default(), &state.threads.read())
+        let pins = pins.as_deref().unwrap_or_default();
+        if pins.is_empty() {
+            return Vec::new();
+        }
+        navigator::pinned(pins, &state.threads.read())
     });
     let pinned = pinned.read();
-    let item = |which: Section, glyph: Glyph, unread_count: bool| {
-        let threads = groups.section(which);
+    let item = |which: Section, glyph: Glyph| {
+        let (count, new_count) = counts.of(which);
         rsx! {
             NavItem {
                 section: which,
                 glyph,
-                count: threads.len(),
-                new_count: if unread_count { 0 } else { groups.section_unread(which) },
+                count,
+                new_count,
                 current: section == which && !searching,
                 show_zero: !reviewing,
             }
@@ -80,9 +118,9 @@ pub fn Navigator() -> Element {
                     current: section == Section::Attention && !searching,
                     show_zero: !reviewing,
                 }
-                {item(Section::Inbox, Glyph::Inbox, false)}
-                {item(Section::Todo, Glyph::List, false)}
-                {item(Section::Unread, Glyph::Mail, true)}
+                {item(Section::Inbox, Glyph::Inbox)}
+                {item(Section::Todo, Glyph::List)}
+                {item(Section::Unread, Glyph::Mail)}
                 if !reviewing || !pinned.is_empty() {
                     h3 { class: "side-subtitle", "Pinned" }
                     if pinned.is_empty() {
@@ -103,8 +141,8 @@ pub fn Navigator() -> Element {
                     h3 { class: "side-subtitle", "GitHub" }
                 }
                 div { class: if reviewing { "mt-4" },
-                    {item(Section::Reviews, Glyph::Review, false)}
-                    {item(Section::MyPrs, Glyph::PullRequest, false)}
+                    {item(Section::Reviews, Glyph::Review)}
+                    {item(Section::MyPrs, Glyph::PullRequest)}
                 }
                 div { class: "mt-auto flex gap-1 pt-5",
                     SettingsButton { in_header: false }

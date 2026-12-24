@@ -6,7 +6,7 @@ use crate::{
         self as api, Field, FieldError, Saved, Section, Service, SettingsForm, SettingsView,
     },
     ui::{
-        AppState, TOAST_TIMER_SCRIPT, error_message,
+        AppState, TOAST_TIMER_SCRIPT, error_message, send_eval,
         settings::{SCREEN_ID, pages::Page},
     },
 };
@@ -104,11 +104,7 @@ impl SettingsState {
         if !self.dirty() {
             self.load();
         }
-        spawn_forever(async move {
-            let eval = document::eval(FOCUS_SCRIPT);
-            let _ = eval.send(SCREEN_ID);
-            let _ = eval.join::<bool>().await;
-        });
+        send_eval(FOCUS_SCRIPT, SCREEN_ID);
     }
 
     /// Shows `page`, dropping any token being typed on the page it replaces

@@ -86,6 +86,10 @@ enum Editing {
     },
 }
 
+/// Preformatted `(label, aria)` strings for [`Command::ALL`], recomputed only
+/// when the keymap or platform changes.
+type FormattedBindings = Vec<(Option<String>, Option<String>)>;
+
 /// The keyboard shortcuts' state
 #[derive(Clone, Copy)]
 pub struct ShortcutsState {
@@ -94,15 +98,31 @@ pub struct ShortcutsState {
     editing: Signal<Editing>,
     /// ⌘ is the main modifier; a web client learns this from the page
     mac: Signal<bool>,
+    formatted: Memo<FormattedBindings>,
     /// The item a key is acting on, and the one to focus if it leaves
     successor: Signal<Option<(ThreadId, ThreadId)>>,
 }
 
 pub fn use_shortcuts_state() -> ShortcutsState {
+    let keymap = use_signal(Keymap::default);
+    let mac = use_signal(|| cfg!(target_os = "macos"));
+    let formatted = use_memo(move || {
+        let keymap = keymap.read();
+        let mac = mac();
+        Command::ALL
+            .into_iter()
+            .map(|command| {
+                keymap
+                    .chord(command)
+                    .map_or((None, None), |chord| (Some(chord.label(mac)), Some(chord.aria(mac))))
+            })
+            .collect()
+    });
     ShortcutsState {
-        keymap: use_signal(Keymap::default),
+        keymap,
         editing: use_signal(Editing::default),
-        mac: use_signal(|| cfg!(target_os = "macos")),
+        mac,
+        formatted,
         successor: use_signal(|| None),
     }
 }
@@ -114,26 +134,27 @@ impl ShortcutsState {
 
     /// `label` for a tooltip, with the key of `command` when it has one
     pub fn tip(self, label: &str, command: Command) -> String {
-        self.keymap.read().chord(command).map_or_else(
-            || label.to_owned(),
-            |chord| format!("{label} ({})", chord.label((self.mac)())),
-        )
+        self.formatted
+            .read()
+            .get(command.index())
+            .and_then(|(key, _)| key.as_deref())
+            .map_or_else(|| label.to_owned(), |key| format!("{label} ({key})"))
     }
 
     /// The key of `command` as a menu row shows it
     pub fn key(self, command: Command) -> Option<String> {
-        self.keymap
+        self.formatted
             .read()
-            .chord(command)
-            .map(|chord| chord.label((self.mac)()))
+            .get(command.index())
+            .and_then(|(key, _)| key.clone())
     }
 
     /// The key of `command` for `aria-keyshortcuts`
     pub fn aria(self, command: Command) -> Option<String> {
-        self.keymap
+        self.formatted
             .read()
-            .chord(command)
-            .map(|chord| chord.aria((self.mac)()))
+            .get(command.index())
+            .and_then(|(_, aria)| aria.clone())
     }
 
     /// Hands a request for item `id` the item to focus once it goes through,

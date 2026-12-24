@@ -21,9 +21,22 @@ const LIST_ID: &str = "attention-list";
 #[component]
 pub fn AttentionSplit() -> Element {
     let state = use_context::<AppState>();
-    let requests = state.attention.shown.read();
-    let selected = state.attention.selected.read();
-    if requests.is_empty() {
+    let grouped = use_memo(move || {
+        let requests = state.attention.shown.read();
+        Group::ALL
+            .into_iter()
+            .filter_map(|group| {
+                let found = requests
+                    .iter()
+                    .filter(|request| request.kind.group() == group)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                (!found.is_empty()).then_some((group, found))
+            })
+            .collect::<Vec<_>>()
+    });
+    let grouped = grouped.read();
+    if grouped.is_empty() {
         let empty = if (state.unread_only)() {
             "Nothing unread."
         } else {
@@ -35,29 +48,20 @@ pub fn AttentionSplit() -> Element {
     }
     let reading = (state.attention.reading)();
     let now = Timestamp::now();
-    let groups = Group::ALL.into_iter().filter_map(|group| {
-        let found = requests
-            .iter()
-            .filter(|request| request.kind.group() == group)
-            .cloned()
-            .collect::<Vec<_>>();
-        (!found.is_empty()).then_some((group, found))
-    });
     rsx! {
         div { class: "attention-split", "data-reading": reading.then_some(""),
             div { id: LIST_ID, class: "attention-list",
-                for (group, found) in groups {
+                for (group, found) in grouped.iter() {
                     section { key: "{group.title()}", aria_label: group.title(),
                         h2 { class: "attention-group",
                             "{group.title()}"
                             span { class: "nav-count", "{found.len()}" }
                         }
-                        for request in found {
+                        for request in found.iter() {
                             RequestRow {
                                 key: "{request.id}",
-                                current: selected.as_ref() == Some(&request.id),
                                 age: time::age(request.at, now),
-                                request,
+                                request: request.clone(),
                             }
                         }
                     }
@@ -83,8 +87,12 @@ pub fn AttentionSplit() -> Element {
 
 /// One request: who asks or what to do, where, and what they wrote.
 #[component]
-fn RequestRow(request: Request, current: bool, age: String) -> Element {
+fn RequestRow(request: Request, age: String) -> Element {
     let state = use_context::<AppState>();
+    let selected_id = request.id.clone();
+    let current =
+        use_memo(move || state.attention.selected.read().as_deref() == Some(selected_id.as_str()))(
+        );
     let Request {
         id,
         kind,

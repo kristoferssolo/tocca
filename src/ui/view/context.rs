@@ -7,7 +7,10 @@ use crate::{
     },
     ui::view::reading::unanswered,
 };
-use std::mem::{Discriminant, discriminant};
+use std::{
+    borrow::Cow,
+    mem::{Discriminant, discriminant},
+};
 
 /// The kinds of context a work item row shows one icon for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +83,7 @@ pub struct RowIcon {
     pub icon: ContextIcon,
     /// Some context of this kind is the user's move.
     pub mine: bool,
-    pub label: String,
+    pub label: Cow<'static, str>,
 }
 
 /// One icon per kind of context, in thread order. Several pull requests share
@@ -120,10 +123,10 @@ fn row_icon(context: &ThreadContext, mine: bool) -> RowIcon {
 
 /// A context's status: the one the user set, else [`status`].
 #[must_use]
-pub(super) fn context_status(context: &ThreadContext) -> String {
+pub(super) fn context_status(context: &ThreadContext) -> Cow<'static, str> {
     context.manual.map_or_else(
         || status(&context.context),
-        |manual| status_label(manual).to_owned(),
+        |manual| Cow::Borrowed(status_label(manual)),
     )
 }
 
@@ -192,29 +195,29 @@ impl QuickDone {
 
 /// The muted status beside a context's name.
 #[must_use]
-pub fn status(context: &Context) -> String {
+pub fn status(context: &Context) -> Cow<'static, str> {
     match context {
-        Context::Ticket(ticket) => ticket.status.clone(),
+        Context::Ticket(ticket) => Cow::Owned(ticket.status.clone()),
         Context::PullRequest(pr) => pull_request_status(pr),
         Context::Slack(slack) => match slack.kind {
-            ChannelKind::DirectMessage => "Direct message".to_owned(),
-            ChannelKind::Group => "Group".to_owned(),
+            ChannelKind::DirectMessage => Cow::Borrowed("Direct message"),
+            ChannelKind::Group => Cow::Borrowed("Group"),
             ChannelKind::Channel => match unanswered(slack).len() {
-                0 => "Answered".to_owned(),
-                1 => "1 unanswered".to_owned(),
-                count => format!("{count} unanswered"),
+                0 => Cow::Borrowed("Answered"),
+                1 => Cow::Borrowed("1 unanswered"),
+                count => Cow::Owned(format!("{count} unanswered")),
             },
         },
-        Context::Note(_) => "Note".to_owned(),
+        Context::Note(_) => Cow::Borrowed("Note"),
     }
 }
 
-fn pull_request_status(pr: &PullRequest) -> String {
+fn pull_request_status(pr: &PullRequest) -> Cow<'static, str> {
     let state = match pr.state {
         PrState::Draft => "Draft",
         PrState::Open => "Open",
-        PrState::Merged => return "Merged".to_owned(),
-        PrState::Closed => return "Closed".to_owned(),
+        PrState::Merged => return Cow::Borrowed("Merged"),
+        PrState::Closed => return Cow::Borrowed("Closed"),
     };
     let detail = match (pr.role, pr.review, pr.checks) {
         (PrRole::Reviewer { requested: true }, _, _) => "review requested",
@@ -223,9 +226,9 @@ fn pull_request_status(pr: &PullRequest) -> String {
         (_, ReviewDecision::Approved, _) => "approved",
         (_, _, Checks::Pending) => "checks running",
         (_, _, Checks::Passing) => "checks passed",
-        (_, _, Checks::None) => return state.to_owned(),
+        (_, _, Checks::None) => return Cow::Borrowed(state),
     };
-    format!("{state}, {detail}")
+    Cow::Owned(format!("{state}, {detail}"))
 }
 
 /// The one-click fix offered for `context`, if any.
@@ -277,20 +280,20 @@ pub fn action_label(action: &Action) -> String {
 /// The short key beside a work item's title: its ticket key, else the number
 /// of its first pull request.
 #[must_use]
-pub fn key(thread: &Thread) -> Option<String> {
+pub fn key(thread: &Thread) -> Option<Cow<'_, str>> {
     let contexts = || thread.contexts.iter().map(|context| &context.context);
     contexts()
         .find_map(|context| match context {
-            Context::Ticket(ticket) => Some(ticket.key.to_string()),
+            Context::Ticket(ticket) => Some(Cow::Borrowed(ticket.key.as_str())),
             Context::PullRequest(PullRequest { ticket, .. })
             | Context::Slack(SlackThread { ticket, .. }) => {
-                ticket.as_ref().map(ToString::to_string)
+                ticket.as_ref().map(|key| Cow::Borrowed(key.as_str()))
             }
             Context::Note(_) => None,
         })
         .or_else(|| {
             contexts().find_map(|context| match context {
-                Context::PullRequest(pr) => Some(format!("#{}", pr.number)),
+                Context::PullRequest(pr) => Some(Cow::Owned(format!("#{}", pr.number))),
                 _ => None,
             })
         })

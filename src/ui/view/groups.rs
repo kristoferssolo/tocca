@@ -40,7 +40,28 @@ pub struct Groups {
 impl Groups {
     #[must_use]
     pub fn of(threads: &[Arc<Thread>]) -> Self {
-        let mut groups = Self::default();
+        let mut inbox_cap = 0_usize;
+        let mut todo_cap = 0_usize;
+        let mut waiting_cap = 0_usize;
+        let mut snoozed_cap = 0_usize;
+        let mut settled_cap = 0_usize;
+        for thread in threads {
+            match thread.state {
+                ThreadState::Inbox => inbox_cap = inbox_cap.saturating_add(1),
+                ThreadState::Todo => todo_cap = todo_cap.saturating_add(1),
+                ThreadState::Waiting => waiting_cap = waiting_cap.saturating_add(1),
+                ThreadState::Snoozed { .. } => snoozed_cap = snoozed_cap.saturating_add(1),
+                ThreadState::Settled { .. } => settled_cap = settled_cap.saturating_add(1),
+            }
+        }
+        let mut groups = Self {
+            inbox: Vec::with_capacity(inbox_cap),
+            todo: Vec::with_capacity(todo_cap),
+            waiting: Vec::with_capacity(waiting_cap),
+            snoozed: Vec::with_capacity(snoozed_cap),
+            settled: Vec::with_capacity(settled_cap),
+            ..Self::default()
+        };
         for thread in threads {
             let unread = is_unread(thread);
             let add = |list: &mut Vec<Arc<Thread>>, count: &mut usize| {

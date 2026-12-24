@@ -2,7 +2,7 @@
 //! item's details, blockers, linked work, and replies.
 
 use crate::{
-    domain::Thread,
+    domain::{Context, Thread, ThreadId},
     ui::{
         AppState,
         icons::{Glyph, Icon},
@@ -79,8 +79,9 @@ pub fn Rail() -> Element {
 fn Activity() -> Element {
     let state = use_context::<AppState>();
     let entries = use_memo(move || navigator::recent_activity(&state.threads.read()));
+    let snoozed = use_memo(move || state.groups.read().snoozed.clone());
     let now = Timestamp::now();
-    let wake_ups = navigator::wake_ups(&state.groups.read().snoozed, now, &TimeZone::system());
+    let wake_ups = navigator::wake_ups(&snoozed.read(), now, &TimeZone::system());
     rsx! {
         if entries.read().is_empty() {
             p { class: "py-2 text-xs text-muted", "No recent replies." }
@@ -88,7 +89,11 @@ fn Activity() -> Element {
         ul {
             for entry in entries.read().iter() {
                 li { key: "{entry.thread}-{entry.tab}",
-                    EntryButton { entry: entry.clone(), current: false, now }
+                    EntryButton {
+                        age: entry.at.map(|at| time::age(at, now)),
+                        entry: entry.clone(),
+                        current: false,
+                    }
                 }
             }
         }
@@ -118,7 +123,7 @@ fn Activity() -> Element {
 
 /// A line that opens a tab of an item in the outline.
 #[component]
-fn EntryButton(entry: Entry, current: bool, now: Timestamp) -> Element {
+fn EntryButton(entry: Entry, current: bool, age: Option<String>) -> Element {
     let state = use_context::<AppState>();
     let Entry {
         thread,
@@ -126,10 +131,9 @@ fn EntryButton(entry: Entry, current: bool, now: Timestamp) -> Element {
         icon,
         title,
         detail,
-        at,
         unread,
+        ..
     } = entry;
-    let age = at.map(|at| time::age(at, now));
     rsx! {
         button {
             r#type: "button",
@@ -163,8 +167,29 @@ fn EntryButton(entry: Entry, current: bool, now: Timestamp) -> Element {
 /// replies, each opening its place in the outline. Sections without
 /// anything to show are left out. Showing it marks nothing read.
 #[component]
-fn ItemDetails(thread: Arc<Thread>) -> Element {
+fn ItemDetails(thread: ReadSignal<Arc<Thread>>) -> Element {
     let state = use_context::<AppState>();
+    let existing_blockers = use_memo(move || {
+        let thread = thread.read();
+        let mut ids = Vec::new();
+        for context in &thread.contexts {
+            if let Context::Ticket(ticket) = &context.context {
+                for link in ticket.unresolved_blockers() {
+                    let own = ThreadId::for_ticket(&link.other.key);
+                    if own != thread.id && !ids.contains(&own) {
+                        ids.push(own);
+                    }
+                }
+            }
+        }
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let threads = state.threads.read();
+        ids.retain(|id| threads.iter().any(|other| other.id == *id));
+        ids
+    });
+    let thread = thread.read();
     let chosen_for = thread.id.clone();
     let chosen = use_memo(move || state.tabs.read().get(&chosen_for).cloned())();
     let order_for = thread.id.clone();
@@ -176,6 +201,7 @@ fn ItemDetails(thread: Arc<Thread>) -> Element {
         .get(view::active_tab(&thread, &tabs, chosen.as_deref(), listed))
         .map(|tab| tab.key.clone());
     let now = Timestamp::now();
+    let existing = existing_blockers.read();
     let Details {
         facts,
         blockers,
@@ -185,7 +211,7 @@ fn ItemDetails(thread: Arc<Thread>) -> Element {
         &thread,
         &tabs,
         current.as_deref(),
-        |id| state.threads.read().iter().any(|other| other.id == *id),
+        |id| existing.contains(id),
         now,
         &TimeZone::system(),
     );
@@ -240,9 +266,9 @@ fn ItemDetails(thread: Arc<Thread>) -> Element {
                 for link in linked {
                     li { key: "{link.entry.tab}",
                         EntryButton {
+                            age: link.entry.at.map(|at| time::age(at, now)),
                             entry: link.entry,
                             current: link.current,
-                            now,
                         }
                         if !link.facts.is_empty() {
                             dl { class: "rail-facts pr-1.5 pl-7",
@@ -260,7 +286,11 @@ fn ItemDetails(thread: Arc<Thread>) -> Element {
             ul {
                 for (index, reply) in replies.into_iter().enumerate() {
                     li { key: "{index}", class: "rail-reply",
-                        EntryButton { entry: reply, current: false, now }
+                        EntryButton {
+                            age: reply.at.map(|at| time::age(at, now)),
+                            entry: reply,
+                            current: false,
+                        }
                     }
                 }
             }

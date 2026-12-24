@@ -153,13 +153,20 @@ fn use_visible(
     settled_shown: Signal<usize>,
 ) -> Memo<HashSet<ThreadId>> {
     use_memo(move || {
-        navigator::visible_ids(
-            &groups.read(),
-            &listed.read(),
-            shelves.read().as_ref(),
-            query.read().is_some(),
-            settled_shown(),
-        )
+        let searching = query.read().is_some();
+        let shelves = shelves.read();
+        let Some(open) = shelves
+            .as_ref()
+            .filter(|open| !searching && !open.is_empty())
+        else {
+            return listed.read().clone();
+        };
+        let settled = if open.contains(&Shelf::Settled) {
+            settled_shown()
+        } else {
+            0
+        };
+        navigator::visible_ids(&groups.read(), &listed.read(), Some(open), false, settled)
     })
 }
 

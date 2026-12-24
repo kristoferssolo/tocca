@@ -21,9 +21,9 @@ pub use crate::ui::view::{
     },
     groups::{Groups, Section, Shelf},
     reading::{
-        Dwell, HandUnread, READ_DWELL_MS, first_unread, folded_len, is_unread, latest_activity,
-        mention_parts, open_review, readable_keys, review_preview, review_title, single_review,
-        slack_history, starts_group, unanswered, unread_activity, unread_count,
+        Dwell, HandUnread, READ_DWELL_MS, after_mine, first_unread, folded_len, is_unread,
+        latest_activity, mention_parts, open_review, readable_keys, review_preview, review_title,
+        single_review, slack_history, starts_group, unanswered, unread_activity, unread_count,
     },
     relations::{
         LinkForm, MoveTarget, RelationChoice, RelationRow, TicketForm, can_link_added,
@@ -31,7 +31,7 @@ pub use crate::ui::view::{
     },
     search::SearchQuery,
     step::{StartKind, next_step, start_kind},
-    tabs::{Tab, active_tab, move_tab, order_tabs, step_tab, tabs},
+    tabs::{Tab, active_tab, move_tab, order_tabs, step_tab, tab_readable_keys, tabs},
 };
 
 #[cfg(test)]

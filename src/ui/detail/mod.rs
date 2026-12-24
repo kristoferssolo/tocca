@@ -107,7 +107,7 @@ pub fn ContextPanel(
                 place: view::place(context),
                 url: view::context_url(context).map(ToOwned::to_owned),
                 context_key: context_key.clone(),
-                status: view::status(context),
+                status: view::status(context).into_owned(),
                 manual: thread_context.manual,
                 done: thread_context.turn == Turn::Done,
                 actions,

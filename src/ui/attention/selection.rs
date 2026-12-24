@@ -242,26 +242,50 @@ impl AppState {
         }
     }
 
-    /// Prepares the selection for a sync that leaves `threads`. Once the
-    /// selected request is gone its neighbor takes over, with the keyboard
-    /// focus if it was there, and a narrow window goes back to the list.
-    pub fn keep_request(self, threads: &[Arc<Thread>]) {
+    /// Whether Needs attention is on screen right now, without subscribing.
+    fn attends_now(self) -> bool {
+        *self.section.peek() == Section::Attention
+            && self
+                .query
+                .peek()
+                .as_deref()
+                .is_none_or(|query| query.trim().is_empty())
+    }
+
+    /// Prepares and reconciles Needs attention selection around an inbox
+    /// update. Once the selected request is gone its neighbor takes over, with
+    /// the keyboard focus if it was there, and a narrow window goes back to
+    /// the list.
+    pub fn on_inbox_update(self, apply: impl FnOnce()) {
+        if !self.attends_now() {
+            apply();
+            return;
+        }
         self.attention.keep_choice();
         let choice = self.attention.choice.peek().clone();
-        let Some(selected) = choice.id.as_ref().filter(|_| self.attends()) else {
+        apply();
+        let Some(selected) = choice.id.as_ref() else {
             return;
         };
-        let requests = requests::requests(threads);
-        if requests.iter().any(|request| request.id == *selected) {
+        // Propagate the memo chain (inbox -> threads -> requests -> shown -> selected)
+        // in order so each memo recomputes once and caches the result for render.
+        let _ = self.threads.read();
+        if self
+            .attention
+            .requests
+            .read()
+            .iter()
+            .any(|request| request.id == *selected)
+        {
             return;
         }
         let mut reading = self.attention.reading;
         if *reading.peek() {
             reading.set(false);
         }
-        let shown = listed(&requests, *self.unread_only.peek(), &choice);
-        if let Some(next) = choice.resolve_or_first(&shown) {
-            send_eval(FOCUS_IF_LOST_SCRIPT, (selected.clone(), row_id(&next)));
+        let _ = self.attention.shown.read();
+        if let Some(next) = self.attention.selected.read().as_deref() {
+            send_eval(FOCUS_IF_LOST_SCRIPT, (selected.clone(), row_id(next)));
         }
     }
 }
@@ -366,7 +390,10 @@ mod tests {
             .collect::<Vec<_>>();
         screen.after(|state| {
             state.select_request(&id);
-            state.keep_request(&threads);
+            let mut next = state.inbox.peek().clone();
+            next.revision = next.revision.saturating_add(1);
+            next.threads = threads.into();
+            state.receive(next);
         });
         assert_some_eq!(screen.selected(), ELZA);
     }

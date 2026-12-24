@@ -22,14 +22,15 @@ use std::sync::Arc;
 #[component]
 pub(super) fn Description(
     #[props(default)] review: bool,
-    text: String,
+    text: ReadSignal<String>,
     fold_key: String,
     #[props(default)] attachments: Arc<[Attachment]>,
 ) -> Element {
     let state = use_context::<AppState>();
     let unfolded_key = fold_key.clone();
     let unfolded = use_memo(move || state.unfolded.read().contains(&unfolded_key))();
-    let mut blocks = mrkdwn::parse(&text);
+    let parsed = use_memo(move || mrkdwn::parse(&text.read()));
+    let mut blocks = parsed.read().clone();
     if blocks.is_empty() {
         return rsx! {};
     }
@@ -248,7 +249,7 @@ pub(super) fn SlackConversation(slack: SlackThread, unread_since: Option<Timesta
 /// lines until the user unfolds it.
 #[component]
 fn MessageRow(
-    message: Message,
+    message: ReadSignal<Message>,
     age: Option<String>,
     rule: bool,
     fold_key: ReadSignal<Option<String>>,
@@ -261,12 +262,14 @@ fn MessageRow(
             .as_ref()
             .is_none_or(|key| state.unfolded.read().contains(key))
     })();
+    let parsed = use_memo(move || mrkdwn::parse(&message.read().text));
+    let message = message.read();
     let author = if message.from_me {
         "You"
     } else {
         &message.author.name
     };
-    let mut blocks = mrkdwn::parse(&message.text);
+    let mut blocks = parsed.read().clone();
     let fold_key = fold_key.read().clone();
     let folds = fold_key.as_ref().and_then(|_| view::folded_len(&blocks));
     if let (Some(len), false) = (folds, unfolded) {
