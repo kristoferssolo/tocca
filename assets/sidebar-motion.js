@@ -36,6 +36,10 @@
  *
  * A MutationObserver runs the update in the microtask after Dioxus applies an
  * edit batch, so the new layout is never painted before its animation starts.
+ *
+ * A `.fold` that opens or closes moves rows with a CSS transition instead, so
+ * the recorded layout follows it frame by frame. Otherwise the next update
+ * would slide rows from where they were before the fold moved them.
  */
 (() => {
   const motionTiming = { duration: 150, easing: "ease-out" };
@@ -165,8 +169,8 @@
       /** Reads the rows' new layout. `null` when the list is not rendered. */
       measure() {
         // A hidden list reports zero offsets, which would make the first pass after it shows
-        // animate every row.
-        if (parent.getClientRects().length === 0) {
+        // animate every row. A list in a closed fold has offsets, but no row to see move.
+        if (parent.getClientRects().length === 0 || getComputedStyle(parent).visibility === "hidden") {
           suspend();
           return null;
         }
@@ -281,6 +285,14 @@
         if (scroller !== null) scrollTop = nextScrollTop;
       },
 
+      /** Records the layout as it is, leaving running animations alone. */
+      record() {
+        const plan = this.measure();
+        if (plan === null) return;
+        positions = plan.next;
+        scrollTop = plan.nextScrollTop;
+      },
+
       dispose() {
         suspend();
         scroller?.removeEventListener("scroll", trackScroll);
@@ -312,6 +324,15 @@
     const shouldAnimate = animate && !reducedMotion.matches && fadeCount <= MAX_FADED_ROWS_PER_UPDATE;
     for (const [motion, plan] of plans) motion.apply(plan, shouldAnimate);
   }
+
+  const isFold = (animation) =>
+    animation instanceof CSSTransition && animation.transitionProperty === "grid-template-rows";
+  let foldFrame = 0;
+  const trackFolds = () => {
+    foldFrame = 0;
+    for (const motion of lists.values()) motion.record();
+    if (document.getAnimations().some(isFold)) foldFrame = requestAnimationFrame(trackFolds);
+  };
 
   const allGhosts = (nodes) => {
     for (const node of nodes) {
@@ -348,6 +369,9 @@
       }
       if (relevant) update(animate);
     }).observe(document.body, { childList: true, subtree: true });
+    document.addEventListener("transitionrun", (event) => {
+      if (event.propertyName === "grid-template-rows" && foldFrame === 0) trackFolds();
+    });
     // A resize can rewrap rows; record the new layout without animating it.
     let resizeFrame = 0;
     window.addEventListener(

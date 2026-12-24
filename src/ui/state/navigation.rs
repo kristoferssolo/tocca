@@ -7,6 +7,7 @@ use crate::{
         attention::selection::row_id,
         navigator::{self, RailView, Side},
         reveal, save_storage, shortcuts,
+        sidebars::LISTS_ID,
         state::{AppState, Menu},
         view::{SearchQuery, Section, Shelf},
     },
@@ -191,7 +192,7 @@ impl AppState {
     }
 
     /// Unfolds or folds the other lists in the left sidebar and remembers it,
-    /// once the sidebars load.
+    /// once the sidebars load. Unfolded lists scroll into view.
     pub(in crate::ui) fn toggle_lists(mut self) {
         let Some(mut panels) = *self.panels.peek() else {
             return;
@@ -199,6 +200,9 @@ impl AppState {
         panels.lists = !panels.lists;
         self.panels.set(Some(panels));
         save_storage(PANELS_KEY, panels);
+        if panels.lists {
+            reveal(LISTS_ID.to_owned());
+        }
     }
 
     /// Opens the sidebar `side` over the outline in a narrow window, or
@@ -266,10 +270,10 @@ impl AppState {
         self.set_shelf(which, !self.shelf_open(which));
     }
 
-    /// Opens or closes shelf `which`, which starts Settled over at its first
-    /// page.
+    /// Opens or closes shelf `which`. Settled opens at its first page; it
+    /// keeps its rows while it closes, as they still show until it has.
     pub(in crate::ui) fn press_shelf(mut self, which: Shelf) {
-        if which == Shelf::Settled && self.shelf_open(which) {
+        if which == Shelf::Settled && !self.shelf_open(which) {
             self.settled_shown.set(navigator::SETTLED_FIRST);
         }
         self.toggle_shelf(which);

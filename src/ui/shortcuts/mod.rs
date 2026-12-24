@@ -30,13 +30,16 @@ const LISTEN_SCRIPT: &str = concat!(include_str!("shortcuts.js"), "\nawait liste
 /// Focuses the element whose id it receives once it renders, scrolling only
 /// as far as it needs. With an item as well, it leaves the focus alone once
 /// the user has moved it elsewhere from that item.
-const FOCUS_SCRIPT: &str = "const [id, from] = await dioxus.recv(); \
+const FOCUS_SCRIPT: &str = concat!(
+    include_str!("../reveal.js"),
+    "const [id, from] = await dioxus.recv(); \
     const moved = () => { const active = document.activeElement; \
     return from !== null && active !== null && active !== document.body && active.closest('[data-item]')?.dataset.item !== from; }; \
     const focus = (tries) => { if (moved()) return; const element = document.getElementById(id); \
-    if (element) { element.focus({ preventScroll: true, focusVisible: true }); element.scrollIntoView({ block: 'nearest' }); } \
+    if (element) { element.focus({ preventScroll: true, focusVisible: true }); reveal(element); } \
     else if (tries > 0) requestAnimationFrame(() => focus(tries - 1)); }; \
-    requestAnimationFrame(() => focus(10)); return true;";
+    requestAnimationFrame(() => focus(10)); return true;"
+);
 
 /// Focuses the element with id `id` once it renders, even if the caller
 /// disappears in that render.

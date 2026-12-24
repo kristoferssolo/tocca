@@ -1,5 +1,5 @@
-//! The list of work in the left sidebar: the user's moves, one row per work
-//! item whose steps unfold under it, then the items on each shelf.
+//! The work in the left sidebar: the user's moves, one row per work item whose
+//! steps unfold under it, and the items on each shelf.
 
 use crate::{
     domain::{Thread, ThreadId},
@@ -14,6 +14,7 @@ use crate::{
         navigator::SETTLED_PAGE,
         outline::is_marked,
         shortcuts::keymap::Command,
+        sidebars::Fold,
         snooze::{MenuKind, SnoozeMenu},
         time,
         view::{self, ContextIcon, Shelf},
@@ -21,10 +22,11 @@ use crate::{
 };
 use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
+/// The items that are the user's move
 #[component]
-pub(super) fn WorkList() -> Element {
+pub(super) fn Moves() -> Element {
     let state = use_context::<AppState>();
     let items = state.attention.items.read();
     let unread_only = (state.unread_only)();
@@ -82,6 +84,13 @@ pub(super) fn WorkList() -> Element {
                 }
             }
         }
+    }
+}
+
+/// The items that are not the user's move, by shelf
+#[component]
+pub(super) fn Shelves() -> Element {
+    rsx! {
         for shelf in Shelf::ALL {
             ShelfSection { key: "{shelf.key()}", shelf }
         }
@@ -124,11 +133,7 @@ fn MoveRow(item: Item, age: String) -> Element {
     let request = current
         .clone()
         .or_else(|| item.steps.first().map(|step| step.id.clone()));
-    let finished = if shown {
-        state.attention.finished(&id)
-    } else {
-        Vec::new()
-    };
+    let finished = use_finished(&id, shown);
     let now = Timestamp::now();
     rsx! {
         li {
@@ -138,27 +143,33 @@ fn MoveRow(item: Item, age: String) -> Element {
             "data-shown": shown.then_some(""),
             RowBar {
                 thread: Arc::clone(&item.thread),
+                unfolded: true,
                 shown,
                 tint,
                 glyph,
                 aside,
                 dim: false,
             }
-            if shown && !(item.steps.is_empty() && finished.is_empty()) {
-                ul { class: "side-steps", aria_label: "Steps",
-                    for (step, label) in finished {
-                        li { key: "{step}", class: "side-step side-step-done",
-                            Icon { glyph: Glyph::Check }
-                            span { class: "sr-only", "Finished: " }
-                            span { class: "truncate", "{label}" }
+            if !(item.steps.is_empty() && finished.is_empty()) {
+                Fold { open: shown,
+                    ul { class: "side-steps", aria_label: "Steps",
+                        for (step, label) in finished {
+                            li {
+                                key: "{step}",
+                                class: "side-step side-step-done",
+                                Icon { glyph: Glyph::Check }
+                                span { class: "sr-only", "Finished: " }
+                                span { class: "truncate", "{label}" }
+                            }
                         }
-                    }
-                    for step in item.steps.iter() {
-                        li { key: "{step.id}",
-                            StepRow {
-                                current: current.as_ref() == Some(&step.id),
-                                age: time::age(step.at, now),
-                                step: step.clone(),
+                        for step in item.steps.iter() {
+                            li { key: "{step.id}",
+                                StepRow {
+                                    shown,
+                                    current: current.as_ref() == Some(&step.id),
+                                    age: time::age(step.at, now),
+                                    step: step.clone(),
+                                }
                             }
                         }
                     }
@@ -168,8 +179,10 @@ fn MoveRow(item: Item, age: String) -> Element {
     }
 }
 
+/// A step of an item, which has its id only while the item is `shown`: the
+/// scripts that focus a row wait for its id, and a folded one takes no focus.
 #[component]
-fn StepRow(step: Request, current: bool, age: String) -> Element {
+fn StepRow(step: Request, shown: bool, current: bool, age: String) -> Element {
     let state = use_context::<AppState>();
     let label = step.label();
     let Request {
@@ -183,16 +196,13 @@ fn StepRow(step: Request, current: bool, age: String) -> Element {
     rsx! {
         button {
             r#type: "button",
-            id: step_id(&id),
+            id: shown.then(|| step_id(&id)),
             class: "side-step",
             "data-request": "{id}",
             aria_current: current.then_some("step"),
-            onclick: {
-                let id = id.clone();
-                move |_| {
-                    state.select_request(&id);
-                    state.close_drawer();
-                }
+            onclick: move |_| {
+                state.select_request(&id);
+                state.close_drawer();
             },
             oncontextmenu: move |event| {
                 event.prevent_default();
@@ -215,6 +225,17 @@ fn StepRow(step: Request, current: bool, age: String) -> Element {
     }
 }
 
+/// The finished steps of item `id` while it is `shown`, and from then on the
+/// last ones it had, so that they fold away with its other steps.
+fn use_finished(id: &ThreadId, shown: bool) -> Vec<(String, String)> {
+    let state = use_context::<AppState>();
+    let last = use_hook(|| Rc::new(RefCell::new(Vec::new())));
+    if shown {
+        last.replace(state.attention.finished(id));
+    }
+    last.borrow().clone()
+}
+
 /// Whether the main pane shows item `id`
 fn use_shown(id: &ThreadId) -> bool {
     let state = use_context::<AppState>();
@@ -223,10 +244,12 @@ fn use_shown(id: &ThreadId) -> bool {
 }
 
 /// An item's line: its title, with `aside` at the end until hovering or
-/// focusing the line swaps it for the ways to put the item away.
+/// focusing the line swaps it for the ways to put the item away. It has its id
+/// only while `unfolded`, as [`StepRow`] does.
 #[component]
 fn RowBar(
     thread: Arc<Thread>,
+    unfolded: bool,
     shown: bool,
     tint: &'static str,
     glyph: Glyph,
@@ -241,7 +264,7 @@ fn RowBar(
         div { class: "side-bar",
             button {
                 r#type: "button",
-                id: row_id(&id),
+                id: unfolded.then(|| row_id(&id)),
                 class: "side-hit",
                 class: if dim { "side-dim" },
                 aria_current: shown.then_some("true"),
@@ -353,13 +376,14 @@ fn ShelfSection(shelf: Shelf) -> Element {
                     }
                 }
             }
-            if open {
+            Fold { open,
                 ul {
                     class: "relative",
                     "data-motion-list": "shelf-{shelf.key()}",
                     for thread in threads.iter().take(limit) {
                         ShelfRow {
                             key: "{thread.id}",
+                            unfolded: open,
                             aside: shelf_aside(thread, shelf, now, &zone),
                             thread: Arc::clone(thread),
                         }
@@ -391,7 +415,7 @@ fn shelf_aside(thread: &Thread, shelf: Shelf, now: Timestamp, zone: &TimeZone) -
 }
 
 #[component]
-fn ShelfRow(thread: Arc<Thread>, aside: String) -> Element {
+fn ShelfRow(thread: Arc<Thread>, unfolded: bool, aside: String) -> Element {
     let shown = use_shown(&thread.id);
     let (tint, glyph) = thread_icon(&thread).map_or(("text-muted", Glyph::List), |icon| {
         (icon.app_class(), icon.into())
@@ -403,6 +427,7 @@ fn ShelfRow(thread: Arc<Thread>, aside: String) -> Element {
             "data-shown": shown.then_some(""),
             RowBar {
                 thread: Arc::clone(&thread),
+                unfolded,
                 shown,
                 tint,
                 glyph,

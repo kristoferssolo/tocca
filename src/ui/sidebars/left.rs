@@ -1,6 +1,6 @@
-//! The left sidebar (navigator): search, the pins, the list of work, the other
-//! lists behind a fold, and at the foot Settings, the standup, a new note,
-//! and the sync status.
+//! The left sidebar (navigator): search, the pins, the user's moves, then at
+//! the bottom the shelves and the other lists, which fold, and at the foot
+//! Settings, the standup, a new note, and the sync status.
 
 use crate::{
     domain::Thread,
@@ -10,7 +10,10 @@ use crate::{
         navigator::{self, Side},
         send_eval,
         shortcuts::keymap::Command,
-        sidebars::{Panel, use_panel_shown, work::WorkList},
+        sidebars::{
+            Fold, Panel, use_panel_shown,
+            work::{Moves, Shelves},
+        },
         view::{self, Section},
     },
 };
@@ -20,6 +23,9 @@ use std::sync::Arc;
 
 /// The navigator's search field
 pub const SEARCH_FIELD_ID: &str = "navigator-search";
+
+/// The section that folds the other lists
+pub const LISTS_ID: &str = "navigator-lists";
 
 /// Takes the keyboard focus off the field with the id it receives
 const BLUR_SCRIPT: &str =
@@ -49,8 +55,11 @@ pub fn Navigator() -> Element {
                 "data-side": "",
                 "data-motion-scroll": "",
                 Pins {}
-                WorkList {}
-                Lists {}
+                Moves {}
+                div { class: "side-folds",
+                    Shelves {}
+                    Lists {}
+                }
             }
             Foot {}
         }
@@ -103,7 +112,7 @@ fn Lists() -> Element {
     let searching = use_memo(move || state.active_query.read().is_some())();
     let section = (state.section)();
     rsx! {
-        section { aria_label: "Lists",
+        section { id: LISTS_ID, aria_label: "Lists",
             h2 {
                 button {
                     r#type: "button",
@@ -116,7 +125,7 @@ fn Lists() -> Element {
                     }
                 }
             }
-            if open {
+            Fold { open,
                 div { class: "px-1.5",
                     for ((which, glyph), (count, new_count)) in LISTS.into_iter().zip(counts) {
                         NavItem {
