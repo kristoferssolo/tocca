@@ -23,6 +23,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 const LISTEN_SCRIPT: &str = concat!(include_str!("shortcuts.js"), "\nawait listen(dioxus);");
 
@@ -86,9 +87,9 @@ enum Editing {
     },
 }
 
-/// Preformatted `(label, aria)` strings for [`Command::ALL`], recomputed only
-/// when the keymap or platform changes.
-type FormattedBindings = Vec<(Option<String>, Option<String>)>;
+/// Preformatted `(label, aria)` strings for every command with a key,
+/// recomputed only when the keymap or platform changes.
+type FormattedBindings = BTreeMap<Command, (String, String)>;
 
 /// The keyboard shortcuts' state
 #[derive(Clone, Copy)]
@@ -107,15 +108,11 @@ pub fn use_shortcuts_state() -> ShortcutsState {
     let keymap = use_signal(Keymap::default);
     let mac = use_signal(|| cfg!(target_os = "macos"));
     let formatted = use_memo(move || {
-        let keymap = keymap.read();
         let mac = mac();
-        Command::ALL
-            .into_iter()
-            .map(|command| {
-                keymap.chord(command).map_or((None, None), |chord| {
-                    (Some(chord.label(mac)), Some(chord.aria(mac)))
-                })
-            })
+        keymap
+            .read()
+            .bound()
+            .map(|(chord, command)| (command, (chord.label(mac), chord.aria(mac))))
             .collect()
     });
     ShortcutsState {
@@ -136,25 +133,24 @@ impl ShortcutsState {
     pub fn tip(self, label: &str, command: Command) -> String {
         self.formatted
             .read()
-            .get(command.index())
-            .and_then(|(key, _)| key.as_deref())
-            .map_or_else(|| label.to_owned(), |key| format!("{label} ({key})"))
+            .get(&command)
+            .map_or_else(|| label.to_owned(), |(key, _)| format!("{label} ({key})"))
     }
 
     /// The key of `command` as a menu row shows it
     pub fn key(self, command: Command) -> Option<String> {
         self.formatted
             .read()
-            .get(command.index())
-            .and_then(|(key, _)| key.clone())
+            .get(&command)
+            .map(|(key, _)| key.clone())
     }
 
     /// The key of `command` for `aria-keyshortcuts`
     pub fn aria(self, command: Command) -> Option<String> {
         self.formatted
             .read()
-            .get(command.index())
-            .and_then(|(_, aria)| aria.clone())
+            .get(&command)
+            .map(|(_, aria)| aria.clone())
     }
 
     /// Hands a request for item `id` the item to focus once it goes through,

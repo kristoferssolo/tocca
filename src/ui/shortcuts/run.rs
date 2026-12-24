@@ -101,7 +101,24 @@ impl AppState {
             Command::CopyStandup => self.copy_standup(),
             Command::RedraftStandup => self.redraft_open_standup(),
             Command::CloseStandup => self.close_standup(),
-            _ => self.run_on_item(command, on),
+            Command::ToggleItem
+            | Command::NextTab
+            | Command::PreviousTab
+            | Command::Start
+            | Command::Settle
+            | Command::Snooze
+            | Command::Wait
+            | Command::Reopen
+            | Command::Pin
+            | Command::ToggleRead
+            | Command::TabDone
+            | Command::OpenInBrowser
+            | Command::AddNote => self.run_on_item(command, on),
+            // The match above has already run these.
+            Command::LeftSidebar
+            | Command::RightSidebar
+            | Command::Settings
+            | Command::Keybindings => {}
         }
     }
 

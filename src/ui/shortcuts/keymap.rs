@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fmt,
 };
+use strum::IntoEnumIterator;
 
 /// Modifiers in the order a chord spells them. `mod` is ⌘ on macOS and Ctrl
 /// elsewhere; `ctrl` is the Control key on macOS only.
@@ -220,7 +221,7 @@ impl Keymap {
     #[must_use]
     pub fn from_stored(stored: &HashMap<String, Option<String>>) -> Self {
         let mut keymap = Self::default();
-        for command in Command::ALL {
+        for command in Command::iter() {
             let name = serde_json::to_value(command).ok();
             let Some(key) = name
                 .as_ref()
@@ -276,8 +277,7 @@ impl Keymap {
     /// The action other than `command` that `chord` runs
     #[must_use]
     pub fn owner(&self, chord: &Chord, command: Command) -> Option<Command> {
-        Command::ALL
-            .into_iter()
+        Command::iter()
             .find(|other| *other != command && self.chord_str(*other) == Some(chord.0.as_str()))
     }
 
@@ -304,9 +304,7 @@ impl Keymap {
 
     /// Every key in use, with the action it runs
     pub fn bound(&self) -> impl Iterator<Item = (Chord, Command)> {
-        Command::ALL
-            .into_iter()
-            .filter_map(|command| Some((self.chord(command)?, command)))
+        Command::iter().filter_map(|command| Some((self.chord(command)?, command)))
     }
 
     /// Whether the keybindings search `query` finds `command`, by its name,
@@ -362,7 +360,7 @@ mod tests {
     #[test]
     fn default_keys_are_valid_free_and_distinct() {
         let mut seen = HashSet::new();
-        for command in Command::ALL {
+        for command in Command::iter() {
             let Some(key) = command.default_key() else {
                 continue;
             };
