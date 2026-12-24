@@ -1,6 +1,8 @@
 [package]
 name = "tocca"
 version = "0.2.0"
+description = "One inbox for the Jira tickets, GitHub pull requests, and Slack threads waiting on you"
+homepage = "https://github.com/kristoferssolo/tocca"
 authors = ["Kristofers Solo <dev@kristofers.xyz>"]
 edition = "2024"
 # Released as GitHub releases, never to crates.io
@@ -64,6 +66,10 @@ zeroize = { version = "1.9", optional = true }
 [target.'cfg(unix)'.dependencies]
 rpassword = { version = "7.5", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Only for its `vendored` feature; see `static-openssl`
+openssl-sys = { version = "0.9", features = ["vendored"], optional = true }
+
 [target.'cfg(windows)'.dependencies]
 keyring-core = { version = "1.1", optional = true }
 windows-native-keyring-store = { version = "1.1", default-features = false, optional = true }
@@ -78,6 +84,10 @@ desktop = ["dioxus/desktop", "server"]
 # The browser and mobile clients reach the server functions over HTTP.
 web = ["dioxus/fullstack", "dioxus/web"]
 mobile = ["dioxus/fullstack", "dioxus/mobile"]
+# Dioxus's development websocket links OpenSSL, whose library name differs
+# between distributions. `just package` builds it in, so one Linux binary runs
+# on all of them.
+static-openssl = ["dep:openssl-sys"]
 server = [
   "dioxus/fullstack",
   "dioxus/server",

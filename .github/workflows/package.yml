@@ -1,0 +1,102 @@
+name: Package
+on:
+  # release.yml publishes what this builds
+  workflow_call:
+  # A tag cannot be fixed once pushed, so changes to the packaging are built in
+  # the pull request
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/package.yml
+      - .github/workflows/release.yml
+      - Cargo.toml
+      - Dioxus.toml
+      - icons/**
+      - justfile
+      - mise.lock
+      - rust-toolchain.toml
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  SQLX_OFFLINE: "true"
+defaults:
+  run:
+    shell: bash
+jobs:
+  package:
+    name: package-${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest image, because the binary needs at least its glibc
+          - platform: linux
+            os: ubuntu-22.04
+          - platform: macos
+            os: macos-15
+          - platform: windows
+            os: windows-2025
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Install the Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Install tools from mise.toml
+        uses: jdx/mise-action@v5
+        with:
+          # mise.lock uses lockfile version 5, which needs mise 2026.12 or later
+          version: 2026.12.3
+          install_args: --locked cargo-binstall just cargo:dioxus-cli
+      - name: Install Linux build and test dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends \
+              libwebkit2gtk-4.1-dev libxdo-dev xvfb
+      - name: Package the app
+        run: just package
+      # Each check installs the package, starts the app without a config, and
+      # fails if it has exited ten seconds later.
+      - name: Start the packaged Linux app
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get install --yes --no-install-recommends ./target/package/tocca-linux-x64.deb
+          mkdir "$RUNNER_TEMP/tocca"
+          tar -xzf target/package/tocca-linux-x64.tar.gz -C "$RUNNER_TEMP/tocca"
+          for app in /usr/bin/tocca "$RUNNER_TEMP/tocca/bin/tocca"; do
+              xvfb-run --auto-servernum "$app" &
+              pid=$!
+              sleep 10
+              kill "$pid"
+              wait "$pid" || true
+          done
+      - name: Start the packaged macOS app
+        if: matrix.platform == 'macos'
+        run: |
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/tocca" target/package/tocca-macos-arm64.dmg
+          app="$RUNNER_TEMP/tocca/Tocca.app"
+          codesign --verify --deep --strict --verbose "$app"
+          "$app/Contents/MacOS/tocca" &
+          sleep 10
+          kill $!
+      - name: Start the packaged Windows app
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          Start-Process target/package/tocca-windows-x64-setup.exe -ArgumentList /S -Wait
+          $app = Start-Process "$env:LOCALAPPDATA\Programs\Tocca\tocca.exe" -PassThru
+          Start-Sleep -Seconds 10
+          Get-Content "$env:LOCALAPPDATA\tocca\logs\tocca.log"
+          if ($app.HasExited) { throw "tocca exited with code $($app.ExitCode)" }
+          Stop-Process $app
+      - name: Upload the packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.platform }}
+          path: target/package/*
+          if-no-files-found: error
+          # Already compressed
+          compression-level: 0
