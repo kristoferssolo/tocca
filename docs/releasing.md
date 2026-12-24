@@ -26,7 +26,7 @@ workflow run.
 | --------------------- | -------------------------------------------------------------- |
 | macOS (Apple silicon) | `tocca-macos-arm64.dmg`                                        |
 | Windows (x64)         | `tocca-windows-x64-setup.exe`, for the current user            |
-| Linux (x64)           | `tocca-linux-x64.deb` and `tocca-linux-x64.tar.gz`, glibc 2.35 |
+| Linux (x64)           | `tocca-linux-x64.deb` and `tocca-linux-x64.tar.gz`, glibc 2.39 |
 
 The macOS app has only an ad-hoc signature and the Windows installer has none,
 so both systems warn on first launch. `dx bundle` signs and notarizes the macOS

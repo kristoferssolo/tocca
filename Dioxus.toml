@@ -14,7 +14,7 @@ publisher = "tocca"
 icon = ["icons/icon.ico", "icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns"]
 
 [bundle.deb]
-depends = ["libwebkit2gtk-4.1-0", "libxdo3"]
+depends = ["libc6 (>= 2.39)", "libwebkit2gtk-4.1-0", "libxdo3"]
 # `secret-tool`, which stores the tokens
 recommends = ["libsecret-tools"]
 

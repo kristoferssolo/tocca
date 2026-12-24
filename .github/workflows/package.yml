@@ -35,9 +35,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The oldest image, because the binary needs at least its glibc
+          # The oldest image that runs the prebuilt dx, because the binary needs
+          # at least its glibc, 2.39. Dioxus.toml and the README name that version.
           - platform: linux
-            os: ubuntu-22.04
+            os: ubuntu-24.04
           - platform: macos
             os: macos-15
           - platform: windows

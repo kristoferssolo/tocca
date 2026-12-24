@@ -22,8 +22,8 @@ launch needs your approval:
   Privacy & Security.
 - **Windows:** Choose More info, then Run anyway.
 
-On Linux, the binary needs glibc 2.35 or later. The archive also needs
-WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch, `webkit2gtk4.1` on Fedora). To install
+On Linux, the binary needs glibc 2.39 or later (Ubuntu 24.04, Debian 13). The
+archive also needs WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch, `webkit2gtk4.1` on Fedora). To install
 it for your user, run `tar -xzf tocca-linux-x64.tar.gz -C ~/.local`.
 
 ### From source
