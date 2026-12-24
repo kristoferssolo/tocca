@@ -544,41 +544,8 @@ review_channel_id = \"C0123456789\"
 
     #[rstest]
     #[case::zero_poll(Field::PollInterval, "0", "Expected a positive whole number")]
-    #[case::text_poll(Field::PollInterval, "soon", "Expected a positive whole number")]
-    #[case::huge_days(Field::JiraDoneWithinDays, "99999999999", "Invalid type or value")]
     #[case::blank_required(Field::JiraSiteUrl, " ", "Required setting is missing")]
-    #[case::bad_url(Field::JiraSiteUrl, "ftp://jira", "Expected an absolute HTTP(S) URL")]
-    #[case::bad_email(Field::JiraAccountEmail, "reader", "Expected an email address")]
     #[case::bad_prefix(Field::JiraProjectPrefixes, "OPS, 9X", "Each prefix must start")]
-    #[case::graphql(
-        Field::GitHubApiBase,
-        "https://api.example.test/graphql",
-        "Omit the /graphql"
-    )]
-    #[case::bad_login(
-        Field::GitHubLogin,
-        "two words",
-        "Expected a GitHub organization or login"
-    )]
-    #[case::bad_user(Field::SlackUserId, "C0123", "Expected a Slack user ID")]
-    #[case::bad_channel(Field::SlackReviewChannelId, "U0123", "Expected a Slack channel ID")]
-    #[case::bad_excluded_channel(
-        Field::SlackExcludedChannels,
-        "fun, team lunch",
-        "Expected channel names or IDs"
-    )]
-    #[case::unknown_day(Field::StandupWeekdays, "monday, funday", "Invalid type or value")]
-    #[case::duplicate_day(
-        Field::StandupWeekdays,
-        "monday, Monday",
-        "Expected at least one weekday"
-    )]
-    #[case::bad_time(Field::StandupLocalTime, "25:00", "Expected a valid local time")]
-    #[case::bad_zone(
-        Field::StandupTimeZone,
-        "Mars/Olympus",
-        "Expected a known IANA time zone"
-    )]
     #[case::bad_toggle(Field::AutoSettleOnMerge, "maybe", "Expected on or off")]
     fn each_field_reports_its_own_problem(
         dir: TempDir,

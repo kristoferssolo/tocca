@@ -1,7 +1,0 @@
-[jira]
-site_url = "https://jira.example.test"
-account_email = "reader@example.test"
-
-[github]
-organization = "example-engineering"
-login = "example-reader"
