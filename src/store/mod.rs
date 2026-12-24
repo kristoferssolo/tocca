@@ -21,7 +21,7 @@ pub use crate::store::{
     error::{Result, StoreError},
     snapshot::{SourceSyncWrite, StartupSnapshot},
     source::Source,
-    standup::StandupReport,
+    standup::{HeldStandup, StandupReport},
     sync_state::SyncState,
 };
 #[cfg(test)]

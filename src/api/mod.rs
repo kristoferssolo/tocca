@@ -5,6 +5,12 @@
 //! the `server` feature, so tokens and source clients stay out of client-only
 //! builds. The bodies delegate to [`crate::backend`].
 
+mod standup;
+
+pub use crate::api::standup::{
+    DraftedStandup, LoadedDays, SavedStandup, StandupDraft, StandupId, StandupPeriod, StandupPlan,
+    StandupStart, draft_standup, save_standup, standup_plan,
+};
 #[cfg(feature = "server")]
 use crate::backend;
 use crate::domain::{
@@ -57,53 +63,6 @@ pub struct SourceStatus {
 pub struct NoteAdded {
     pub note: Note,
     pub inbox: Inbox,
-}
-
-/// A standup draft for the user to edit and copy; it is never posted anywhere
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StandupDraft {
-    Items {
-        since_last_meeting: String,
-        next_work: String,
-        blockers: String,
-    },
-    /// The reply did not have the three expected items, so it is shown as is
-    Unparsed { raw: String, problem: String },
-}
-
-impl StandupDraft {
-    /// The draft as plain text for the clipboard
-    #[must_use]
-    pub fn text(&self) -> String {
-        match self {
-            Self::Items {
-                since_last_meeting,
-                next_work,
-                blockers,
-            } => format!("1. {since_last_meeting}\n2. {next_work}\n3. {blockers}"),
-            Self::Unparsed { raw, .. } => raw.trim().to_owned(),
-        }
-    }
-}
-
-/// Identifies one standup, from its first draft on
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct StandupId(pub i64);
-
-/// A draft just written, and the standup that saving it will keep
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DraftedStandup {
-    pub id: StandupId,
-    pub draft: StandupDraft,
-}
-
-/// A standup the user edited and saved. Later drafts leave out what it
-/// reported as done.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SavedStandup {
-    pub id: StandupId,
-    pub text: String,
-    pub saved_at: Timestamp,
 }
 
 /// The current inbox, with sync status and setup problems
@@ -430,46 +389,4 @@ pub async fn mark_unread(contexts: Vec<String>) -> Result<Inbox, ServerFnError> 
         .mark_unread(&contexts)
         .await
         .map_err(backend::failed("mark_unread"))
-}
-
-/// Drafts a standup update from the inbox with the configured CLI
-///
-/// # Errors
-///
-/// Fails when the app is not set up or the CLI does not return a reply.
-#[post("/api/standup")]
-pub async fn draft_standup() -> Result<DraftedStandup, ServerFnError> {
-    backend::shared()
-        .await
-        .draft_standup()
-        .await
-        .map_err(backend::failed("draft_standup"))
-}
-
-/// The standup the user last saved, if any
-///
-/// # Errors
-///
-/// Fails when the app is not set up or the standup cannot be read.
-#[get("/api/standup/saved")]
-pub async fn saved_standup() -> Result<Option<SavedStandup>, ServerFnError> {
-    backend::shared()
-        .await
-        .saved_standup()
-        .await
-        .map_err(backend::failed("saved_standup"))
-}
-
-/// Saves `text` as the standup drafted as `id`, keeping the ones saved before
-///
-/// # Errors
-///
-/// Fails when the text is blank or the standup cannot be saved.
-#[post("/api/standup/save")]
-pub async fn save_standup(id: StandupId, text: String) -> Result<SavedStandup, ServerFnError> {
-    backend::shared()
-        .await
-        .save_standup(id, &text)
-        .await
-        .map_err(backend::failed("save_standup"))
 }

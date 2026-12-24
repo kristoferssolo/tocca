@@ -60,7 +60,9 @@ staging_workflow = "main.yml"
 on_merge = true # Default
 
 [standup]
-# Defaults shown for weekdays, local time, and time zone.
+# When your standups usually are. Each draft can cover another period, and
+# starts where the last saved or copied standup stopped, even if a meeting was
+# skipped. Defaults shown.
 weekdays = ["monday", "thursday"]
 local_time = "10:00"
 time_zone = "Europe/Riga"

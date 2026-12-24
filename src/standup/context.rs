@@ -350,8 +350,6 @@ mod tests {
 
     fn window() -> MeetingWindow {
         MeetingWindow {
-            previous: timestamp(START),
-            next: timestamp(CUTOFF),
             recent_start: timestamp(START),
             recent_end: timestamp(CUTOFF),
             now: timestamp(CUTOFF),

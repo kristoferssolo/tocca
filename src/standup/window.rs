@@ -1,3 +1,4 @@
+use crate::api::StandupPeriod;
 use jiff::{
     Timestamp, ToSpan,
     civil::{Date, Time, Weekday},
@@ -30,17 +31,30 @@ impl MeetingSchedule {
         })
     }
 
-    /// The team's usual standup on Monday and Thursday at 10:00 in Europe/Riga
+    /// The local date of `at`
+    #[must_use]
+    pub fn date(&self, at: Timestamp) -> Date {
+        at.to_zoned_datetime(self.zone.clone()).date()
+    }
+
+    /// The meeting a draft made at `now` is for: the one on that local day,
+    /// even once it has started, or else the next one
     ///
     /// # Errors
     ///
-    /// Returns an error if the Europe/Riga time zone is unavailable.
-    pub fn riga() -> Result<Self, ScheduleError> {
-        Self::new(
-            &[Weekday::Monday, Weekday::Thursday],
-            Time::constant(10, 0, 0, 0),
-            TimeZone::get("Europe/Riga")?,
-        )
+    /// Returns an error if a scheduled meeting is outside the supported calendar.
+    pub fn meeting_for(&self, now: Timestamp) -> Result<Timestamp, ScheduleError> {
+        let date = self.date(now);
+        self.on(date)?.map_or_else(|| self.adjacent(date, true), Ok)
+    }
+
+    /// The last scheduled meeting on a day before `date`
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a scheduled meeting is outside the supported calendar.
+    pub fn meeting_before(&self, date: Date) -> Result<Timestamp, ScheduleError> {
+        self.adjacent(date, false)
     }
 
     fn on(&self, date: Date) -> Result<Option<Timestamp>, ScheduleError> {
@@ -67,25 +81,6 @@ impl MeetingSchedule {
     }
 }
 
-impl MeetingWindow {
-    /// Whether a draft made at `drafted_at` was for a meeting before the one
-    /// this window is for. Drafts for the same meeting report from the same
-    /// preceding meeting, however often the user drafts again. Both are
-    /// placed by `schedule` as it is now, so after a change of schedule an
-    /// earlier draft can count as one for the same meeting.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a scheduled meeting is outside the supported calendar.
-    pub fn follows_draft(
-        &self,
-        drafted_at: Timestamp,
-        schedule: &MeetingSchedule,
-    ) -> Result<bool, ScheduleError> {
-        Ok(meeting_window(drafted_at, schedule)?.recent_start < self.recent_start)
-    }
-}
-
 /// Failure to configure or evaluate a meeting schedule
 #[derive(Debug, Error)]
 pub enum ScheduleError {
@@ -95,13 +90,9 @@ pub enum ScheduleError {
     Calendar(#[from] jiff::Error),
 }
 
-/// Adjacent meetings and the cutoffs for the draft being prepared
+/// The cutoffs for the draft being prepared
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MeetingWindow {
-    /// The last meeting strictly before the time of the request
-    pub previous: Timestamp,
-    /// The first meeting at or after the time of the request
-    pub next: Timestamp,
     /// Exclusive reporting start for recent work
     pub recent_start: Timestamp,
     /// Inclusive reporting end for recent work
@@ -110,34 +101,17 @@ pub struct MeetingWindow {
     pub now: Timestamp,
 }
 
-/// Resolve the meetings around `now` using local calendar dates.
-///
-/// On meeting days the draft covers work for that day's meeting. Its reporting
-/// window starts at the preceding meeting and stops at the earlier of the
-/// scheduled meeting and `now`. On other days it covers work up to `now`.
-///
-/// # Errors
-///
-/// Returns an error if a scheduled meeting is outside the supported calendar.
-pub fn meeting_window(
-    now: Timestamp,
-    schedule: &MeetingSchedule,
-) -> Result<MeetingWindow, ScheduleError> {
-    let date = now.to_zoned_datetime(schedule.zone.clone()).date();
-    let today = schedule.on(date)?;
-    let preceding = schedule.adjacent(date, false)?;
-    let (previous, next) = match today {
-        Some(meeting) if meeting < now => (meeting, schedule.adjacent(date, true)?),
-        Some(meeting) => (preceding, meeting),
-        None => (preceding, schedule.adjacent(date, true)?),
-    };
-    Ok(MeetingWindow {
-        previous,
-        next,
-        recent_start: preceding,
-        recent_end: today.map_or(now, |meeting| meeting.min(now)),
-        now,
-    })
+impl MeetingWindow {
+    /// The cutoffs of a draft for `period` made at `now`. Recent work ends at
+    /// the meeting, or at `now` while the meeting is still ahead.
+    #[must_use]
+    pub fn new(period: StandupPeriod, now: Timestamp) -> Self {
+        Self {
+            recent_start: period.from,
+            recent_end: period.to.min(now),
+            now,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -146,92 +120,62 @@ mod tests {
     use claims::{assert_err, assert_ok, assert_ok_eq};
     use rstest::{fixture, rstest};
 
+    fn at(text: &str) -> Timestamp {
+        assert_ok!(text.parse())
+    }
+
     #[fixture]
     fn riga() -> MeetingSchedule {
-        assert_ok!(MeetingSchedule::riga())
+        assert_ok!(MeetingSchedule::new(
+            &[Weekday::Monday, Weekday::Thursday],
+            Time::constant(10, 0, 0, 0),
+            assert_ok!(TimeZone::get("Europe/Riga")),
+        ))
     }
 
     #[rstest]
-    #[case::before_thursday(
+    #[case::before_todays_meeting(
         "2026-12-10T07:59:59Z",
-        "2026-12-07T08:00:00Z",
         "2026-12-10T08:00:00Z",
-        "2026-12-07T08:00:00Z",
-        "2026-12-10T07:59:59Z"
+        "2026-12-07T08:00:00Z"
     )]
-    #[case::at_thursday(
+    #[case::after_todays_meeting(
+        "2026-12-10T12:00:00Z",
         "2026-12-10T08:00:00Z",
-        "2026-12-07T08:00:00Z",
-        "2026-12-10T08:00:00Z",
-        "2026-12-07T08:00:00Z",
-        "2026-12-10T08:00:00Z"
+        "2026-12-07T08:00:00Z"
     )]
-    #[case::after_thursday(
-        "2026-12-10T08:00:01Z",
-        "2026-12-10T08:00:00Z",
-        "2026-12-14T08:00:00Z",
-        "2026-12-07T08:00:00Z",
-        "2026-12-10T08:00:00Z"
-    )]
-    #[case::weekend(
+    #[case::on_a_day_without_one(
         "2026-12-12T12:00:00Z",
-        "2026-12-10T08:00:00Z",
         "2026-12-14T08:00:00Z",
-        "2026-12-10T08:00:00Z",
-        "2026-12-12T12:00:00Z"
+        "2026-12-10T08:00:00Z"
     )]
-    #[case::spring_forward(
-        "2026-03-29T11:00:00Z",
-        "2026-03-26T08:00:00Z",
-        "2026-03-30T07:00:00Z",
-        "2026-03-26T08:00:00Z",
-        "2026-03-29T11:00:00Z"
-    )]
-    #[case::fall_back(
-        "2026-10-25T11:00:00Z",
-        "2026-10-22T07:00:00Z",
-        "2026-10-26T08:00:00Z",
-        "2026-10-22T07:00:00Z",
-        "2026-10-25T11:00:00Z"
-    )]
-    fn locates_meetings_and_reporting_cutoffs(
+    #[case::spring_forward("2026-03-29T11:00:00Z", "2026-03-30T07:00:00Z", "2026-03-26T08:00:00Z")]
+    #[case::fall_back("2026-10-25T11:00:00Z", "2026-10-26T08:00:00Z", "2026-10-22T07:00:00Z")]
+    fn finds_the_meeting_to_draft_for_and_the_one_before(
         riga: MeetingSchedule,
         #[case] now: &str,
-        #[case] previous: &str,
-        #[case] next: &str,
-        #[case] start: &str,
-        #[case] end: &str,
+        #[case] meeting: &str,
+        #[case] before: &str,
     ) {
-        let now = assert_ok!(now.parse());
-        assert_ok_eq!(
-            meeting_window(now, &riga),
-            MeetingWindow {
-                now,
-                previous: assert_ok!(previous.parse()),
-                next: assert_ok!(next.parse()),
-                recent_start: assert_ok!(start.parse()),
-                recent_end: assert_ok!(end.parse()),
-            }
-        );
+        assert_ok_eq!(riga.meeting_for(at(now)), at(meeting));
+        assert_ok_eq!(riga.meeting_before(riga.date(at(meeting))), at(before));
     }
 
     #[rstest]
-    #[case::before_the_last_meeting("2026-12-10T07:50:00Z", true)]
-    #[case::late_on_the_day_of_the_last_meeting("2026-12-10T13:00:00Z", true)]
-    #[case::earlier_for_the_same_meeting("2026-12-11T12:00:00Z", false)]
-    #[case::on_the_day_of_the_same_meeting("2026-12-14T07:00:00Z", false)]
-    fn tells_a_draft_for_an_earlier_meeting_from_one_drafted_again(
-        riga: MeetingSchedule,
-        #[case] drafted_at: &str,
-        #[case] expected: bool,
-    ) {
-        let monday = assert_ok!(meeting_window(
-            assert_ok!("2026-12-14T07:30:00Z".parse()),
-            &riga
-        ));
-        assert_ok_eq!(
-            monday.follows_draft(assert_ok!(drafted_at.parse()), &riga),
-            expected
+    #[case::before_the_meeting("2026-12-10T07:30:00Z", "2026-12-10T07:30:00Z")]
+    #[case::after_the_meeting("2026-12-10T09:00:00Z", "2026-12-10T08:00:00Z")]
+    fn recent_work_ends_at_the_meeting_or_now(#[case] now: &str, #[case] end: &str) {
+        let period = StandupPeriod {
+            from: at("2026-12-07T08:00:00Z"),
+            to: at("2026-12-10T08:00:00Z"),
+        };
+        assert_eq!(
+            MeetingWindow::new(period, at(now)),
+            MeetingWindow {
+                recent_start: period.from,
+                recent_end: at(end),
+                now: at(now),
+            }
         );
     }
 
@@ -244,8 +188,7 @@ mod tests {
             Time::constant(3, 30, 0, 0),
             assert_ok!(TimeZone::get("Europe/Riga")),
         ));
-        let window = assert_ok!(meeting_window(assert_ok!(now.parse()), &schedule));
-        assert_eq!(window.next, assert_ok!(expected.parse()));
+        assert_ok_eq!(schedule.meeting_for(at(now)), at(expected));
     }
 
     #[rstest]
@@ -260,9 +203,11 @@ mod tests {
             Time::constant(10, 0, 0, 0),
             assert_ok!(TimeZone::get("Pacific/Apia")),
         ));
-        let now = assert_ok!("2011-12-30T12:00:00Z".parse());
-        let window = assert_ok!(meeting_window(now, &schedule));
-        assert_eq!(window.previous, assert_ok!("2011-12-23T20:00:00Z".parse()));
-        assert_eq!(window.next, assert_ok!("2012-01-05T20:00:00Z".parse()));
+        let next = assert_ok!(schedule.meeting_for(at("2011-12-30T12:00:00Z")));
+        assert_eq!(next, at("2012-01-05T20:00:00Z"));
+        assert_ok_eq!(
+            schedule.meeting_before(schedule.date(next)),
+            at("2011-12-23T20:00:00Z")
+        );
     }
 }

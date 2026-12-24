@@ -1,22 +1,42 @@
 use crate::{
-    api::{SavedStandup, StandupId},
+    api::{SavedStandup, StandupId, StandupPeriod},
     store::{
         Result, Store,
         time::{format_timestamp, parse_timestamp},
     },
 };
-use jiff::{SignedDuration, Timestamp};
+use jiff::{RoundMode, SignedDuration, Timestamp, TimestampRound, Unit};
 
 /// How long a draft that was never saved is kept. Until then it can still be
 /// saved with what it reported, from a window that shows it after another
 /// draft was made.
 const UNSAVED_DRAFT_KEPT: SignedDuration = SignedDuration::from_hours(24);
 
+/// When a saved standup was drafted, and the meeting it was for
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldStandup {
+    pub drafted_at: Timestamp,
+    pub meeting_at: Timestamp,
+}
+
+impl HeldStandup {
+    /// Where its report stopped, down to the minute. A draft made before the
+    /// meeting misses what was finished between the two.
+    #[must_use]
+    pub fn covered_until(self) -> Timestamp {
+        let until = self.drafted_at.min(self.meeting_at);
+        let minute = TimestampRound::new()
+            .smallest(Unit::Minute)
+            .mode(RoundMode::Floor);
+        until.round(minute).unwrap_or(until)
+    }
+}
+
 /// Something a saved standup reported as done
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandupReport {
-    /// When the standup that reported it was drafted
-    pub drafted_at: Timestamp,
+    /// The standup that reported it
+    pub standup: HeldStandup,
     /// The pull request, ticket, message, or work item that showed it
     pub evidence: String,
 }
@@ -33,7 +53,9 @@ impl Store {
             SELECT
                 id,
                 text AS "text!",
-                saved_at AS "saved_at!"
+                saved_at AS "saved_at!",
+                covered_from,
+                meeting_at
             FROM
                 standups
             WHERE
@@ -52,14 +74,40 @@ impl Store {
                 id: StandupId(row.id),
                 text: row.text,
                 saved_at: parse_timestamp("standups.saved_at", &row.saved_at)?,
+                period: parse_period(row.covered_from, row.meeting_at)?,
             })
         })
         .transpose()
     }
 
-    /// Record a draft made at `drafted_at` and the `evidence` of what it
-    /// reports as done. Drafts that were never saved are dropped once they
-    /// are a day older than this one.
+    /// Load every saved standup whose meeting is known, in no set order
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails or a stored time is malformed.
+    pub async fn held_standups(&self) -> Result<Vec<HeldStandup>> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT
+                drafted_at,
+                meeting_at AS "meeting_at!"
+            FROM
+                standups
+            WHERE
+                saved_at IS NOT NULL
+                AND meeting_at IS NOT NULL
+            "#
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| parse_held(&row.drafted_at, &row.meeting_at))
+            .collect()
+    }
+
+    /// Record a draft made at `drafted_at` for `period` and the `evidence` of
+    /// what it reports as done. Drafts that were never saved are dropped once
+    /// they are a day older than this one.
     ///
     /// # Errors
     ///
@@ -67,23 +115,27 @@ impl Store {
     pub async fn record_standup_draft<'a>(
         &self,
         drafted_at: Timestamp,
+        period: StandupPeriod,
         evidence: impl IntoIterator<Item = &'a str>,
     ) -> Result<StandupId> {
         let stale_at = drafted_at
             .checked_sub(UNSAVED_DRAFT_KEPT)
             .unwrap_or(Timestamp::MIN);
         let (drafted_at, stale_at) = (format_timestamp(drafted_at), format_timestamp(stale_at));
+        let (from, to) = (format_timestamp(period.from), format_timestamp(period.to));
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let id = sqlx::query_scalar!(
             r#"
             INSERT INTO
-                standups (drafted_at)
+                standups (drafted_at, covered_from, meeting_at)
             VALUES
-                (?1)
+                (?1, ?2, ?3)
             RETURNING
                 id
             "#,
             drafted_at,
+            from,
+            to,
         )
         .fetch_one(&mut *tx)
         .await?;
@@ -120,8 +172,8 @@ impl Store {
     }
 
     /// Save `text` as the standup drafted as `id`, keeping the ones saved
-    /// before. A draft dropped for its age is saved as a standup of its
-    /// own, without what it reported.
+    /// before. A draft dropped for its age is saved without its period or
+    /// what it reported, so it hides no work from later drafts.
     ///
     /// # Errors
     ///
@@ -143,17 +195,20 @@ impl Store {
                 saved_at = ?3
             WHERE
                 id = ?1
+            RETURNING
+                covered_from,
+                meeting_at
             "#,
             id.0,
             text,
             stored_at,
         )
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        let id = if updated.rows_affected() > 0 {
-            id.0
+        let (id, period) = if let Some(row) = updated {
+            (id.0, parse_period(row.covered_from, row.meeting_at)?)
         } else {
-            sqlx::query_scalar!(
+            let id = sqlx::query_scalar!(
                 r#"
                 INSERT INTO
                     standups (drafted_at, text, saved_at)
@@ -166,13 +221,15 @@ impl Store {
                 stored_at,
             )
             .fetch_one(&mut *tx)
-            .await?
+            .await?;
+            (id, None)
         };
         tx.commit().await?;
         Ok(SavedStandup {
             id: StandupId(id),
             text: text.to_owned(),
             saved_at,
+            period,
         })
     }
 
@@ -186,12 +243,14 @@ impl Store {
             r#"
             SELECT
                 standups.drafted_at,
+                standups.meeting_at AS "meeting_at!",
                 standup_reports.evidence
             FROM
                 standup_reports
                 JOIN standups ON standups.id = standup_reports.standup_id
             WHERE
                 standups.saved_at IS NOT NULL
+                AND standups.meeting_at IS NOT NULL
             ORDER BY
                 standups.drafted_at ASC,
                 standup_reports.evidence ASC
@@ -202,7 +261,7 @@ impl Store {
         rows.into_iter()
             .map(|row| {
                 Ok(StandupReport {
-                    drafted_at: parse_timestamp("standups.drafted_at", &row.drafted_at)?,
+                    standup: parse_held(&row.drafted_at, &row.meeting_at)?,
                     evidence: row.evidence,
                 })
             })
@@ -210,17 +269,50 @@ impl Store {
     }
 }
 
+fn parse_held(drafted_at: &str, meeting_at: &str) -> Result<HeldStandup> {
+    Ok(HeldStandup {
+        drafted_at: parse_timestamp("standups.drafted_at", drafted_at)?,
+        meeting_at: parse_timestamp("standups.meeting_at", meeting_at)?,
+    })
+}
+
+fn parse_period(from: Option<String>, to: Option<String>) -> Result<Option<StandupPeriod>> {
+    from.zip(to)
+        .map(|(from, to)| {
+            Ok(StandupPeriod {
+                from: parse_timestamp("standups.covered_from", &from)?,
+                to: parse_timestamp("standups.meeting_at", &to)?,
+            })
+        })
+        .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::open_temp_store;
     use claims::{assert_ok, assert_ok_eq, assert_some_eq};
+    use rstest::rstest;
 
     const MERGE: &str = "pr:studio/app#42 merged";
     const NOTE: &str = "settled:note:1";
 
     fn at(text: &str) -> Timestamp {
         assert_ok!(text.parse())
+    }
+
+    fn period() -> StandupPeriod {
+        StandupPeriod {
+            from: at("2026-12-10T08:00:00Z"),
+            to: at("2026-12-14T08:00:00Z"),
+        }
+    }
+
+    fn held(drafted_at: Timestamp) -> HeldStandup {
+        HeldStandup {
+            drafted_at,
+            meeting_at: period().to,
+        }
     }
 
     async fn unsaved(store: &Store) -> i64 {
@@ -247,7 +339,7 @@ mod tests {
 
         let first = assert_ok!(
             db.store
-                .record_standup_draft(at("2026-12-10T07:20:00Z"), [])
+                .record_standup_draft(at("2026-12-10T07:20:00Z"), period(), [])
                 .await
         );
         let first = assert_ok!(
@@ -257,7 +349,7 @@ mod tests {
         );
         let second = assert_ok!(
             db.store
-                .record_standup_draft(at("2026-12-14T07:40:00Z"), [])
+                .record_standup_draft(at("2026-12-14T07:40:00Z"), period(), [])
                 .await
         );
         let second = assert_ok!(
@@ -266,6 +358,7 @@ mod tests {
                 .await
         );
         assert_ne!(first.id, second.id);
+        assert_eq!(second.period, Some(period()));
         let edited = assert_ok!(
             db.store
                 .save_standup(first.id, "1. Shipped it", at("2026-12-10T07:35:00Z"))
@@ -303,7 +396,11 @@ mod tests {
     async fn only_saved_standups_report_what_they_covered() {
         let db = open_temp_store().await;
         let drafted_at = at("2026-12-10T07:20:00Z");
-        let saved = assert_ok!(db.store.record_standup_draft(drafted_at, [MERGE]).await);
+        let saved = assert_ok!(
+            db.store
+                .record_standup_draft(drafted_at, period(), [MERGE])
+                .await
+        );
         assert_ok_eq!(db.store.standup_reports().await, []);
 
         assert_ok!(
@@ -313,12 +410,12 @@ mod tests {
         );
         let dropped = assert_ok!(
             db.store
-                .record_standup_draft(at("2026-12-13T07:10:00Z"), [NOTE])
+                .record_standup_draft(at("2026-12-13T07:10:00Z"), period(), [NOTE])
                 .await
         );
         let shown = assert_ok!(
             db.store
-                .record_standup_draft(at("2026-12-14T07:10:00Z"), [NOTE])
+                .record_standup_draft(at("2026-12-14T07:10:00Z"), period(), [NOTE])
                 .await
         );
         assert_ne!(dropped, shown, "a client may still hold the dropped id");
@@ -326,7 +423,7 @@ mod tests {
         assert_ok_eq!(
             db.store.standup_reports().await,
             [StandupReport {
-                drafted_at,
+                standup: held(drafted_at),
                 evidence: MERGE.to_owned(),
             }]
         );
@@ -337,10 +434,18 @@ mod tests {
     async fn a_draft_keeps_its_reports_while_others_are_drafted() {
         let db = open_temp_store().await;
         let drafted_at = at("2026-12-14T07:10:00Z");
-        let shown = assert_ok!(db.store.record_standup_draft(drafted_at, [MERGE]).await);
+        let shown = assert_ok!(
+            db.store
+                .record_standup_draft(drafted_at, period(), [MERGE])
+                .await
+        );
         // An earlier request that finished late, and a draft in another window
         for other in ["2026-12-14T07:00:00Z", "2026-12-14T07:15:00Z"] {
-            assert_ok!(db.store.record_standup_draft(at(other), [NOTE]).await);
+            assert_ok!(
+                db.store
+                    .record_standup_draft(at(other), period(), [NOTE])
+                    .await
+            );
         }
 
         let saved = assert_ok!(
@@ -352,7 +457,7 @@ mod tests {
         assert_ok_eq!(
             db.store.standup_reports().await,
             [StandupReport {
-                drafted_at,
+                standup: held(drafted_at),
                 evidence: MERGE.to_owned(),
             }]
         );
@@ -363,12 +468,12 @@ mod tests {
         let db = open_temp_store().await;
         let dropped = assert_ok!(
             db.store
-                .record_standup_draft(at("2026-12-13T07:00:00Z"), [MERGE])
+                .record_standup_draft(at("2026-12-13T07:00:00Z"), period(), [MERGE])
                 .await
         );
         let shown = assert_ok!(
             db.store
-                .record_standup_draft(at("2026-12-14T07:10:00Z"), [])
+                .record_standup_draft(at("2026-12-14T07:10:00Z"), period(), [])
                 .await
         );
         let saved = assert_ok!(
@@ -377,7 +482,19 @@ mod tests {
                 .await
         );
         assert_ne!(saved.id, shown);
+        assert_eq!(saved.period, None);
+        assert_ok_eq!(db.store.held_standups().await, []);
         assert_some_eq!(assert_ok!(db.store.load_standup().await), saved);
         assert_ok_eq!(db.store.standup_reports().await, []);
+    }
+
+    #[rstest]
+    #[case::drafted_before_the_meeting("2026-12-14T07:10:42Z", "2026-12-14T07:10:00Z")]
+    #[case::drafted_after_the_meeting("2026-12-14T09:00:00Z", "2026-12-14T08:00:00Z")]
+    fn a_standup_covers_work_until_its_draft_or_its_meeting(
+        #[case] drafted_at: &str,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(held(at(drafted_at)).covered_until(), at(expected));
     }
 }

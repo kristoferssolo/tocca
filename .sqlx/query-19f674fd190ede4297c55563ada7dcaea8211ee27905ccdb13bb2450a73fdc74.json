@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                drafted_at,\n                meeting_at AS \"meeting_at!\"\n            FROM\n                standups\n            WHERE\n                saved_at IS NOT NULL\n                AND meeting_at IS NOT NULL\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "drafted_at",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "drafted_at"
+          }
+        }
+      },
+      {
+        "name": "meeting_at!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "meeting_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "19f674fd190ede4297c55563ada7dcaea8211ee27905ccdb13bb2450a73fdc74"
+}

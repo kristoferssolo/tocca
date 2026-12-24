@@ -373,6 +373,7 @@ impl Field {
                 Some("GitHub Actions file that deploys to staging. Moves merged tickets on.")
             }
             Self::AutoSettleOnMerge => Some("Once its pull requests merge and its ticket moves on"),
+            Self::StandupWeekdays => Some("Your usual standups. Each draft can use other times."),
             Self::StandupProvider => Some("Receives text from your inbox to write the draft"),
             Self::StandupPrompt => Some("Clear it to use the default"),
             Self::StandupClaudePath | Self::StandupCodexPath => {

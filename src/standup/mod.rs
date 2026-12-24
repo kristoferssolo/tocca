@@ -14,7 +14,7 @@ pub use crate::standup::{
     reply::{Draft, ParseError, ParseErrorKind, parse_reply},
     reported::Reported,
     runner::{Cli, RunError},
-    window::{MeetingSchedule, MeetingWindow, ScheduleError, meeting_window},
+    window::{MeetingSchedule, MeetingWindow, ScheduleError},
 };
 
 /// The reply format [`parse_reply`] reads and what the facts mean, kept apart

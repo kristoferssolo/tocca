@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                id,\n                text AS \"text!\",\n                saved_at AS \"saved_at!\",\n                covered_from,\n                meeting_at\n            FROM\n                standups\n            WHERE\n                saved_at IS NOT NULL\n            ORDER BY\n                saved_at DESC,\n                id DESC\n            LIMIT\n                1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "text!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "text"
+          }
+        }
+      },
+      {
+        "name": "saved_at!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "saved_at"
+          }
+        }
+      },
+      {
+        "name": "covered_from",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "covered_from"
+          }
+        }
+      },
+      {
+        "name": "meeting_at",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "standups",
+            "name": "meeting_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "c143a92e222140ac3f22d015c56c4d9a87d3bc8d0d12517f23628e57ee0a3d9a"
+}
