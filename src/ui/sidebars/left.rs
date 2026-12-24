@@ -1,6 +1,6 @@
-//! The left sidebar (navigator): search, the pins, the list of work, the other
-//! lists behind a fold, and at the foot Settings, the standup, a new note,
-//! and the sync status.
+//! The left sidebar (navigator): search, the pins, the user's moves, then at
+//! the bottom the shelves and the other lists, which fold, and at the foot
+//! Settings, the standup, a new note, and the sync status.
 
 use crate::{
     domain::Thread,
@@ -10,7 +10,10 @@ use crate::{
         navigator::{self, Side},
         send_eval,
         shortcuts::keymap::Command,
-        sidebars::{Panel, use_panel_shown, work::WorkList},
+        sidebars::{
+            Panel, use_panel_shown,
+            work::{Moves, Shelves},
+        },
         view::{self, Section},
     },
 };
@@ -49,8 +52,11 @@ pub fn Navigator() -> Element {
                 "data-side": "",
                 "data-motion-scroll": "",
                 Pins {}
-                WorkList {}
-                Lists {}
+                Moves {}
+                div { class: "side-folds",
+                    Shelves {}
+                    Lists {}
+                }
             }
             Foot {}
         }

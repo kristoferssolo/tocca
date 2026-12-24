@@ -1,5 +1,5 @@
-//! The list of work in the left sidebar: the user's moves, one row per work
-//! item whose steps unfold under it, then the items on each shelf.
+//! The work in the left sidebar: the user's moves, one row per work item whose
+//! steps unfold under it, and the items on each shelf.
 
 use crate::{
     domain::{Thread, ThreadId},
@@ -23,8 +23,9 @@ use dioxus::prelude::*;
 use jiff::{Timestamp, tz::TimeZone};
 use std::sync::Arc;
 
+/// The items that are the user's move
 #[component]
-pub(super) fn WorkList() -> Element {
+pub(super) fn Moves() -> Element {
     let state = use_context::<AppState>();
     let items = state.attention.items.read();
     let unread_only = (state.unread_only)();
@@ -82,6 +83,13 @@ pub(super) fn WorkList() -> Element {
                 }
             }
         }
+    }
+}
+
+/// The items that are not the user's move, by shelf
+#[component]
+pub(super) fn Shelves() -> Element {
+    rsx! {
         for shelf in Shelf::ALL {
             ShelfSection { key: "{shelf.key()}", shelf }
         }

@@ -1524,6 +1524,14 @@
     overflow-y: auto;
     padding-bottom: 12px;
   }
+  .side-scroll > * {
+    flex: none;
+  }
+  /* The folds sit at the bottom, as t3code's do, until the list above them
+     fills the sidebar; then they follow it. */
+  .side-folds {
+    margin-top: auto;
+  }
   .side-foot {
     display: flex;
     align-items: center;
