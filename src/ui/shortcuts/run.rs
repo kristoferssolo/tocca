@@ -2,7 +2,6 @@
 //! that has the keyboard focus, or else to the one the user works in, as the
 //! right sidebar shows it, and only where its button would be offered.
 
-use super::{Command, focus};
 use crate::{
     domain::{Thread, ThreadId, ThreadState},
     ui::{
@@ -12,6 +11,7 @@ use crate::{
         outline::{SEARCH_ID, is_marked, row_id, tab_id},
         reveal, send_eval,
         settings::Page,
+        shortcuts::{Command, focus},
         sidebars::SEARCH_FIELD_ID,
         view::{self, Section, Shelf, Tab},
     },

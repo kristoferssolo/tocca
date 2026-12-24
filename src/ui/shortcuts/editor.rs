@@ -1,10 +1,10 @@
 //! The keybindings section of Settings. A click on a key records a new one,
 //! which saves at once, apart from config.toml.
 
-use super::{Command, Editing, Keymap, keymap::Group};
 use crate::ui::{
     AppState,
     icons::{Glyph, Icon},
+    shortcuts::{Command, Editing, Keymap, keymap::Group},
 };
 use dioxus::prelude::*;
 
@@ -31,12 +31,13 @@ pub fn Keybindings() -> Element {
     });
     let keymap = shortcuts.keymap.read();
     let mac = (shortcuts.mac)();
+    let normalized = query.read().trim().to_lowercase();
     let groups = Group::ALL
         .into_iter()
         .map(|group| {
             let commands = group
                 .commands()
-                .filter(|command| keymap.matches(*command, &query.read(), mac))
+                .filter(|command| keymap.matches_normalized(*command, &normalized, mac))
                 .collect::<Vec<_>>();
             (group, commands)
         })

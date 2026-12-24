@@ -10,7 +10,10 @@ use crate::{
         state::InboxSnapshot,
     },
 };
-use std::{slice, sync::Arc};
+use std::{
+    slice,
+    sync::{Arc, PoisonError},
+};
 
 impl SyncService {
     /// Adds the ticket `key` to the work item `target`, whoever it is
@@ -85,7 +88,7 @@ impl SyncService {
             .inner
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .jira_contexts_with(&ticket);
         self.inner
             .store
@@ -134,7 +137,7 @@ impl SyncService {
             .inner
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .placement(context_key)
             .and_then(|placement| placement.added_at);
         // A ticket the user did not add has an item of its own unless moved

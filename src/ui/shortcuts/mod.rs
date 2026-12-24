@@ -4,17 +4,24 @@
 //! t3code's: a keycap per key, recording in place, and Reset and Unassign on
 //! hover.
 
+mod command;
 pub mod editor;
 pub mod keymap;
 pub mod run;
 
 use crate::{
     domain::ThreadId,
-    ui::{AppState, KEYMAP_KEY, outline::row_id, save_storage, send_eval},
+    ui::{
+        AppState, KEYMAP_KEY,
+        outline::row_id,
+        save_storage, send_eval,
+        shortcuts::{
+            keymap::{Chord, Command, Keymap},
+            run::{Focused, Place},
+        },
+    },
 };
 use dioxus::prelude::*;
-use keymap::{Chord, Command, Keymap};
-use run::{Focused, Place};
 use serde::Deserialize;
 
 const LISTEN_SCRIPT: &str = concat!(include_str!("shortcuts.js"), "\nawait listen(dioxus);");

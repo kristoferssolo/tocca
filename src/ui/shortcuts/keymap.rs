@@ -2,328 +2,13 @@
 //! own keys sit over the defaults, so a default that changes later reaches
 //! everyone who kept it.
 
-use serde::{Deserialize, Serialize};
+pub use crate::ui::shortcuts::command::{Command, Group};
+use serde::Serialize;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     fmt,
 };
-
-/// A heading in the keybindings section, and the actions under it
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Group {
-    Move,
-    Item,
-    GoTo,
-    Standup,
-    App,
-}
-
-impl Group {
-    pub const ALL: [Self; 5] = [Self::Move, Self::Item, Self::GoTo, Self::Standup, Self::App];
-
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Move => "Move",
-            Self::Item => "Work item",
-            Self::GoTo => "Go to",
-            Self::Standup => "Standup draft",
-            Self::App => "App",
-        }
-    }
-
-    pub fn commands(self) -> impl Iterator<Item = Command> {
-        Command::ALL
-            .into_iter()
-            .filter(move |command| command.group() == self)
-    }
-}
-
-/// An action a key can run. The serialized names are stored, so they must
-/// not change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Command {
-    NextItem,
-    PreviousItem,
-    ToggleItem,
-    NextTab,
-    PreviousTab,
-    Start,
-    Settle,
-    Snooze,
-    Wait,
-    Reopen,
-    Pin,
-    ToggleRead,
-    TabDone,
-    OpenInBrowser,
-    AddNote,
-    Attention,
-    MyWork,
-    Todo,
-    Unread,
-    Reviews,
-    MyPrs,
-    Waiting,
-    Snoozed,
-    Settled,
-    Search,
-    NewNote,
-    UnreadOnly,
-    MarkAllRead,
-    Undo,
-    Refresh,
-    DraftStandup,
-    SaveStandup,
-    CopyStandup,
-    RedraftStandup,
-    CloseStandup,
-    LeftSidebar,
-    RightSidebar,
-    Settings,
-    Keybindings,
-}
-
-impl Command {
-    /// In the order the keybindings section lists them
-    pub const ALL: [Self; 39] = [
-        Self::NextItem,
-        Self::PreviousItem,
-        Self::ToggleItem,
-        Self::NextTab,
-        Self::PreviousTab,
-        Self::Start,
-        Self::Settle,
-        Self::Snooze,
-        Self::Wait,
-        Self::Reopen,
-        Self::Pin,
-        Self::ToggleRead,
-        Self::TabDone,
-        Self::OpenInBrowser,
-        Self::AddNote,
-        Self::Attention,
-        Self::MyWork,
-        Self::Todo,
-        Self::Unread,
-        Self::Reviews,
-        Self::MyPrs,
-        Self::Waiting,
-        Self::Snoozed,
-        Self::Settled,
-        Self::Search,
-        Self::NewNote,
-        Self::UnreadOnly,
-        Self::MarkAllRead,
-        Self::Undo,
-        Self::Refresh,
-        Self::DraftStandup,
-        Self::SaveStandup,
-        Self::CopyStandup,
-        Self::RedraftStandup,
-        Self::CloseStandup,
-        Self::LeftSidebar,
-        Self::RightSidebar,
-        Self::Settings,
-        Self::Keybindings,
-    ];
-
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::NextItem => "Next item",
-            Self::PreviousItem => "Previous item",
-            Self::ToggleItem => "Open or close item",
-            Self::NextTab => "Next tab",
-            Self::PreviousTab => "Previous tab",
-            Self::Start => "Start",
-            Self::Settle => "Settle",
-            Self::Snooze => "Snooze",
-            Self::Wait => "Wait on someone else",
-            Self::Reopen => "Back to inbox",
-            Self::Pin => "Pin or unpin",
-            Self::ToggleRead => "Mark read or unread",
-            Self::TabDone => "Mark tab done",
-            Self::OpenInBrowser => "Open in browser",
-            Self::AddNote => "Add a note",
-            Self::Attention => "Needs attention",
-            Self::MyWork => "My work",
-            Self::Todo => "Todo",
-            Self::Unread => "Unread",
-            Self::Reviews => "PR reviews",
-            Self::MyPrs => "My PRs",
-            Self::Waiting => "Waiting",
-            Self::Snoozed => "Snoozed",
-            Self::Settled => "Settled",
-            Self::Search => "Search",
-            Self::NewNote => "New note",
-            Self::UnreadOnly => "Show only unread",
-            Self::MarkAllRead => "Mark all read",
-            Self::Undo => "Undo",
-            Self::Refresh => "Refresh",
-            Self::DraftStandup => "Draft standup",
-            Self::SaveStandup => "Save draft",
-            Self::CopyStandup => "Copy draft",
-            Self::RedraftStandup => "Draft again",
-            Self::CloseStandup => "Close draft",
-            Self::LeftSidebar => "Navigation",
-            Self::RightSidebar => "Right sidebar",
-            Self::Settings => "Settings",
-            Self::Keybindings => "Keybindings",
-        }
-    }
-
-    /// Other names the user may know the action by, which the keybindings
-    /// search also finds it by
-    const fn aliases(self) -> &'static [&'static str] {
-        match self {
-            Self::NextItem => &["down"],
-            Self::PreviousItem => &["up"],
-            Self::ToggleItem => &["expand", "collapse"],
-            Self::Start => &["begin", "in progress"],
-            Self::Settle => &["archive"],
-            Self::Snooze => &["later", "remind"],
-            Self::Wait => &["waiting", "blocked"],
-            Self::Reopen => &["reopen", "unsettle", "unsnooze", "unwait"],
-            Self::OpenInBrowser => &["link", "url", "web"],
-            Self::AddNote => &["comment"],
-            Self::Attention => &["inbox", "home"],
-            Self::Reviews | Self::MyPrs => &["pull requests", "github"],
-            Self::Search => &["find", "filter"],
-            Self::UnreadOnly => &["filter"],
-            Self::Refresh => &["sync", "reload", "fetch"],
-            Self::DraftStandup
-            | Self::SaveStandup
-            | Self::CopyStandup
-            | Self::RedraftStandup
-            | Self::CloseStandup => &["standup"],
-            Self::LeftSidebar => &["left sidebar", "navigator", "panel"],
-            Self::RightSidebar => &["rail", "activity", "details", "panel"],
-            Self::Settings => &["preferences", "options", "config"],
-            Self::Keybindings => &["shortcuts", "hotkeys", "keyboard", "help"],
-            Self::NextTab
-            | Self::PreviousTab
-            | Self::Pin
-            | Self::ToggleRead
-            | Self::TabDone
-            | Self::MyWork
-            | Self::Todo
-            | Self::Unread
-            | Self::Waiting
-            | Self::Snoozed
-            | Self::Settled
-            | Self::NewNote
-            | Self::MarkAllRead
-            | Self::Undo => &[],
-        }
-    }
-
-    const fn group(self) -> Group {
-        match self {
-            Self::NextItem
-            | Self::PreviousItem
-            | Self::ToggleItem
-            | Self::NextTab
-            | Self::PreviousTab => Group::Move,
-            Self::Start
-            | Self::Settle
-            | Self::Snooze
-            | Self::Wait
-            | Self::Reopen
-            | Self::Pin
-            | Self::ToggleRead
-            | Self::TabDone
-            | Self::OpenInBrowser
-            | Self::AddNote => Group::Item,
-            Self::Attention
-            | Self::MyWork
-            | Self::Todo
-            | Self::Unread
-            | Self::Reviews
-            | Self::MyPrs
-            | Self::Waiting
-            | Self::Snoozed
-            | Self::Settled => Group::GoTo,
-            Self::DraftStandup
-            | Self::SaveStandup
-            | Self::CopyStandup
-            | Self::RedraftStandup
-            | Self::CloseStandup => Group::Standup,
-            Self::Search
-            | Self::NewNote
-            | Self::UnreadOnly
-            | Self::MarkAllRead
-            | Self::Undo
-            | Self::Refresh
-            | Self::LeftSidebar
-            | Self::RightSidebar
-            | Self::Settings
-            | Self::Keybindings => Group::App,
-        }
-    }
-
-    /// The key it starts with. A standup draft runs Claude or Codex, so it
-    /// waits for the user to choose one. The keys for an open draft hold the
-    /// main modifier, as they have to work while the user types in it.
-    const fn default_key(self) -> Option<&'static str> {
-        Some(match self {
-            Self::NextItem => "j",
-            Self::PreviousItem => "k",
-            Self::ToggleItem => "o",
-            Self::NextTab => "]",
-            Self::PreviousTab => "[",
-            Self::Start => "t",
-            Self::Settle => "e",
-            Self::Snooze => "s",
-            Self::Wait => "w",
-            Self::Reopen => "r",
-            Self::Pin => "p",
-            Self::ToggleRead => "u",
-            Self::TabDone => "d",
-            Self::OpenInBrowser => "g",
-            Self::AddNote => "c",
-            Self::Attention => "0",
-            Self::MyWork => "1",
-            Self::Todo => "2",
-            Self::Unread => "3",
-            Self::Reviews => "4",
-            Self::MyPrs => "5",
-            Self::Waiting => "6",
-            Self::Snoozed => "7",
-            Self::Settled => "8",
-            Self::Search => "/",
-            Self::NewNote => "n",
-            Self::UnreadOnly => "f",
-            Self::MarkAllRead => "shift+u",
-            Self::Undo => "z",
-            Self::Refresh => "shift+r",
-            Self::DraftStandup => return None,
-            Self::SaveStandup => "mod+s",
-            Self::CopyStandup => "mod+shift+c",
-            Self::RedraftStandup => "mod+shift+d",
-            Self::CloseStandup => "mod+shift+x",
-            Self::LeftSidebar => "mod+b",
-            Self::RightSidebar => "mod+alt+b",
-            Self::Settings => "mod+,",
-            Self::Keybindings => "?",
-        })
-    }
-
-    #[must_use]
-    pub fn default_chord(self) -> Option<Chord> {
-        self.default_key().and_then(Chord::parse)
-    }
-
-    /// Holding the key down keeps running it
-    #[must_use]
-    pub const fn repeats(self) -> bool {
-        matches!(
-            self,
-            Self::NextItem | Self::PreviousItem | Self::NextTab | Self::PreviousTab
-        )
-    }
-}
 
 /// Modifiers in the order a chord spells them. `mod` is ⌘ on macOS and Ctrl
 /// elsewhere; `ctrl` is the Control key on macOS only.
@@ -412,25 +97,17 @@ impl Chord {
     /// The keys to draw, modifiers first as the platform orders them
     #[must_use]
     pub fn keys(&self, mac: bool) -> Vec<String> {
-        let names: [(&str, &str); 4] = if mac {
-            [("ctrl", "⌃"), ("alt", "⌥"), ("shift", "⇧"), ("mod", "⌘")]
-        } else {
-            [
-                ("mod", "Ctrl"),
-                ("ctrl", "Ctrl"),
-                ("alt", "Alt"),
-                ("shift", "Shift"),
-            ]
-        };
-        names
-            .into_iter()
-            .filter(|(modifier, _)| self.has(modifier))
-            .map(|(_, name)| name.to_owned())
-            .chain([self.key_name(mac)])
-            .collect()
+        let mut keys = Vec::with_capacity(5);
+        for (modifier, name) in platform_modifiers(mac) {
+            if self.has(modifier) {
+                keys.push(name.to_owned());
+            }
+        }
+        keys.push(self.key_name(mac).into_owned());
+        keys
     }
 
-    fn key_name(&self, mac: bool) -> String {
+    fn key_name(&self, mac: bool) -> Cow<'static, str> {
         let name = match self.key() {
             "plus" => "+",
             "space" => "Space",
@@ -448,44 +125,77 @@ impl Chord {
             "arrowdown" => "↓",
             "arrowleft" => "←",
             "arrowright" => "→",
-            other => return other.to_uppercase(),
+            other => return Cow::Owned(other.to_uppercase()),
         };
-        name.to_owned()
+        Cow::Borrowed(name)
     }
 
     /// In one piece for text, such as `⇧U` or `Shift+U`
     #[must_use]
     pub fn label(&self, mac: bool) -> String {
-        self.keys(mac).join(if mac { "" } else { "+" })
+        let mut out = String::with_capacity(self.0.len().saturating_add(4));
+        for (modifier, name) in platform_modifiers(mac) {
+            if self.has(modifier) {
+                if !mac && !out.is_empty() {
+                    out.push('+');
+                }
+                out.push_str(name);
+            }
+        }
+        if !mac && !out.is_empty() {
+            out.push('+');
+        }
+        out.push_str(&self.key_name(mac));
+        out
     }
 
     /// For `aria-keyshortcuts`
     #[must_use]
     pub fn aria(&self, mac: bool) -> String {
-        let key = match self.key() {
-            "arrowup" => "ArrowUp".to_owned(),
-            "arrowdown" => "ArrowDown".to_owned(),
-            "arrowleft" => "ArrowLeft".to_owned(),
-            "arrowright" => "ArrowRight".to_owned(),
-            "pageup" => "PageUp".to_owned(),
-            "pagedown" => "PageDown".to_owned(),
-            "plus" => "Plus".to_owned(),
-            "enter" => "Enter".to_owned(),
-            "backspace" => "Backspace".to_owned(),
+        let key: Cow<'static, str> = match self.key() {
+            "arrowup" => Cow::Borrowed("ArrowUp"),
+            "arrowdown" => Cow::Borrowed("ArrowDown"),
+            "arrowleft" => Cow::Borrowed("ArrowLeft"),
+            "arrowright" => Cow::Borrowed("ArrowRight"),
+            "pageup" => Cow::Borrowed("PageUp"),
+            "pagedown" => Cow::Borrowed("PageDown"),
+            "plus" => Cow::Borrowed("Plus"),
+            "enter" => Cow::Borrowed("Enter"),
+            "backspace" => Cow::Borrowed("Backspace"),
             _ => self.key_name(mac),
         };
-        MODIFIERS
-            .into_iter()
-            .filter(|modifier| self.has(modifier))
-            .map(|modifier| match modifier {
-                "mod" if mac => "Meta",
-                "alt" => "Alt",
-                "shift" => "Shift",
-                _ => "Control",
-            })
-            .chain([key.as_str()])
-            .collect::<Vec<_>>()
-            .join("+")
+        let mut out = String::with_capacity(self.0.len().saturating_add(8));
+        for modifier in MODIFIERS {
+            if self.has(modifier) {
+                if !out.is_empty() {
+                    out.push('+');
+                }
+                out.push_str(match modifier {
+                    "mod" if mac => "Meta",
+                    "alt" => "Alt",
+                    "shift" => "Shift",
+                    _ => "Control",
+                });
+            }
+        }
+        if !out.is_empty() {
+            out.push('+');
+        }
+        out.push_str(&key);
+        out
+    }
+}
+
+const fn platform_modifiers(mac: bool) -> [(&'static str, &'static str); 4] {
+    if mac {
+        [("ctrl", "⌃"), ("alt", "⌥"), ("shift", "⇧"), ("mod", "⌘")]
+    } else {
+        [
+            ("mod", "Ctrl"),
+            ("ctrl", "Ctrl"),
+            ("alt", "Alt"),
+            ("shift", "Shift"),
+        ]
     }
 }
 
@@ -601,20 +311,39 @@ impl Keymap {
 
     /// Whether the keybindings search `query` finds `command`, by its name,
     /// one of its other names, or its key
+    #[cfg(test)]
     #[must_use]
     pub fn matches(&self, command: Command, query: &str, mac: bool) -> bool {
-        let query = query.trim().to_lowercase();
+        let query = query.trim();
         if query.is_empty() {
             return true;
         }
-        let chord = self.chord(command);
-        let is_key = chord
-            .as_ref()
-            .is_some_and(|chord| chord.label(mac).to_lowercase() == query || chord.0 == query);
-        is_key
-            || std::iter::once(command.label())
-                .chain(command.aliases().iter().copied())
-                .any(|name| name.to_lowercase().contains(&query))
+        self.matches_normalized(command, &query.to_lowercase(), mac)
+    }
+
+    /// Same as [`Self::matches`] when `query` is already trimmed and lowercased
+    #[must_use]
+    pub fn matches_normalized(&self, command: Command, query: &str, mac: bool) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let is_key = self.chord(command).is_some_and(|chord| {
+            chord.0 == query || chord.label(mac).to_lowercase() == query
+        });
+        if is_key {
+            return true;
+        }
+        if !query.is_ascii() {
+            return false;
+        }
+        let needle = query.as_bytes();
+        std::iter::once(command.label())
+            .chain(command.aliases().iter().copied())
+            .any(|name| {
+                name.as_bytes()
+                    .windows(needle.len())
+                    .any(|window| window.eq_ignore_ascii_case(needle))
+            })
     }
 }
 

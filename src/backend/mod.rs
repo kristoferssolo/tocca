@@ -38,7 +38,7 @@ use dioxus::{
 use jiff::Timestamp;
 use std::{path::PathBuf, sync::Mutex};
 use thiserror::Error;
-use tokio::sync::OnceCell;
+use tokio::{spawn, sync::OnceCell, task};
 
 /// Set in a debug build to browse the invented threads in [`crate::fixtures`]
 /// instead of real data, without a config file or tokens
@@ -50,7 +50,7 @@ async fn with_credentials<T: Send + 'static>(
     work: impl FnOnce(&dyn SecretStore) -> Result<T, SecretError> + Send + 'static,
 ) -> Result<T, SecretError> {
     refuse_in_tests();
-    tokio::task::spawn_blocking(move || work(&*open_store()?))
+    task::spawn_blocking(move || work(&*open_store()?))
         .await
         .map_err(|_| SecretError::Interrupted)?
 }
@@ -203,7 +203,7 @@ pub async fn shared() -> Operation<'static> {
 pub async fn restart() -> Result<Inbox, String> {
     // Its own task, so a client that gives up on the request cannot cancel
     // a restart halfway, after the old backend stopped polling.
-    tokio::spawn(async { backends().await.restart(connect::restart).await })
+    spawn(async { backends().await.restart(connect::restart).await })
         .await
         .map_err(|error| {
             error!("The restart task ended without an answer");
