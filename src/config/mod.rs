@@ -346,9 +346,34 @@ mod tests {
     )]
     #[case::bad_email(&MINIMAL.replace("reader@example.test", "not-an-email"), "jira.account_email")]
     #[case::zero_poll(&format!("poll_interval_seconds = 0\n{MINIMAL}"), "poll_interval_seconds")]
+    #[case::zero_jira_lookback(
+        &MINIMAL.replace("[jira]\n", "[jira]\ndone_within_days = 0\n"),
+        "jira.done_within_days"
+    )]
     #[case::blank_path(&format!("database_path = \" \"\n{MINIMAL}"), "database_path")]
     #[case::empty_weekdays(&format!("{MINIMAL}\n[standup]\nweekdays = []\n"), "standup.weekdays")]
+    #[case::blank_mention_name(&format!("mention_names = [\" \"]\n{MINIMAL}"), "mention_names")]
+    #[case::bad_slack_url(
+        &format!("{MINIMAL}api_base = \"ftp://chat.example.test\"\n"),
+        "slack.api_base"
+    )]
+    #[case::zero_github_lookback(
+        &MINIMAL.replace("[github]\n", "[github]\nmerged_within_days = 0\n"),
+        "github.merged_within_days"
+    )]
+    #[case::zero_slack_lookback(&format!("{MINIMAL}lookback_days = 0\n"), "slack.lookback_days")]
+    #[case::blank_workflow_status(
+        &format!("{MINIMAL}\n[workflow]\nreview_status = \" \"\n"),
+        "workflow.review_status"
+    )]
+    #[case::blank_staging_workflow(
+        &format!("{MINIMAL}\n[workflow]\nstaging_workflow = \" \"\n"),
+        "workflow.staging_workflow"
+    )]
+    #[case::blank_cli(&format!("{MINIMAL}\n[standup]\nclaude_path = \" \"\n"), "standup.claude_path")]
+    #[case::blank_model(&format!("{MINIMAL}\n[standup]\nmodel = \" \"\n"), "standup.model")]
     #[case::unknown_provider(&format!("{MINIMAL}\n[standup]\nprovider = \"other\"\n"), "standup.provider")]
+    #[case::blank_prompt(&format!("{MINIMAL}\n[standup]\nprompt = \" \"\n"), "standup.prompt")]
     fn field_errors_name_the_setting_and_file(#[case] content: &str, #[case] expected_field: &str) {
         let dir = assert_ok!(tempfile::tempdir());
         let path = write_config(&dir, content);

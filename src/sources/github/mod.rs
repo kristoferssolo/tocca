@@ -685,9 +685,17 @@ mod tests {
             .append_header("x-ratelimit-reset", "1784548800"),
         |error| assert_matches!(error, GitHubError::RateLimited { retry_after: None, resets_at: Some(at) } if at.as_second() == 1_784_548_800)
     )]
+    #[case::secondary_rate_limit(
+        ResponseTemplate::new(403).set_body_json(json!({"message":"You have exceeded a secondary rate limit."})),
+        |error| assert_matches!(error, GitHubError::RateLimited { retry_after: None, resets_at: None })
+    )]
     #[case::retry_after(
         ResponseTemplate::new(429).append_header("retry-after", "60"),
         |error| assert_matches!(error, GitHubError::RateLimited { retry_after: Some(delay), .. } if delay.as_secs() == 60)
+    )]
+    #[case::invalid_cursor(
+        fixture_response(r#"{"data":{"search":{"issueCount":51,"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":null}}}}"#).append_header("x-ratelimit-remaining", "0"),
+        |error| assert_matches!(error, GitHubError::InvalidCursor)
     )]
     #[case::search_limit(
         fixture_response(r#"{"data":{"search":{"issueCount":1001,"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"page-1"}}}}"#),

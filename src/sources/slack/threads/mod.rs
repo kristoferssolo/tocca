@@ -434,6 +434,8 @@ mod tests {
     }
 
     #[rstest]
+    #[case::channel_not_found("channel_not_found", true)]
+    #[case::access_denied("access_denied", true)]
     #[case::not_in_channel("not_in_channel", true)]
     #[case::rejected_token("invalid_auth", false)]
     #[tokio::test]

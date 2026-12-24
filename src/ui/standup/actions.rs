@@ -140,8 +140,9 @@ mod tests {
             tests::Screen,
         },
     };
-    use claims::assert_ok;
+    use claims::{assert_none, assert_ok, assert_some};
     use jiff::Timestamp;
+    use std::assert_matches;
 
     fn at(text: &str) -> Timestamp {
         assert_ok!(text.parse())
@@ -248,6 +249,45 @@ mod tests {
             state.finish_drafting(current, newer, Err(ServerFnError::new("timed out")));
             assert_eq!(*state.standup.shown.peek(), ready("Newer edits"));
         });
+    }
+
+    #[test]
+    fn choosing_a_period_validates_bounds_and_resets_on_default() {
+        let mut screen = Screen::start(Vec::new());
+        screen.after(|mut state| {
+            state.standup.show_plan(plan(period()), None);
+            state.standup.shown.set(Standup::Ready(StandupEdit {
+                id: StandupId(1),
+                text: "1. Shipped it".to_owned(),
+                period: Some(period()),
+                problem: None,
+            }));
+        });
+
+        let earlier = StandupPeriod {
+            from: at("2026-12-03T08:00:00Z"),
+            ..period()
+        };
+        screen.after(|state| state.standup.choose(earlier));
+        assert_eq!(*screen.state.standup.chosen.peek(), Some(earlier));
+        assert_none!(screen.state.standup.period_problem.peek().as_ref());
+
+        let empty = StandupPeriod {
+            from: period().to,
+            ..period()
+        };
+        screen.after(|state| state.standup.choose(empty));
+        assert_some!(screen.state.standup.period_problem.peek().as_ref());
+        screen.in_runtime(|| screen.state.redraft_open_standup());
+        assert_matches!(
+            *screen.state.standup.shown.peek(),
+            Standup::Ready(_),
+            "redraft is refused while the period is invalid"
+        );
+
+        screen.after(|state| state.standup.choose(period()));
+        assert_none!(screen.state.standup.period_problem.peek().as_ref());
+        assert_none!(*screen.state.standup.chosen.peek());
     }
 
     #[test]
