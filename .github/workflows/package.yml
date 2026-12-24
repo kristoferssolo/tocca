@@ -92,9 +92,11 @@ jobs:
         shell: pwsh
         run: |
           Start-Process target/package/tocca-windows-x64-setup.exe -ArgumentList /S -Wait
-          $app = Start-Process "$env:LOCALAPPDATA\Programs\Tocca\tocca.exe" -PassThru
+          # A panic message goes only to stderr
+          $app = Start-Process "$env:LOCALAPPDATA\Programs\Tocca\tocca.exe" -PassThru `
+              -RedirectStandardError "$env:RUNNER_TEMP\stderr.log"
           Start-Sleep -Seconds 10
-          Get-Content "$env:LOCALAPPDATA\tocca\logs\tocca.log"
+          Get-Content "$env:LOCALAPPDATA\tocca\logs\tocca.log", "$env:RUNNER_TEMP\stderr.log"
           if ($app.HasExited) { throw "tocca exited with code $($app.ExitCode)" }
           Stop-Process $app
       - name: Upload the packages

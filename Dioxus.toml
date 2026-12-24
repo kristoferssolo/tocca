@@ -24,5 +24,10 @@ recommends = ["libsecret-tools"]
 signing_identity = "-"
 hardened_runtime = false
 
+[bundle.windows]
+# Windows 11 comes with WebView2. The installer downloads it where it is
+# missing, instead of carrying the whole runtime.
+webview_install_mode = { EmbedBootstrapper = { silent = true } }
+
 [bundle.windows.nsis]
 installer_icon = "icons/icon.ico"
