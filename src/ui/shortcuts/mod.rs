@@ -17,7 +17,7 @@ use crate::{
         save_storage, send_eval,
         shortcuts::{
             keymap::{Chord, Command, Keymap},
-            run::{Focused, Place},
+            run::{Fits, Focused, Place},
         },
     },
 };
@@ -61,7 +61,7 @@ enum KeyEvent {
         item: Option<ThreadId>,
         request: Option<String>,
         place: Place,
-        wide: bool,
+        fits: Fits,
     },
     Recorded {
         chord: String,
@@ -277,13 +277,13 @@ pub fn use_shortcuts() {
                     item,
                     request,
                     place,
-                    wide,
+                    fits,
                 } => {
                     let on = Focused {
                         item,
                         request,
                         place,
-                        wide,
+                        fits,
                     };
                     app.run(command, &on);
                 }

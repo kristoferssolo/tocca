@@ -107,7 +107,8 @@ impl Groups {
         groups
     }
 
-    /// The threads of `section`. Needs attention lists requests instead.
+    /// The threads of `section`. Your move lists its items with their
+    /// steps instead.
     #[must_use]
     pub fn section(&self, section: Section) -> &[Arc<Thread>] {
         match section {
@@ -170,11 +171,10 @@ const fn mark_time(state: ThreadState) -> Option<Timestamp> {
 }
 
 /// The part of the outline on show. Search results replace it while a query
-/// is typed. The navigator lists them all; the header switches between Needs
-/// attention, My work, and Todo.
+/// is typed. The navigator lists them all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
-    /// What needs the user, by request instead of by thread
+    /// What needs the user, one step at a time
     #[default]
     Attention,
     Inbox,
@@ -188,7 +188,7 @@ impl Section {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::Attention => "Needs attention",
+            Self::Attention => "Your move",
             Self::Inbox => "My work",
             Self::Todo => "Todo",
             Self::Unread => "Unread",
@@ -198,9 +198,8 @@ impl Section {
     }
 }
 
-/// A collapsible section pinned under the outline. It opens above its header
-/// without replacing the [`Section`] on show; the webview remembers which
-/// are open by their serialized names.
+/// Work that is not the user's move, in a section of the left sidebar that
+/// folds. The webview remembers which are open by their serialized names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shelf {
@@ -210,13 +209,24 @@ pub enum Shelf {
 }
 
 impl Shelf {
-    /// In the order the bar lists them.
+    /// In the order the sidebar lists them
     pub const ALL: [Self; 3] = [Self::Waiting, Self::Snoozed, Self::Settled];
+
+    /// The shelf that work in `state` is on, unless it is the user's move
+    #[must_use]
+    pub const fn of(state: ThreadState) -> Option<Self> {
+        match state {
+            ThreadState::Inbox | ThreadState::Todo => None,
+            ThreadState::Waiting => Some(Self::Waiting),
+            ThreadState::Snoozed { .. } => Some(Self::Snoozed),
+            ThreadState::Settled { .. } => Some(Self::Settled),
+        }
+    }
 
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::Waiting => "Waiting",
+            Self::Waiting => "Their move",
             Self::Snoozed => "Snoozed",
             Self::Settled => "Settled",
         }

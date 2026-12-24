@@ -1,6 +1,6 @@
 //! What the sidebars beside the outline show, kept apart from the components
-//! so it can be tested without rendering: which item the user works in, where
-//! an item lives in the outline, recent activity, and an item's details.
+//! so it can be tested without rendering: which item the user works in, what
+//! the lists hold, recent activity, and an item's details.
 
 mod activity;
 mod details;
@@ -10,7 +10,7 @@ pub use crate::ui::navigator::{
     details::{Blocker, Details, Fact, Opens, Tone, details},
 };
 use crate::{
-    domain::{Thread, ThreadId, ThreadState},
+    domain::{Thread, ThreadId},
     ui::view::{self, Groups, SearchQuery, Section, Shelf},
 };
 use serde::{Deserialize, Serialize};
@@ -102,19 +102,23 @@ impl Focus {
     }
 }
 
-/// The sidebars the user shows. They last across restarts; on a narrow
-/// window both open on demand over the outline instead.
+/// The sidebars the user shows. They last across restarts; a window without
+/// room for one opens it on demand over the outline instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Panels {
     pub left: bool,
     pub right: bool,
+    /// The left one unfolds its other lists
+    #[serde(default)]
+    pub lists: bool,
 }
 
 impl Default for Panels {
     fn default() -> Self {
         Self {
             left: true,
-            right: true,
+            right: false,
+            lists: false,
         }
     }
 }
@@ -126,61 +130,7 @@ pub enum Side {
     Right,
 }
 
-/// What showing an item takes: the outline keeps its section and search
-/// while they list the item, and otherwise moves to where it lives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Route {
-    pub close_search: bool,
-    /// Switch to this section
-    pub section: Option<Section>,
-    /// Open this shelf
-    pub shelf: Option<Shelf>,
-    /// Stop showing only unread work
-    pub show_read: bool,
-}
-
-/// How to show `thread`. `listed` says whether the outline lists it now, as
-/// [`outline_threads`] gives them, under `section`, the open search, and the
-/// unread filter.
-#[must_use]
-pub fn route(
-    thread: &Thread,
-    listed: bool,
-    section: Section,
-    searching: bool,
-    unread_only: bool,
-) -> Route {
-    if listed {
-        return Route::default();
-    }
-    let mut route = Route {
-        close_search: searching,
-        ..Route::default()
-    };
-    let home = match thread.state {
-        ThreadState::Inbox => Section::Inbox,
-        ThreadState::Todo => Section::Todo,
-        ThreadState::Waiting => {
-            route.shelf = Some(Shelf::Waiting);
-            return route;
-        }
-        ThreadState::Snoozed { .. } => {
-            route.shelf = Some(Shelf::Snoozed);
-            return route;
-        }
-        ThreadState::Settled { .. } => {
-            route.shelf = Some(Shelf::Settled);
-            return route;
-        }
-    };
-    if section != home {
-        route.section = Some(home);
-    }
-    route.show_read = unread_only && !view::is_unread(thread);
-    route
-}
-
-/// What the outline lists, before the shelves.
+/// What the outline lists.
 #[derive(Debug, Clone, Copy)]
 pub struct Listing<'a> {
     pub threads: &'a [Arc<Thread>],
@@ -249,54 +199,15 @@ pub const fn settled_shown_for(index: usize) -> usize {
     SETTLED_FIRST.saturating_add(pages.saturating_mul(SETTLED_PAGE))
 }
 
-/// The items shelf `which` lists: its own, except those the outline above
-/// already lists, as Unread and the pull request sections may, so no item
-/// shows twice.
-#[must_use]
-pub fn shelf_rows(groups: &Groups, which: Shelf, listed: &HashSet<ThreadId>) -> Vec<Arc<Thread>> {
-    groups
-        .shelf(which)
-        .iter()
-        .filter(|thread| !listed.contains(&thread.id))
-        .cloned()
-        .collect()
-}
-
-/// The ids of the items on screen: the `listed` ones, and those on the open
-/// shelves unless the search hides them, the first `settled_shown` of
-/// Settled. Only these can be the item the user works in, so an item left
-/// open in another section, or on a closed shelf, does not take over the
-/// right sidebar.
-#[must_use]
-pub fn visible_ids(
-    groups: &Groups,
-    listed: &HashSet<ThreadId>,
-    shelves: Option<&HashSet<Shelf>>,
-    searching: bool,
-    settled_shown: usize,
-) -> HashSet<ThreadId> {
-    let mut ids = listed.clone();
-    ids.extend(shelved_ids(
-        groups,
-        listed,
-        shelves,
-        searching,
-        settled_shown,
-    ));
-    ids
-}
-
-/// The ids of the items on the open shelves in the order they show, as
-/// [`visible_ids`] counts them.
+/// The ids of the items on the open shelves in the order they show, the first
+/// `settled_shown` of Settled
 #[must_use]
 pub fn shelved_ids(
     groups: &Groups,
-    listed: &HashSet<ThreadId>,
     shelves: Option<&HashSet<Shelf>>,
-    searching: bool,
     settled_shown: usize,
 ) -> Vec<ThreadId> {
-    let Some(shelves) = shelves.filter(|_| !searching) else {
+    let Some(shelves) = shelves else {
         return Vec::new();
     };
     Shelf::ALL
@@ -308,12 +219,8 @@ pub fn shelved_ids(
             } else {
                 usize::MAX
             };
-            groups
-                .shelf(shelf)
-                .iter()
-                .filter(|thread| !listed.contains(&thread.id))
-                .take(limit)
-                .map(|thread| thread.id.clone())
+            let threads = groups.shelf(shelf).iter().take(limit);
+            threads.map(|thread| thread.id.clone())
         })
         .collect()
 }
@@ -343,7 +250,7 @@ pub fn pinned(pins: &[ThreadId], threads: &[Arc<Thread>]) -> Vec<Arc<Thread>> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Context, PullRequest},
+        domain::{Context, PullRequest, ThreadState},
         fixtures,
     };
     use claims::{assert_ok, assert_some};
@@ -508,34 +415,6 @@ mod tests {
                 .reviews
                 .iter()
                 .all(|thread| !matches!(thread.state, ThreadState::Settled { .. }))
-        );
-    }
-
-    #[rstest]
-    #[case::listed("Payment holds API", true, Section::Unread, false, Route::default())]
-    #[case::other_section("Payment holds API", false, Section::Todo, false, Route { section: Some(Section::Inbox), ..Route::default() })]
-    #[case::filtered_out_as_read("Payment holds API", false, Section::Inbox, true, Route { show_read: true, ..Route::default() })]
-    #[case::not_in_results("Payment holds API", false, Section::Inbox, false, Route { close_search: true, ..Route::default() })]
-    #[case::on_a_shelf(
-        "Bulk export endpoint",
-        false,
-        Section::Inbox,
-        false,
-        Route { close_search: true, shelf: Some(Shelf::Waiting), ..Route::default() }
-    )]
-    fn showing_an_item_moves_only_when_the_outline_does_not_list_it(
-        #[case] title: &str,
-        #[case] listed: bool,
-        #[case] section: Section,
-        #[case] unread_only: bool,
-        #[case] expected: Route,
-    ) {
-        let threads = threads();
-        let thread = by_title(&threads, title);
-        let searching = expected.close_search;
-        assert_eq!(
-            route(&thread, listed, section, searching, unread_only),
-            expected
         );
     }
 

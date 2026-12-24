@@ -1,11 +1,12 @@
-//! The sidebars beside the outline. The left one, the navigator, switches
-//! between Needs attention, My work, Todo, Unread, the user's pins, and their pull requests.
-//! The right one shows recent activity, or the details of the item the user
-//! works in. Wide windows show them in the margins around the outline, each
-//! hidden on demand; narrow windows open them over the outline instead.
+//! The sidebars beside the main pane. The left one, the navigator, lists the
+//! work. The right one, hidden until the user asks for it, shows recent
+//! activity or the details of the item the user works in. Windows with room
+//! show them beside the pane; narrower ones open them over it instead, the
+//! right one sooner than the left.
 
 mod left;
 mod right;
+mod work;
 
 pub use crate::ui::sidebars::{
     left::{Navigator, SEARCH_FIELD_ID, SettingsButton, StandupButton},
@@ -56,6 +57,15 @@ impl Side {
         }
     }
 
+    /// The classes of the buttons that show while this side fits beside the
+    /// pane, and while it opens over it
+    const fn button_classes(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Left => ("nav-wide", "nav-narrow"),
+            Self::Right => ("panel-wide", "panel-narrow"),
+        }
+    }
+
     const fn name(self) -> &'static str {
         match self {
             Self::Left => "navigation",
@@ -81,11 +91,12 @@ pub fn ShowPanel(side: Side) -> Element {
     let label = format!("Show {}", side.name());
     let tip = state.shortcuts.tip(&label, side.command());
     let keys = state.shortcuts.aria(side.command());
+    let (wide, narrow) = side.button_classes();
     rsx! {
         if !shown {
             button {
                 r#type: "button",
-                class: "btn-icon panel-wide",
+                class: "btn-icon {wide}",
                 "data-tip": "{tip}",
                 "data-tip-side": "bottom",
                 aria_label: "{label}",
@@ -99,7 +110,7 @@ pub fn ShowPanel(side: Side) -> Element {
         button {
             r#type: "button",
             id: side.opener_id(),
-            class: "btn-icon panel-narrow",
+            class: "btn-icon {narrow}",
             "data-tip": "{tip}",
             "data-tip-side": "bottom",
             aria_label: "{label}",
@@ -121,13 +132,17 @@ pub fn ShowPanel(side: Side) -> Element {
 fn Panel(side: Side, label: String, heading: Element, children: Element) -> Element {
     let state = use_context::<AppState>();
     let shown = use_panel_shown(side);
-    let drawer = use_memo(move || *state.drawer.read() == Some(side))();
+    let open = use_memo(move || *state.drawer.read())();
+    let drawer = open == Some(side);
+    // The other sidebar's drawer dims this one, so nothing here takes focus.
+    let covered = open.is_some() && !drawer;
     let hide = format!("Hide {}", side.name());
     let hide_tip = state.shortcuts.tip(&hide, side.command());
     let close_drawer = move || {
         state.close_drawer();
         focus_after_render(side.opener_id());
     };
+    let (wide, narrow) = side.button_classes();
     rsx! {
         aside {
             id: side.panel_id(),
@@ -136,6 +151,7 @@ fn Panel(side: Side, label: String, heading: Element, children: Element) -> Elem
             aria_label: "{label}",
             "data-collapsed": (!shown).then_some(""),
             "data-drawer": drawer.then_some(""),
+            "inert": covered.then_some("true"),
             onkeydown: move |event| {
                 if drawer && event.key() == Key::Escape {
                     close_drawer();
@@ -145,7 +161,7 @@ fn Panel(side: Side, label: String, heading: Element, children: Element) -> Elem
                 {heading}
                 button {
                     r#type: "button",
-                    class: "btn-icon panel-wide ml-auto",
+                    class: "btn-icon {wide} ml-auto",
                     "data-tip": "{hide_tip}",
                     "data-tip-side": "bottom",
                     aria_label: "{hide}",
@@ -158,7 +174,7 @@ fn Panel(side: Side, label: String, heading: Element, children: Element) -> Elem
                 button {
                     r#type: "button",
                     id: side.closer_id(),
-                    class: "btn-icon panel-narrow ml-auto",
+                    class: "btn-icon {narrow} ml-auto",
                     "data-tip": "Close",
                     "data-tip-side": "bottom",
                     aria_label: "Close {side.name()}",

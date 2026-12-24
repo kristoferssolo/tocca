@@ -55,7 +55,14 @@ const takesText = (element) =>
 // oxlint-disable-next-line no-unused-vars
 const listen = async (channel) => {
   const mac = /mac|iphone|ipad/i.test(navigator.platform);
-  const wideQuery = window.matchMedia("(width >= 1180px)");
+  const leftFits = window.matchMedia("(width >= 760px)");
+  const rightFits = window.matchMedia("(width >= 1180px)");
+  const places = {
+    ".work-toggle": "row",
+    "[role=tab]": "tab",
+    "[data-side]": "side",
+    ".attention-pane": "pane",
+  };
   let bindings = {};
   let recording = false;
 
@@ -79,14 +86,14 @@ const listen = async (channel) => {
     event.preventDefault();
     if (event.repeat && !binding.repeats) return;
     const focused = document.activeElement;
-    const on = (selector) => focused?.closest(selector) != null;
+    const selector = Object.keys(places).find((selector) => focused?.closest(selector) != null);
     channel.send({
       type: "run",
       command: binding.command,
       item: focused?.closest("[data-item]")?.dataset.item ?? null,
       request: focused?.closest("[data-request]")?.dataset.request ?? null,
-      place: on(".work-toggle") ? "row" : on("[role=tab]") ? "tab" : on(".attention-reading") ? "reading" : "elsewhere",
-      wide: wideQuery.matches,
+      place: places[selector] ?? "elsewhere",
+      fits: { left: leftFits.matches, right: rightFits.matches },
     });
   };
 

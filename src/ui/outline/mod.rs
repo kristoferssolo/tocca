@@ -1,34 +1,28 @@
-//! The user's work as one outline, or as what needs them while Needs
-//! attention is on show. Items expand in place, several at a time, with a side
-//! tab per context that the user can reorder. Todo sits behind a switch in My
-//! work's header; Waiting, Snoozed, and Settled open in place from a
-//! bar pinned to the bottom of the window.
+//! The main pane: the step the user is on, or a section or search results as
+//! an outline. Items there expand in place, several at a time, with a side tab
+//! per context that the user can reorder.
 
 mod actions;
 mod header;
 mod item;
 mod read;
-mod shelves;
 mod tabs;
 
 pub use crate::ui::outline::{
     actions::{PinButton, StartButton, StartFailure, is_marked},
     header::SEARCH_ID,
-    item::row_id,
-    read::use_read_after_dwell,
-    shelves::Shelves,
+    item::{ItemDetail, row_id},
+    read::{ReadMenu, use_read_after_dwell},
     tabs::tab_id,
 };
 use crate::ui::{
     AppState, Standup,
-    attention::{requests, split::AttentionSplit},
+    attention::pane::WorkPane,
     detail::{Composer, review_source},
     outline::{
-        header::{Header, Notices, SearchBar},
+        header::{Header, Notices, PaneHeader, SearchBar},
         item::WorkItem,
-        read::ReadMenu,
     },
-    snooze::CustomSnoozeSlot,
     standup::StandupPanel,
     use_replay,
     view::{self, Section},
@@ -64,9 +58,7 @@ pub fn Outline() -> Element {
     };
     // An unread list keeps items read while open; its count is what is
     // still unread.
-    let count = if attends {
-        requests::immediate(&state.attention.shown.read())
-    } else if unread_only || (query.is_none() && section == Section::Unread) {
+    let count = if unread_only || (query.is_none() && section == Section::Unread) {
         view::unread_count(&shown)
     } else {
         shown.len()
@@ -82,24 +74,27 @@ pub fn Outline() -> Element {
     rsx! {
         div {
             class: "work-outline mx-auto w-full px-5 pt-1",
-            class: if attends { "attention-view" },
             class: if reviews { "reviews-view" } else { "max-w-[1100px]" },
-            Header {
-                source,
-                title,
-                count,
-                pop,
-                searching: query.is_some(),
-                todo_count,
-                todo_unread,
-                any_unread,
+            if attends {
+                PaneHeader {}
+            } else {
+                Header {
+                    source,
+                    title,
+                    count,
+                    pop,
+                    searching: query.is_some(),
+                    todo_count,
+                    todo_unread,
+                    any_unread,
+                }
             }
             SearchBar {}
             Notices {}
             StandupSlot {}
             ComposerSlot {}
             if attends {
-                AttentionSplit {}
+                WorkPane {}
             } else {
                 // A one-item keyed list, so switching sections mounts a new list
                 // that the row motion treats as fresh instead of animating every
@@ -123,9 +118,6 @@ pub fn Outline() -> Element {
                     p { class: "px-1 py-6 text-muted", "{empty}" }
                 }
             }
-            UndoToast {}
-            ReadMenu {}
-            CustomSnoozeSlot {}
         }
     }
 }
@@ -155,15 +147,15 @@ fn ComposerSlot() -> Element {
     }
 }
 
-/// Offers Undo for a few seconds after work is put away, above the shelf
-/// bar, and says what brings it back.
+/// Offers Undo for a few seconds after work is put away, and says what brings
+/// it back.
 #[component]
-fn UndoToast() -> Element {
+pub fn UndoToast() -> Element {
     let state = use_context::<AppState>();
     let toast = state.toast.read();
     rsx! {
         div {
-            class: "toast fixed right-4 bottom-14 z-10 max-[550px]:bottom-20 flex w-[min(360px,calc(100%-32px))] items-center gap-2 rounded-[10px] border border-control-hover bg-control px-2.5 py-2 shadow-[0_14px_32px_-18px_rgba(0,0,0,0.75)]",
+            class: "toast fixed right-4 bottom-4 z-40 flex w-[min(360px,calc(100%-32px))] items-center gap-2 rounded-[10px] border border-control-hover bg-control px-2.5 py-2 shadow-[0_14px_32px_-18px_rgba(0,0,0,0.75)]",
             role: "status",
             "data-visible": toast.visible.then_some(""),
             span { class: "flex min-w-0 flex-1 flex-col",

@@ -12,8 +12,20 @@ use dioxus::prelude::*;
 
 pub const SEARCH_ID: &str = "search";
 
-/// The section's title and count, the switches to Needs attention, My work,
-/// and Todo, and the tools.
+/// The buttons that show the sidebars, over the step the user is on.
+#[component]
+pub(super) fn PaneHeader() -> Element {
+    rsx! {
+        header { class: "flex min-h-8 items-center justify-between",
+            ShowPanel { side: Side::Left }
+            span { class: "ml-auto inline-flex",
+                ShowPanel { side: Side::Right }
+            }
+        }
+    }
+}
+
+/// The section's title and count, the way back to Your move, and the tools.
 #[component]
 pub(super) fn Header(
     source: Option<Element>,
@@ -105,12 +117,6 @@ fn HeaderActions(
     let navigator_shown = use_panel_shown(Side::Left);
     let shortcuts = state.shortcuts;
     let in_work = !searching && section == Section::Inbox;
-    let searching_attention = searching && section == Section::Attention;
-    let other = if in_work || searching_attention {
-        Section::Attention
-    } else {
-        Section::Inbox
-    };
     rsx! {
         if any_unread {
             button {
@@ -132,8 +138,8 @@ fn HeaderActions(
             button {
                 r#type: "button",
                 class: "btn-text",
-                onclick: move |_| state.show(other),
-                "{other.title()}"
+                onclick: move |_| state.show(Section::Attention),
+                "{Section::Attention.title()}"
             }
         }
         if in_work && todo_count > 0 {
@@ -167,7 +173,7 @@ fn HeaderActions(
         button {
             r#type: "button",
             class: "btn-icon",
-            class: if navigator_shown { "panel-narrow" },
+            class: if navigator_shown { "nav-narrow" },
             "data-tip": shortcuts.tip("Search", Command::Search),
             "data-tip-side": "bottom",
             aria_label: "Search work",
@@ -190,9 +196,7 @@ pub(super) fn SearchBar() -> Element {
         return rsx! {};
     };
     rsx! {
-        div {
-            class: "outline-search",
-            class: if navigator_shown { "panel-narrow" },
+        div { class: "outline-search", class: if navigator_shown { "nav-narrow" },
             Icon { glyph: Glyph::Search }
             input {
                 id: SEARCH_ID,

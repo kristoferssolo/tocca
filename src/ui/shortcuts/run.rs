@@ -6,8 +6,9 @@ use crate::{
     domain::{Thread, ThreadId, ThreadState},
     ui::{
         AppState,
+        attention::{pane::PANE_ID, selection::row_id as side_row_id},
         detail::composer_id,
-        navigator::{self, Side},
+        navigator::Side,
         outline::{SEARCH_ID, is_marked, row_id, tab_id},
         reveal, send_eval,
         settings::Page,
@@ -36,10 +37,19 @@ pub enum Place {
     Row,
     /// One of an item's side tabs
     Tab,
-    /// The request beside the list in Needs attention
-    Reading,
+    /// The list of work in the left sidebar
+    Side,
+    /// The step or item in the main pane
+    Pane,
     #[default]
     Elsewhere,
+}
+
+/// The sidebars the window has room for beside the main pane
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct Fits {
+    pub left: bool,
+    pub right: bool,
 }
 
 /// Where the user was when they pressed the key
@@ -47,11 +57,10 @@ pub enum Place {
 pub struct Focused {
     /// The item with the keyboard focus, on its row or inside it
     pub item: Option<ThreadId>,
-    /// The request with the keyboard focus, by its id
+    /// The step with the keyboard focus, by its id
     pub request: Option<String>,
     pub place: Place,
-    /// The window shows the sidebars beside the outline
-    pub wide: bool,
+    pub fits: Fits,
 }
 
 impl AppState {
@@ -61,8 +70,8 @@ impl AppState {
             Command::Settings => return self.settings.show(None),
             Command::Keybindings => return self.settings.show(Some(Page::Keybindings)),
             _ if *self.settings.open.peek() || self.settings.busy() => return,
-            Command::LeftSidebar => return self.press_panel(Side::Left, on.wide),
-            Command::RightSidebar => return self.press_panel(Side::Right, on.wide),
+            Command::LeftSidebar => return self.press_panel(Side::Left, on.fits.left),
+            Command::RightSidebar => return self.press_panel(Side::Right, on.fits.right),
             _ => self.close_drawer(),
         }
         match command {
@@ -79,7 +88,7 @@ impl AppState {
             Command::Settled => self.press_shelf(Shelf::Settled),
             Command::Search => {
                 let panels = self.panels.peek().unwrap_or_default();
-                if on.wide && panels.left {
+                if on.fits.left && panels.left {
                     return focus(SEARCH_FIELD_ID.to_owned());
                 }
                 if self.query.peek().is_none() {
@@ -129,30 +138,18 @@ impl AppState {
             || self.custom_snooze.peek().is_some()
     }
 
-    /// The items on open shelves in the order they show
-    fn shelved_rows(self) -> Vec<ThreadId> {
-        navigator::shelved_ids(
-            &self.groups.peek(),
-            &self.listed.peek(),
-            self.shelves.peek().as_ref(),
-            self.query.peek().is_some(),
-            *self.settled_shown.peek(),
-        )
-    }
-
-    /// The items on screen in the order they show
+    /// The items of the outline in the order they show
     fn rows(self) -> Vec<ThreadId> {
         self.outline_threads
             .peek()
             .iter()
             .map(|thread| thread.id.clone())
-            .chain(self.shelved_rows())
             .collect()
     }
 
     fn step_item(self, on: &Focused, forward: bool) {
-        if self.attends() {
-            self.step_request(on, self.shelved_rows(), forward);
+        if on.place == Place::Side || self.attends() {
+            self.step_side(on, forward);
             return;
         }
         let active = self.active();
@@ -163,6 +160,13 @@ impl AppState {
     }
 
     fn run_on_item(mut self, command: Command, on: &Focused) {
+        // The sidebar's own row shows in the main pane before a key acts on
+        // it, so what the key opens has a place there.
+        if on.place == Place::Side
+            && let Some(id) = &on.item
+        {
+            self.select_item(id);
+        }
         if let Some(request) = self.focused_request(on)
             && self.run_on_request(command, &request, on)
         {
@@ -180,7 +184,9 @@ impl AppState {
         let Some(thread) = thread else {
             return;
         };
-        // An item that leaves under the keyboard hands the focus to the next.
+        // An item that leaves the outline under the keyboard hands the focus
+        // to the next. The sidebar does so with every inbox update.
+        let attends = self.attends();
         let leaves = matches!(
             command,
             Command::Start | Command::Settle | Command::Snooze | Command::Wait | Command::Reopen
@@ -188,7 +194,7 @@ impl AppState {
         let next = on
             .item
             .as_ref()
-            .filter(|_| leaves)
+            .filter(|_| leaves && !attends)
             .and_then(|id| neighbor(&self.rows(), id).cloned());
         self.shortcuts
             .successor
@@ -196,6 +202,11 @@ impl AppState {
         let marked = is_marked(thread.state);
         let waiting = thread.state == ThreadState::Waiting;
         match command {
+            Command::ToggleItem if attends => focus(if on.place == Place::Pane {
+                side_row_id(&id)
+            } else {
+                PANE_ID.to_owned()
+            }),
             Command::ToggleItem => {
                 self.toggle(&id);
                 focus(row_id(&id));
@@ -236,7 +247,11 @@ impl AppState {
         }
     }
 
+    /// Whether all of item `id` is on show
     fn is_expanded(self, id: &ThreadId) -> bool {
+        if self.attends_now() {
+            return self.attention.opened.peek().as_ref() == Some(id);
+        }
         self.expanded.peek().contains(id)
     }
 
@@ -324,7 +339,7 @@ impl AppState {
             "row"
         };
         let menu = format!("{kind}-{place}-{}", thread.id);
-        reveal(format!("{menu}-trigger"), "nearest");
+        reveal(format!("{menu}-trigger"));
         self.toggle_snooze_menu(menu);
     }
 }

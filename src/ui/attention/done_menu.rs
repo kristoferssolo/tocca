@@ -62,7 +62,6 @@ pub(super) fn DoneMenu(
     item_key: Option<String>,
     requests: usize,
     asked: bool,
-    primary: bool,
     ending: Option<Ending>,
     also_ends: Vec<String>,
 ) -> Element {
@@ -92,11 +91,7 @@ pub(super) fn DoneMenu(
         };
         state.shortcuts.tip(&label, Command::TabDone)
     });
-    let class = if primary {
-        "btn btn-small btn-primary"
-    } else {
-        "btn btn-small"
-    };
+    let class = "btn btn-small";
     let toggle_for = menu.clone();
     let toggle = move |_| state.toggle_snooze_menu(toggle_for.clone());
     rsx! {

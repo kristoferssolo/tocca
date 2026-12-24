@@ -24,29 +24,32 @@ use crate::backend;
 use crate::{
     api::{self, Inbox},
     ui::{
-        outline::{Outline, Shelves},
+        outline::{Outline, ReadMenu, UndoToast},
         settings::SettingsSlot,
         shortcuts::{keymap::Keymap, use_shortcuts},
         sidebars::{DrawerBackdrop, Navigator, Rail},
-        snooze::presets,
+        snooze::{CustomSnoozeSlot, presets},
         standup::Standup,
         state::{AppState, Starting, use_app_state},
         title_bar::TitleBar,
-        view::{Phase, Replay},
+        view::{Phase, Replay, Shelf},
     },
 };
 use dioxus::{core::spawn_forever, prelude::*};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const SIDEBAR_MOTION_JS: Asset = asset!("/assets/sidebar-motion.js");
 const TOOLTIP_JS: Asset = asset!("/assets/tooltip.js");
-const SPLIT_JS: Asset = asset!("/assets/split.js");
 
 /// Webview `localStorage` keys for UI preferences that last across restarts.
 const TAB_ORDER_KEY: &str = "tocca.tab-order";
-const SHELVES_KEY: &str = "tocca.open-shelves";
+const SHELVES_KEY: &str = "tocca.sidebar-shelves";
 const PINS_KEY: &str = "tocca.pins";
 const PANELS_KEY: &str = "tocca.panels";
 const PRESETS_KEY: &str = "tocca.snooze-presets";
@@ -63,21 +66,20 @@ const LOAD_PREFS_SCRIPT: &str = "const prefs = {}; \
 const SAVE_STORAGE_SCRIPT: &str = "const [key, value] = await dioxus.recv(); \
     localStorage.setItem(key, JSON.stringify(value)); return true;";
 
-/// Sends `true` each time the window narrows past the width where the
-/// sidebars stop fitting beside the outline, or widens past it again.
-const WATCH_WIDTH_SCRIPT: &str = "const wide = window.matchMedia('(width >= 1180px)'); \
-    wide.addEventListener('change', () => dioxus.send(true)); \
+/// Sends `true` each time the window narrows past a width where one of the
+/// sidebars stops fitting beside the outline, or widens past it again.
+const WATCH_WIDTH_SCRIPT: &str = "for (const width of ['760px', '1180px']) \
+    window.matchMedia(`(width >= ${width})`).addEventListener('change', () => dioxus.send(true)); \
     await new Promise(() => {});";
 
 /// Focuses the element whose id it receives once it renders.
 const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus()); return true;";
 
 /// Scrolls the element whose id it receives into its scroller once it
-/// renders. The block, `start` or `nearest`, comes next: `start` keeps a
-/// shelf's heading in view, `nearest` scrolls only as far as an item needs.
-const REVEAL_AFTER_RENDER_SCRIPT: &str = "const [id, block] = await dioxus.recv(); \
+/// renders, only as far as it needs.
+const REVEAL_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); \
     const reveal = (tries) => { const element = document.getElementById(id); \
-    if (element) element.scrollIntoView({ block }); \
+    if (element) element.scrollIntoView({ block: 'nearest' }); \
     else if (tries > 0) requestAnimationFrame(() => reveal(tries - 1)); }; \
     requestAnimationFrame(() => reveal(10)); return true;";
 
@@ -94,7 +96,6 @@ pub fn App() -> Element {
         document::Stylesheet { href: TAILWIND_CSS }
         document::Script { src: SIDEBAR_MOTION_JS }
         document::Script { src: TOOLTIP_JS }
-        document::Script { src: SPLIT_JS }
         match inbox() {
             None => rsx! {},
             Some(Ok(inbox)) => rsx! {
@@ -135,10 +136,9 @@ fn focus_after_render(dom_id: impl AsRef<str> + 'static) {
     });
 }
 
-/// Scrolls the element with id `id` into view once it renders; `block` is
-/// `start` or `nearest`, as [`REVEAL_AFTER_RENDER_SCRIPT`] takes it.
-fn reveal(id: String, block: &'static str) {
-    send_eval(REVEAL_AFTER_RENDER_SCRIPT, (id, block));
+/// Scrolls the element with id `id` into view once it renders.
+fn reveal(id: String) {
+    send_eval(REVEAL_AFTER_RENDER_SCRIPT, id);
 }
 
 /// Which of two identical animation classes to show so that a change in
@@ -183,9 +183,10 @@ fn Shell(inbox: Inbox) -> Element {
         state
             .tab_orders
             .set(preference(&prefs, TAB_ORDER_KEY).unwrap_or_default());
-        state
-            .shelves
-            .set(Some(preference(&prefs, SHELVES_KEY).unwrap_or_default()));
+        let shelves = preference(&prefs, SHELVES_KEY);
+        state.shelves.set(Some(
+            shelves.unwrap_or_else(|| HashSet::from([Shelf::Waiting])),
+        ));
         let pins = preference(&prefs, PINS_KEY).unwrap_or_default();
         state.pins.set(Some(navigator::sanitize_pins(pins)));
         state
@@ -291,10 +292,13 @@ fn Desk(covered: bool) -> Element {
                     "data-motion-scroll": "",
                     Outline {}
                 }
-                Shelves {}
             }
             Rail {}
             DrawerBackdrop {}
+            // Outside the pane, as the sidebar's drawer opens them too
+            UndoToast {}
+            ReadMenu {}
+            CustomSnoozeSlot {}
         }
     }
 }
@@ -308,7 +312,7 @@ mod tests {
         domain::{Thread, ThreadId, ThreadState},
         ui::{
             navigator::{Panels, Side},
-            view::{Section, Shelf},
+            view::Section,
         },
     };
     use claims::{assert_none, assert_ok, assert_some};
@@ -316,7 +320,6 @@ mod tests {
     use jiff::Timestamp;
     use rstest::rstest;
     use std::{
-        collections::HashSet,
         sync::Arc,
         time::{Duration, Instant},
     };
@@ -375,8 +378,8 @@ mod tests {
         use_hook(|| state.section.set(Section::Inbox));
         *handle.borrow_mut() = Some(state);
         rsx! {
+            Navigator {}
             Outline {}
-            Shelves {}
         }
     }
 
@@ -556,16 +559,21 @@ mod tests {
         assert_eq!(
             *screen.state.panels.peek(),
             Some(Panels {
-                left: true,
-                right: true,
+                right: false,
+                ..Panels::default()
             })
         );
         screen.after(|state| {
             state.show(Section::Inbox);
             state.toggle_panel(Side::Right);
         });
+        assert!(screen.in_runtime_panel(Side::Right));
+        screen.after(|state| {
+            state.show(Section::Reviews);
+            state.toggle_panel(Side::Right);
+        });
         assert!(!screen.in_runtime_panel(Side::Right));
-        screen.after(|state| state.show(Section::Reviews));
+        screen.after(|state| state.show(Section::Inbox));
         assert!(screen.in_runtime_panel(Side::Right));
 
         // go_to pages settled items, selects a tab, and closes any open drawer
@@ -583,6 +591,7 @@ mod tests {
             state.toggle_drawer(Side::Right);
             state.go_to(&eleventh, Some(tab.clone()));
         });
+        assert_eq!(*screen.state.section.peek(), Section::Attention);
         assert_eq!(
             *screen.state.shelves.peek(),
             Some(HashSet::from([Shelf::Settled]))
@@ -630,6 +639,44 @@ mod tests {
         let mut m = Mutations::default();
         vdom.render_immediate(&mut m);
         assert_ne!(m.edits.len(), 0);
+    }
+
+    /// A row outlives the selection, so what it marks has to follow along.
+    #[cfg(feature = "server")]
+    #[test]
+    fn the_sidebar_marks_only_the_step_on_show() {
+        let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
+        let threads = fixture_threads().into_iter().map(Arc::new).collect();
+        let mut vdom = VirtualDom::new_with_props(
+            TestHarness,
+            HarnessProps {
+                initial: bench_inbox(1, threads),
+                handle: Rc::clone(&handle),
+            },
+        );
+        vdom.rebuild_in_place();
+        let state = handle.borrow().expect("state initialized");
+        let marks = |vdom: &VirtualDom| {
+            let html = dioxus::ssr::render(vdom);
+            html.matches(r#"aria-current="step""#).count()
+        };
+        assert_eq!(marks(&vdom), 0, "a list is on show");
+
+        let steps = state
+            .attention
+            .items
+            .peek()
+            .iter()
+            .filter_map(|item| Some(item.steps.last()?.id.clone()))
+            .collect::<Vec<_>>();
+        for step in steps {
+            vdom.in_runtime(|| state.select_request(&step));
+            vdom.render_immediate(&mut NoOpMutations);
+            assert_eq!(marks(&vdom), 1, "{step}");
+        }
+        vdom.in_runtime(|| state.show(Section::MyPrs));
+        vdom.render_immediate(&mut NoOpMutations);
+        assert_eq!(marks(&vdom), 0);
     }
 
     #[test]

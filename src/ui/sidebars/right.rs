@@ -51,7 +51,7 @@ pub fn Rail() -> Element {
         }
     } else {
         rsx! {
-            h2 { class: "side-title", "Recent activity" }
+            h2 { class: "font-[590] text-text", "Recent activity" }
         }
     };
     let label = match (view, &active) {

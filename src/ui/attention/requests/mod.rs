@@ -19,7 +19,7 @@ use crate::{
 use jiff::Timestamp;
 use std::{collections::HashMap, slice, sync::Arc};
 
-/// The comments a conversation shows in the list at most
+/// The comments a request quotes at most
 const QUOTED: usize = 3;
 
 /// How soon a request wants the user.
@@ -34,18 +34,7 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Self; 3] = [Self::Respond, Self::Act, Self::Continue];
-
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Respond => "Respond",
-            Self::Act => "Act",
-            Self::Continue => "Continue",
-        }
-    }
-
-    /// Whether it counts toward what needs the user now
+    /// Whether someone or something waits for it
     #[must_use]
     pub const fn is_immediate(self) -> bool {
         !matches!(self, Self::Continue)
@@ -114,7 +103,7 @@ impl Kind {
     }
 }
 
-/// One line of a request: what someone wrote, or the work item's title.
+/// What someone wrote that a request answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     /// Who wrote it, when the request gathers several people
@@ -137,8 +126,7 @@ pub struct Request {
     pub title: String,
     /// Where it comes from, when `title` does not say
     pub place: Option<String>,
-    /// The ticket it belongs to, when `title` does not say
-    pub ticket: Option<String>,
+    /// What waits for an answer, the latest last
     pub lines: Vec<Line>,
     /// Comments left out of `lines`
     pub more: usize,
@@ -153,13 +141,22 @@ impl Request {
         self.thread.contexts.get(self.context)
     }
 
-    /// What it asks for, where its source is not shown beside it
+    /// What it asks for, as a step to take
+    #[must_use]
+    pub fn label(&self) -> String {
+        match (&self.kind, &self.place) {
+            (Kind::Reply, Some(_)) => format!("Reply to {}", self.title),
+            _ => self.title.clone(),
+        }
+    }
+
+    /// The step with where it comes from, for where its source does not show
     #[must_use]
     pub fn summary(&self) -> String {
-        match (&self.kind, &self.place) {
-            (Kind::Reply, Some(place)) => format!("Reply to {} · {place}", self.title),
-            (_, Some(place)) => format!("{} · {place}", self.title),
-            (_, None) => self.title.clone(),
+        let label = self.label();
+        match &self.place {
+            Some(place) => format!("{label} · {place}"),
+            None => label,
         }
     }
 }
@@ -198,15 +195,6 @@ pub fn requests(threads: &[Arc<Thread>]) -> Vec<Request> {
             .then_with(|| a.id.cmp(&b.id))
     });
     found
-}
-
-/// How many of `requests` need the user now, leaving out their own work
-#[must_use]
-pub fn immediate(requests: &[Request]) -> usize {
-    requests
-        .iter()
-        .filter(|request| request.kind.group().is_immediate())
-        .count()
 }
 
 fn of_thread(thread: &Arc<Thread>) -> Vec<Request> {
@@ -345,12 +333,6 @@ pub mod tests {
                 "Move to In review",
             ]
         );
-        assert_eq!(immediate(&found), 4);
-        assert!(
-            found
-                .iter()
-                .all(|request| request.ticket.as_deref() == Some("ORB-2108"))
-        );
         let comments = assert_some!(found.first());
         assert_eq!(
             comments
@@ -394,7 +376,6 @@ pub mod tests {
         let last = assert_some!(found.last());
         assert_eq!(last.summary(), "Continue ORB-2108");
         assert_eq!(last.kind.group(), Group::Continue);
-        assert_eq!(immediate(&found), 2, "the questions still count");
     }
 
     #[test]
@@ -447,7 +428,6 @@ pub mod tests {
             Context::Slack(_)
         ));
         assert!(!follow_up.kind.ends_with_source());
-        assert_eq!(immediate(&found), 1);
     }
 
     #[test]

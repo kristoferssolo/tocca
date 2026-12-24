@@ -300,7 +300,7 @@ impl AppState {
                     if thread.is_none() {
                         let mut state = self;
                         state.composing.set(false);
-                        state.show(Section::Inbox);
+                        state.show(Section::Attention);
                         state.open(ThreadId::for_note(&added.note.id));
                     }
                 }

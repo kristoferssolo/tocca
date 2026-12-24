@@ -1,21 +1,22 @@
-//! Needs attention: every request in one list beside the source it comes
-//! from. [`requests`] finds them, [`selection`] keeps the selected one,
-//! [`split`] lists them, [`reading`] shows the selected one, and [`keys`] runs
+//! What is the user's move, one step at a time. [`requests`] finds what each
+//! source asks for, [`items`] gathers it into work items with their steps,
+//! [`selection`] keeps the selected one, [`pane`] shows it, and [`keys`] runs
 //! the keyboard's actions on it.
 
+mod choice;
 mod done_menu;
+pub mod items;
 mod keys;
-mod reading;
+pub mod pane;
 pub mod requests;
 pub mod selection;
-pub mod split;
+mod update;
 
 #[cfg(test)]
 mod tests {
     //! Helpers the tests beside each part share
 
     use crate::ui::{
-        attention::requests::Request,
         shortcuts::{keymap::Command, run::Focused},
         tests::Screen,
     };
@@ -24,7 +25,6 @@ mod tests {
 
     pub const HOLDS: &str = "Payment holds API";
     pub const ELZA: &str = "Reply to Elza · #proj-payments";
-    pub const RIHARDS: &str = "Reply to Rihards · PR #214 · 2 comments";
 
     impl Screen {
         pub fn press(&mut self, command: Command, on: &Focused) {
@@ -40,7 +40,7 @@ mod tests {
 
         pub fn select(&mut self, summary: &str) {
             let id = self.request(summary);
-            self.after(|state| state.read_request(&id));
+            self.after(|state| state.select_request(&id));
         }
 
         pub fn request(&self, summary: &str) -> String {
@@ -52,9 +52,13 @@ mod tests {
             assert_some!(found, "{summary}")
         }
 
-        pub fn shown(&self) -> Vec<String> {
-            let shown = self.state.attention.shown.peek();
-            shown.iter().map(Request::summary).collect()
+        /// The titles of the items the sidebar lists as the user's move
+        pub fn rows(&self) -> Vec<String> {
+            let listed = self.state.attention.items.peek();
+            listed
+                .iter()
+                .map(|item| item.thread.title.clone())
+                .collect()
         }
     }
 }

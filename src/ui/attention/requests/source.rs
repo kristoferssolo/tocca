@@ -43,15 +43,7 @@ impl<'a> Source<'a> {
             Context::PullRequest(pr) => self.pull_request(pr),
             Context::Slack(slack) => vec![self.slack(slack)],
             Context::Note(note) => {
-                vec![self.request(
-                    Kind::Note,
-                    "Note".to_owned(),
-                    note.created_at,
-                    vec![Line {
-                        author: None,
-                        text: mrkdwn::plain(&note.text),
-                    }],
-                )]
+                vec![self.step(Kind::Note, "Read your note".to_owned(), note.created_at)]
             }
         };
         // The user put the source on their list though nothing in it asks.
@@ -77,13 +69,11 @@ impl<'a> Source<'a> {
         }
         match self.entry.turn {
             Turn::New => {
-                let mut request = self.step(
+                found.push(self.step(
                     Kind::Start,
                     format!("Start {}", ticket.key),
                     ticket.updated_at,
-                );
-                request.ticket = None;
-                found.push(request);
+                ));
             }
             Turn::Mine => {
                 let mut request = self.step(
@@ -91,7 +81,6 @@ impl<'a> Source<'a> {
                     format!("Continue {}", ticket.key),
                     ticket.updated_at,
                 );
-                request.ticket = None;
                 request.place = self.thread.asked.map(|_| "Waiting on a reply?".to_owned());
                 found.push(request);
             }
@@ -157,7 +146,7 @@ impl<'a> Source<'a> {
 
     fn slack(self, slack: &SlackThread) -> Request {
         let pending = view::unanswered(slack).iter().collect::<Vec<_>>();
-        // The list has room for what was asked, not for all that led to it.
+        // The conversation shows all that led to what was asked.
         let questions = pending
             .iter()
             .copied()
@@ -211,15 +200,10 @@ impl<'a> Source<'a> {
             Context::Note(note) => (Default::default(), note.created_at),
         };
         let last = messages.last();
-        let lines = last.map_or_else(
-            || {
-                vec![Line {
-                    author: None,
-                    text: self.thread.title.clone(),
-                }]
-            },
-            |message| vec![line(message, false)],
-        );
+        let lines = last
+            .map(|message| line(message, false))
+            .into_iter()
+            .collect();
         self.request(
             Kind::Reply,
             format!("Reply in {}", view::place(context)),
@@ -228,17 +212,9 @@ impl<'a> Source<'a> {
         )
     }
 
-    /// A request that shows its work item's title under its own
+    /// A request that nobody wrote anything for
     pub(super) fn step(self, kind: Kind, title: String, at: Timestamp) -> Request {
-        self.request(
-            kind,
-            title,
-            at,
-            vec![Line {
-                author: None,
-                text: self.thread.title.clone(),
-            }],
-        )
+        self.request(kind, title, at, Vec::new())
     }
 
     fn request(self, kind: Kind, title: String, at: Timestamp, lines: Vec<Line>) -> Request {
@@ -251,25 +227,12 @@ impl<'a> Source<'a> {
             icon: ContextIcon::for_context(context),
             title,
             place: None,
-            ticket: ticket_of(self.thread, context),
             lines,
             more: 0,
             at,
             unread: self.entry.unread.is_some(),
         }
     }
-}
-
-/// The key of the ticket `context` belongs to in `thread`
-fn ticket_of(thread: &Thread, context: &Context) -> Option<String> {
-    let own = match context {
-        Context::Ticket(ticket) => Some(&ticket.key),
-        Context::PullRequest(pr) => pr.ticket.as_ref(),
-        Context::Slack(slack) => slack.ticket.as_ref(),
-        Context::Note(_) => None,
-    };
-    own.map(|key| key.as_str().to_owned())
-        .or_else(|| thread.ticket_key().map(|key| key.as_str().to_owned()))
 }
 
 fn slack_place(slack: &SlackThread) -> String {
@@ -296,7 +259,7 @@ mod tests {
             EXPIRY, HOLDS, fixture, of, summaries, with_pull_request,
         },
     };
-    use claims::{assert_none, assert_some};
+    use claims::assert_some;
     use rstest::rstest;
 
     #[rstest]
@@ -386,7 +349,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Can you check the EE VAT rounding case?"]
         );
-        assert_none!(reply.ticket.as_ref());
     }
 
     #[test]

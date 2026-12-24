@@ -46,12 +46,10 @@ pub(super) struct AppState {
     pub(super) groups: Memo<Groups>,
     /// The parsed search query, `None` when closed or blank
     pub(super) active_query: Memo<Option<SearchQuery>>,
-    /// The threads the outline lists, before the shelves
+    /// The threads the outline lists
     pub(super) outline_threads: Memo<Vec<Arc<Thread>>>,
     /// The ids of [`Self::outline_threads`]
     pub(super) listed: Memo<HashSet<ThreadId>>,
-    /// The items on screen, as [`navigator::visible_ids`] gives them
-    pub(super) visible: Memo<HashSet<ThreadId>>,
     /// Expanded items. Ids outlive syncs, so an item that leaves and comes
     /// back opens as it was.
     pub(super) expanded: Signal<HashSet<ThreadId>>,
@@ -65,7 +63,8 @@ pub(super) struct AppState {
     /// storage. They last across restarts.
     pub(super) pins: Signal<Option<Vec<ThreadId>>>,
     /// The sidebars the user shows, `None` until they load from the
-    /// webview's storage, when both show. They last across restarts.
+    /// webview's storage, when they show as by default. They last across
+    /// restarts.
     pub(super) panels: Signal<Option<Panels>>,
     /// Whether the right sidebar shows beside the outline in PR reviews.
     /// Starts hidden and stays separate from [`Self::panels`].
@@ -88,7 +87,7 @@ pub(super) struct AppState {
     /// The shelves the user opened, `None` until they load from the
     /// webview's storage. They last across restarts.
     pub(super) shelves: Signal<Option<HashSet<Shelf>>>,
-    /// How many Settled items the open shelf lists
+    /// How many Settled items its open shelf lists
     pub(super) settled_shown: Signal<usize>,
     /// `Some` while the search bar is open
     pub(super) query: Signal<Option<String>>,
@@ -144,32 +143,6 @@ fn initial_expanded(inbox: &Inbox) -> HashSet<ThreadId> {
         .collect()
 }
 
-/// The items on screen, as [`navigator::visible_ids`] gives them
-fn use_visible(
-    groups: Memo<Groups>,
-    listed: Memo<HashSet<ThreadId>>,
-    shelves: Signal<Option<HashSet<Shelf>>>,
-    query: Signal<Option<String>>,
-    settled_shown: Signal<usize>,
-) -> Memo<HashSet<ThreadId>> {
-    use_memo(move || {
-        let searching = query.read().is_some();
-        let shelves = shelves.read();
-        let Some(open) = shelves
-            .as_ref()
-            .filter(|open| !searching && !open.is_empty())
-        else {
-            return listed.read().clone();
-        };
-        let settled = if open.contains(&Shelf::Settled) {
-            settled_shown()
-        } else {
-            0
-        };
-        navigator::visible_ids(&groups.read(), &listed.read(), Some(open), false, settled)
-    })
-}
-
 /// Creates the shared state with the most recent inbox item expanded.
 pub(super) fn use_app_state(inbox: Inbox) -> AppState {
     let settings = use_settings_state(inbox.needs_config);
@@ -220,7 +193,6 @@ pub(super) fn use_app_state(inbox: Inbox) -> AppState {
         let items = outline_threads.read();
         items.iter().map(|thread| thread.id.clone()).collect()
     });
-    let visible = use_visible(groups, listed, shelves, query, settled_shown);
     let menu = use_signal(|| None);
     let hand_unread = use_signal(HandUnread::default);
     let snooze_presets = use_signal(|| snooze::presets::DEFAULT_PRESETS.to_vec());
@@ -234,7 +206,6 @@ pub(super) fn use_app_state(inbox: Inbox) -> AppState {
         active_query,
         outline_threads,
         listed,
-        visible,
         expanded,
         focus,
         held,

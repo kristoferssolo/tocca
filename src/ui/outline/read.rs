@@ -108,7 +108,7 @@ fn stop_waiting(waiting: &Cell<Option<document::Eval>>) {
 /// Mark read or Mark unread for a work item or a tab, at the pointer.
 /// Escape or a click elsewhere closes it.
 #[component]
-pub(super) fn ReadMenu() -> Element {
+pub fn ReadMenu() -> Element {
     let state = use_context::<AppState>();
     let Some(menu) = state.menu.read().clone() else {
         return rsx! {};
@@ -120,7 +120,7 @@ pub(super) fn ReadMenu() -> Element {
     };
     rsx! {
         div {
-            class: "fixed inset-0 z-20",
+            class: "fixed inset-0 z-40",
             onclick: move |_| state.close_menu(),
             oncontextmenu: move |event| {
                 event.prevent_default();
