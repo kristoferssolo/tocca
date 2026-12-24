@@ -114,7 +114,7 @@ pub fn parse(text: &str) -> Vec<Block> {
 #[must_use]
 pub fn plain(text: &str) -> String {
     if !text.contains(['\n', '`', '<', '*', '_', '~', '&'])
-        && list_item(text.trim_start(), false).is_none()
+        && !has_list_prefix(text.trim_start())
     {
         return text.trim().to_owned();
     }
@@ -214,14 +214,20 @@ fn push_code_part(blocks: &mut Vec<Block>, part: &str) {
 fn suggestion(lines: &str) -> Block {
     let mut removed = Vec::new();
     let mut added = Vec::new();
-    for line in lines.split('\n') {
-        // Other escapes start `&amp;`, `&lt;`, or `&gt;`, so this finds
-        // only escaped backticks.
-        let line = line.replace("&#96;", "`");
-        if let Some(line) = line.strip_prefix('-') {
-            removed.push(unescape(line));
-        } else if let Some(line) = line.strip_prefix('+') {
-            added.push(unescape(line));
+    for raw in lines.split('\n') {
+        let decode = |line: &str| {
+            // Other escapes start `&amp;`, `&lt;`, or `&gt;`, so this finds
+            // only escaped backticks.
+            if line.contains("&#96;") {
+                unescape(&line.replace("&#96;", "`"))
+            } else {
+                unescape(line)
+            }
+        };
+        if let Some(line) = raw.strip_prefix('-') {
+            removed.push(decode(line));
+        } else if let Some(line) = raw.strip_prefix('+') {
+            added.push(decode(line));
         }
     }
     Block::Suggestion { removed, added }
@@ -258,14 +264,16 @@ fn trim_trailing_gap(blocks: &mut Vec<Block>) {
 }
 
 fn line_block(line: &str) -> Block {
-    if line.trim().is_empty() {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
         return Block::Gap;
     }
     if let Some(quoted) = line.strip_prefix("&gt;") {
         return Block::Quote(spans(quoted.trim_start()));
     }
-    if line.contains("<attachment:")
-        && let Ok([Span::Attachment { id, label }]) = <[Span; 1]>::try_from(spans(line.trim()))
+    if trimmed.starts_with("<attachment:")
+        && trimmed.ends_with('>')
+        && let Ok([Span::Attachment { id, label }]) = <[Span; 1]>::try_from(spans(trimmed))
     {
         return Block::Attachment { id, label };
     }
@@ -278,6 +286,26 @@ fn line_block(line: &str) -> Block {
         };
     }
     Block::Line(spans(line))
+}
+
+/// Zero-allocation check matching [`list_item`] for the [`plain`] fast path
+fn has_list_prefix(line: &str) -> bool {
+    if ["• ", "- ", "* ", "◦ ", "▪ "]
+        .iter()
+        .any(|bullet| line.starts_with(bullet))
+    {
+        return true;
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let prefix = if digits > 0 {
+        digits
+    } else if line.starts_with(|c: char| c.is_ascii_lowercase()) {
+        1
+    } else {
+        return false;
+    };
+    line.get(prefix..)
+        .is_some_and(|rest| rest.starts_with(". ") || rest.starts_with(") "))
 }
 
 /// `• item`, `- item`, `3. item`, or `b. item`: the marker, the text, and
@@ -311,6 +339,34 @@ fn list_item(line: &str, indented: bool) -> Option<(String, &str, bool)> {
             letter > 0 || indented,
         )
     })
+}
+
+/// Joins `lines` with single empty lines between blocks and none at the ends
+#[cfg(any(feature = "jira", feature = "github"))]
+pub(crate) fn join_lines(lines: &[String]) -> String {
+    let cap: usize = lines
+        .iter()
+        .map(|line| line.len().saturating_add(1))
+        .sum();
+    let mut out = String::with_capacity(cap);
+    let mut pending_blank = false;
+    for line in lines {
+        if line.trim().is_empty() {
+            if !out.is_empty() {
+                pending_blank = true;
+            }
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+            if pending_blank {
+                out.push('\n');
+            }
+        }
+        pending_blank = false;
+        out.push_str(line);
+    }
+    out
 }
 
 /// Escapes text shared by the Jira, GitHub and Slack converters

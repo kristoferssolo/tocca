@@ -126,8 +126,8 @@ impl SecretService {
     /// missing item. Search without --unlock to see if the item still exists.
     /// Neither output stream is safe to show, even for a successful search.
     fn missing_or_locked(&self, kind: TokenKind) -> SecretError {
-        let mut args = vec!["search"];
-        args.extend(self.attributes(kind));
+        let [k1, v1, k2, v2, k3, v3] = self.attributes(kind);
+        let args = ["search", k1, v1, k2, v2, k3, v3];
         match self.run("read", kind, &args, None) {
             Err(error) => error,
             Ok(run) if !run.status.success() => self.failure("read", kind, &run),
@@ -155,8 +155,8 @@ impl SecretService {
 
 impl SecretStore for SecretService {
     fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
-        let mut args = vec!["lookup"];
-        args.extend(self.attributes(kind));
+        let [k1, v1, k2, v2, k3, v3] = self.attributes(kind);
+        let args = ["lookup", k1, v1, k2, v2, k3, v3];
         let mut run = self.run("read", kind, &args, None)?;
         if !run.status.success() {
             if run.status.code() == Some(1) && run.stdout.is_empty() && run.stderr.is_empty() {
@@ -181,8 +181,8 @@ impl SecretStore for SecretService {
     fn write(&self, token: &SecretToken) -> Result<(), SecretError> {
         let kind = token.kind();
         let label = format!("--label={} {} token", self.service, kind.account());
-        let mut args = vec!["store", label.as_str()];
-        args.extend(self.attributes(kind));
+        let [k1, v1, k2, v2, k3, v3] = self.attributes(kind);
+        let args = ["store", label.as_str(), k1, v1, k2, v2, k3, v3];
         let input = Zeroizing::new(token.expose_secret().as_bytes().to_vec());
         let run = self.run("store", kind, &args, Some(input))?;
         if !run.status.success() {

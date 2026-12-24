@@ -35,6 +35,7 @@ pub use crate::sources::slack::{
     review::{SharedPullRequest, SharedPullRequests},
 };
 use crate::sources::slack::{
+    error::SlackPayload,
     messages::{MessagePage, SlackMessage},
     users::UserInfo,
 };
@@ -43,14 +44,14 @@ use reqwest::{
     Client, RequestBuilder, Url,
     header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, RETRY_AFTER},
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
-use tokio::time::sleep;
+use tokio::{time::sleep, try_join};
 
 /// The Web API base URL for [`SlackClient::new`].
 pub const API_BASE: &str = "https://slack.com/api";
@@ -88,7 +89,7 @@ pub struct SlackClient {
     /// Display names by user id.
     names: Mutex<HashMap<String, String>>,
     /// Permalinks by channel id and message `ts`, which never change.
-    permalinks: Mutex<HashMap<(String, String), String>>,
+    permalinks: Mutex<HashMap<String, HashMap<String, String>>>,
 }
 
 impl SlackClient {
@@ -148,11 +149,14 @@ impl SlackClient {
         }
     }
 
-    /// Leaves the channels with these names or ids out of [`Self::threads`],
+    /// Leaves the channels with these names or ids out of synced threads,
     /// in any case. DMs and group DMs cannot be left out.
     #[must_use]
     pub fn excluding(mut self, channels: Vec<String>) -> Self {
-        self.excluded_channels = channels;
+        self.excluded_channels = channels
+            .into_iter()
+            .map(|channel| channel.to_lowercase())
+            .collect();
         self
     }
 
@@ -165,12 +169,19 @@ impl SlackClient {
     pub async fn signed_in_as(&self) -> Result<(String, String), SlackError> {
         #[derive(Deserialize)]
         struct AuthTest {
+            #[serde(default)]
+            ok: bool,
             user: String,
             user_id: String,
         }
+        impl SlackPayload for AuthTest {
+            fn is_ok(&self) -> bool {
+                self.ok
+            }
+        }
         // One request, without waiting out a rate limit, as befits a check.
         let url = self.url("auth.test");
-        let AuthTest { user, user_id } = self.send("auth.test", self.http.get(&url)).await?;
+        let AuthTest { user, user_id, .. } = self.send("auth.test", self.http.get(&url)).await?;
         Ok((user, user_id))
     }
 
@@ -208,10 +219,11 @@ impl SlackClient {
     ) -> Result<HashMap<String, String>, SlackError> {
         let mut names = HashMap::new();
         let mut missing = Vec::new();
+        let mut missing_set = HashSet::new();
         {
             let cache = lock(&self.names);
             for id in ids {
-                if names.contains_key(id) || missing.contains(&id) {
+                if names.contains_key(id) || !missing_set.insert(id) {
                     continue;
                 }
                 if let Some(name) = cache.get(id) {
@@ -221,10 +233,44 @@ impl SlackClient {
                 }
             }
         }
-        for id in missing {
-            names.insert(id.to_owned(), self.name(id).await?);
+        if missing.is_empty() {
+            return Ok(names);
+        }
+        let mut fetched = Vec::with_capacity(missing.len());
+        let (chunks, remainder) = missing.as_chunks::<4>();
+        for &[a, b, c, d] in chunks {
+            let (ra, rb, rc, rd) = try_join!(
+                self.fetch_name(a),
+                self.fetch_name(b),
+                self.fetch_name(c),
+                self.fetch_name(d),
+            )?;
+            fetched.extend([(a, ra), (b, rb), (c, rc), (d, rd)]);
+        }
+        for &id in remainder {
+            fetched.push((id, self.fetch_name(id).await?));
+        }
+        {
+            let mut cache = lock(&self.names);
+            for (id, name) in &fetched {
+                cache.insert((*id).to_owned(), name.clone());
+            }
+        }
+        for (id, name) in fetched {
+            names.insert(id.to_owned(), name);
         }
         Ok(names)
+    }
+
+    /// Fetches the display name of `id` without touching the cache. A user
+    /// Slack no longer finds keeps the id as a name, so one removed account
+    /// does not fail a sync.
+    async fn fetch_name(&self, id: &str) -> Result<String, SlackError> {
+        match self.get::<UserInfo>(users::METHOD, &[("user", id)]).await {
+            Ok(info) => Ok(info.display_name()),
+            Err(SlackError::Api { code, .. }) if code == "user_not_found" => Ok(id.to_owned()),
+            Err(error) => Err(error),
+        }
     }
 
     /// The display name of `id`. A user Slack no longer finds keeps the id as
@@ -234,25 +280,26 @@ impl SlackClient {
         if let Some(name) = cached {
             return Ok(name);
         }
-        let name = match self.get::<UserInfo>(users::METHOD, &[("user", id)]).await {
-            Ok(info) => info.display_name(),
-            Err(SlackError::Api { code, .. }) if code == "user_not_found" => id.to_owned(),
-            Err(error) => return Err(error),
-        };
+        let name = self.fetch_name(id).await?;
         lock(&self.names).insert(id.to_owned(), name.clone());
         Ok(name)
     }
 
     /// A link to the message `ts` in `channel`.
     async fn permalink(&self, channel: &str, ts: &str) -> Result<String, SlackError> {
-        let key = (channel.to_owned(), ts.to_owned());
-        let cached = lock(&self.permalinks).get(&key).cloned();
+        let cached = lock(&self.permalinks)
+            .get(channel)
+            .and_then(|by_ts| by_ts.get(ts))
+            .cloned();
         if let Some(permalink) = cached {
             return Ok(permalink);
         }
         let query = [("channel", channel), ("message_ts", ts)];
-        let Permalink { permalink } = self.get(PERMALINK, &query).await?;
-        lock(&self.permalinks).insert(key, permalink.clone());
+        let Permalink { permalink, .. } = self.get(PERMALINK, &query).await?;
+        lock(&self.permalinks)
+            .entry(channel.to_owned())
+            .or_default()
+            .insert(ts.to_owned(), permalink.clone());
         Ok(permalink)
     }
 
@@ -281,7 +328,7 @@ impl SlackClient {
         }
     }
 
-    async fn get<T: DeserializeOwned>(
+    async fn get<T: SlackPayload>(
         &self,
         method: &'static str,
         query: &[(&str, &str)],
@@ -290,7 +337,7 @@ impl SlackClient {
         self.call(method, || self.http.get(&url).query(query)).await
     }
 
-    async fn post<T: DeserializeOwned>(
+    async fn post<T: SlackPayload>(
         &self,
         method: &'static str,
         body: &(impl Serialize + Sync),
@@ -312,7 +359,7 @@ impl SlackClient {
     /// Sends the request that `request` builds, waiting out and retrying
     /// short rate limits. Slack does not act on a request it answers with
     /// 429, so retrying a post cannot post twice.
-    async fn call<T: DeserializeOwned>(
+    async fn call<T: SlackPayload>(
         &self,
         method: &'static str,
         request: impl Fn() -> RequestBuilder,
@@ -334,7 +381,7 @@ impl SlackClient {
 
     /// Signs and sends `request`, decoding the body of a response with
     /// `"ok": true`.
-    async fn send<T: DeserializeOwned>(
+    async fn send<T: SlackPayload>(
         &self,
         method: &'static str,
         request: RequestBuilder,
@@ -377,7 +424,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// One page of a cursor-paginated method.
-trait Page: DeserializeOwned {
+trait Page: SlackPayload {
     type Item;
 
     /// The items and the cursor of the next page, which Slack leaves empty
@@ -394,7 +441,15 @@ struct ResponseMetadata {
 /// Response of `chat.getPermalink`.
 #[derive(Debug, Deserialize)]
 struct Permalink {
+    #[serde(default)]
+    ok: bool,
     permalink: String,
+}
+
+impl SlackPayload for Permalink {
+    fn is_ok(&self) -> bool {
+        self.ok
+    }
 }
 
 #[cfg(test)]

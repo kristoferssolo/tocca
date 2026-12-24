@@ -3,7 +3,7 @@
 
 use crate::{
     domain::{Message, Person, TicketKey},
-    sources::slack::{Page, ResponseMetadata, SlackError, error},
+    sources::slack::{Page, ResponseMetadata, SlackError, error::{self, SlackPayload}},
 };
 use serde::Deserialize;
 use std::{collections::HashMap, mem};
@@ -153,8 +153,16 @@ impl SlackMessage {
 #[derive(Debug, Deserialize)]
 pub struct MessagePage {
     #[serde(default)]
+    ok: bool,
+    #[serde(default)]
     messages: Vec<SlackMessage>,
     response_metadata: Option<ResponseMetadata>,
+}
+
+impl SlackPayload for MessagePage {
+    fn is_ok(&self) -> bool {
+        self.ok
+    }
 }
 
 impl Page for MessagePage {

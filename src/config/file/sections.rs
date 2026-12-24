@@ -15,7 +15,7 @@ use jiff::{
     tz::TimeZone,
 };
 use serde::Deserialize;
-use std::{collections::HashSet, path::PathBuf};
+use std::path::PathBuf;
 
 const JIRA_DONE_DAYS: u32 = 14;
 const GITHUB_MERGED_DAYS: u32 = 14;
@@ -173,8 +173,15 @@ impl Slack {
         ));
         let excluded_channels = self
             .excluded_channels
-            .iter()
-            .map(|channel| channel.trim().trim_start_matches('#').to_owned())
+            .into_iter()
+            .map(|channel| {
+                let trimmed = channel.trim().trim_start_matches('#');
+                if trimmed.len() == channel.len() {
+                    channel
+                } else {
+                    trimmed.to_owned()
+                }
+            })
             .collect::<Vec<_>>();
         if excluded_channels
             .iter()
@@ -290,8 +297,14 @@ impl Standup {
             || vec![Weekday::Monday, Weekday::Thursday],
             |days| days.into_iter().map(Weekday::from).collect(),
         );
-        let mut seen = HashSet::with_capacity(weekdays.len());
-        let weekdays_ok = !weekdays.is_empty() && weekdays.iter().all(|day| seen.insert(*day));
+        let mut seen_days: u8 = 0;
+        let weekdays_ok = !weekdays.is_empty()
+            && weekdays.iter().all(|day| {
+                let bit = 1_u8 << day.to_monday_zero_offset();
+                let fresh = (seen_days & bit) == 0;
+                seen_days |= bit;
+                fresh
+            });
         if !weekdays_ok {
             checks.invalid(
                 "standup.weekdays",

@@ -10,19 +10,25 @@
 //! read as written. In a review comment, a `suggestion` code block becomes
 //! the suggested change [`crate::mrkdwn`] reads.
 
-use crate::mrkdwn::{SUGGESTION, push_escaped, table_row, table_rule};
+use crate::mrkdwn::{SUGGESTION, join_lines, push_escaped, table_row, table_rule};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// The description `markdown` as mrkdwn, with an empty line between blocks.
 #[must_use]
 pub fn to_mrkdwn(markdown: &str) -> String {
+    if markdown.is_empty() {
+        return String::new();
+    }
     write(markdown, Writer::default())
 }
 
 /// The review comment `markdown` as mrkdwn, its suggestions replacing
 /// `commented`, the lines the comment is on.
 #[must_use]
-pub fn comment_to_mrkdwn(markdown: &str, commented: Vec<String>) -> String {
+pub fn comment_to_mrkdwn(markdown: &str, commented: &[&str]) -> String {
+    if markdown.is_empty() {
+        return String::new();
+    }
     write(
         markdown,
         Writer {
@@ -32,7 +38,7 @@ pub fn comment_to_mrkdwn(markdown: &str, commented: Vec<String>) -> String {
     )
 }
 
-fn write(markdown: &str, mut writer: Writer) -> String {
+fn write(markdown: &str, mut writer: Writer<'_>) -> String {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     for event in Parser::new_ext(markdown, options) {
@@ -42,7 +48,7 @@ fn write(markdown: &str, mut writer: Writer) -> String {
 }
 
 #[derive(Default)]
-struct Writer {
+struct Writer<'a> {
     lines: Vec<String>,
     /// The line being written, without its quote or list prefix
     line: String,
@@ -59,14 +65,14 @@ struct Writer {
     suggesting: bool,
     /// The lines a review comment is on, which its suggestions replace, or
     /// `None` outside review comments, where suggestions stay code
-    commented: Option<Vec<String>>,
+    commented: Option<&'a [&'a str]>,
     /// The rows read so far of the table being read, its head first
     rows: Option<Vec<Vec<String>>>,
     /// The cells read so far of the table row being read
     cells: Option<Vec<String>>,
 }
 
-impl Writer {
+impl Writer<'_> {
     fn event(&mut self, event: Event<'_>) {
         match event {
             Event::Start(tag) => self.start(tag),
@@ -216,7 +222,7 @@ impl Writer {
             .then(|| code.strip_suffix('\n').unwrap_or(code).split('\n'))
             .into_iter()
             .flatten();
-        let removed = self.commented.iter().flatten().map(String::as_str);
+        let removed = self.commented.into_iter().flatten().copied();
         self.lines.push("```".to_owned());
         self.lines.push(SUGGESTION.to_owned());
         for (marker, line) in removed
@@ -226,7 +232,11 @@ impl Writer {
             let mut out = String::with_capacity(line.len().saturating_add(1));
             out.push(marker);
             push_escaped(&mut out, line);
-            self.lines.push(out.replace('`', "&#96;"));
+            if out.contains('`') {
+                self.lines.push(out.replace('`', "&#96;"));
+            } else {
+                self.lines.push(out);
+            }
         }
         self.lines.push("```".to_owned());
         self.lines.push(String::new());
@@ -333,18 +343,7 @@ impl Writer {
     /// The lines with single empty lines between blocks and none at the ends.
     fn finish(mut self) -> String {
         self.flush();
-        let mut kept: Vec<String> = Vec::with_capacity(self.lines.len());
-        for line in self.lines {
-            let blank = line.trim().is_empty();
-            if blank && kept.last().is_none_or(String::is_empty) {
-                continue;
-            }
-            kept.push(if blank { String::new() } else { line });
-        }
-        if kept.last().is_some_and(String::is_empty) {
-            kept.pop();
-        }
-        kept.join("\n")
+        join_lines(&self.lines)
     }
 }
 
@@ -424,7 +423,6 @@ mod tests {
         #[case] commented: &[&str],
         #[case] expected: &str,
     ) {
-        let commented = commented.iter().map(|line| (*line).to_owned()).collect();
         assert_eq!(comment_to_mrkdwn(markdown, commented), expected);
     }
 
@@ -445,7 +443,7 @@ mod tests {
     fn backticks_in_suggestions_survive_the_fence() {
         let blocks = mrkdwn::parse(&comment_to_mrkdwn(
             "```suggestion\nconst fence = \"\";\n```\nThanks",
-            vec!["const fence = \"```\";".to_owned()],
+            &["const fence = \"```\";"],
         ));
         assert_eq!(
             blocks,
@@ -466,7 +464,7 @@ mod tests {
     fn comment_suggestions_parse_as_suggested_changes() {
         let blocks = mrkdwn::parse(&comment_to_mrkdwn(
             "```suggestion\na && b\n```",
-            vec!["a & b".to_owned()],
+            &["a & b"],
         ));
         assert_eq!(
             blocks,

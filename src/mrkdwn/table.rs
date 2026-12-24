@@ -9,8 +9,10 @@ pub(super) fn is_table_row(line: &str) -> bool {
 /// The pipe `rows` as a table, with the first as its head when a rule of
 /// dashes, such as `| --- | :-: |`, follows it.
 pub(super) fn table(rows: &[&str]) -> Block {
-    let parse_row = |row: &&str| table_cells(row).iter().map(|cell| spans(cell)).collect();
-    if rows.get(1).is_some_and(|row| is_rule(&table_cells(row))) {
+    let parse_cells = |cells: &[String]| cells.iter().map(|cell| spans(cell)).collect();
+    let parse_row = |row: &&str| parse_cells(&table_cells(row));
+    let second = rows.get(1).map(|row| table_cells(row));
+    if second.as_deref().is_some_and(is_rule) {
         Block::Table {
             head: rows.first().map(parse_row),
             rows: rows
@@ -21,9 +23,19 @@ pub(super) fn table(rows: &[&str]) -> Block {
                 .collect(),
         }
     } else {
+        let mut parsed = Vec::with_capacity(rows.len());
+        if let Some(first) = rows.first() {
+            parsed.push(parse_row(first));
+        }
+        if let Some(second) = second {
+            parsed.push(parse_cells(&second));
+        }
+        for row in rows.get(2..).unwrap_or_default() {
+            parsed.push(parse_row(row));
+        }
         Block::Table {
             head: None,
-            rows: rows.iter().map(parse_row).collect(),
+            rows: parsed,
         }
     }
 }

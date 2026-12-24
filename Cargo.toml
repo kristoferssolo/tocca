@@ -88,8 +88,8 @@ server = [
 ]
 # Server-only modules. Each one turns on its own optional dependencies.
 store = ["dep:sqlx", "dep:thiserror", "dep:tokio"]
-github = ["dep:pulldown-cmark", "dep:reqwest", "serde_json/raw_value", "dep:thiserror"]
-jira = ["dep:reqwest", "serde_json/raw_value", "dep:thiserror"]
+github = ["dep:pulldown-cmark", "dep:reqwest", "serde_json/raw_value", "dep:thiserror", "dep:tokio"]
+jira = ["dep:base64", "dep:reqwest", "serde_json/raw_value", "dep:thiserror", "dep:tokio"]
 standup = ["dep:regex", "dep:thiserror", "dep:tokio"]
 config = [
   "dep:rpassword",

@@ -263,7 +263,10 @@ impl Response {
 }
 
 fn is_rate_limit_message(message: &str) -> bool {
-    message.to_ascii_lowercase().contains("rate limit")
+    message
+        .as_bytes()
+        .windows(10)
+        .any(|window| window.eq_ignore_ascii_case(b"rate limit"))
 }
 
 struct RateLimit {
