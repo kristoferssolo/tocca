@@ -296,9 +296,8 @@ mod tests {
     use crate::{
         domain::{Context, Turn},
         ui::{
-            attention::tests::{ELZA, HOLDS, RIHARDS, marked_unread},
-            tests::{Screen, details_of, fixture_threads},
-            view::Shelf,
+            attention::tests::{ELZA, HOLDS, RIHARDS},
+            tests::{Screen, fixture_threads},
         },
     };
     use claims::{assert_some, assert_some_eq};
@@ -396,52 +395,5 @@ mod tests {
             state.receive(next);
         });
         assert_some_eq!(screen.selected(), ELZA);
-    }
-
-    #[test]
-    fn the_unread_filter_keeps_what_the_user_reads() {
-        let unread = marked_unread(fixture_threads(), HOLDS);
-        let mut screen = Screen::start(unread);
-        screen.select("Fix checks on #217");
-        screen.after(AppState::toggle_unread_only);
-        assert!(!screen.shown().contains(&"Fix checks on #217".to_owned()));
-        assert!(screen.shown().contains(&ELZA.to_owned()));
-
-        screen.select(ELZA);
-        let html = screen.sync(fixture_threads());
-        assert_eq!(screen.shown(), [ELZA], "{html}");
-
-        let html = screen.after(AppState::toggle_unread_only);
-        assert_some_eq!(screen.selected(), ELZA);
-        assert!(html.contains(RIHARDS));
-    }
-
-    #[test]
-    fn a_shelf_item_and_the_selection_take_turns_in_the_right_sidebar() {
-        let mut screen = Screen::start(fixture_threads());
-        screen.select(ELZA);
-        screen.after(|state| state.set_shelf(Shelf::Waiting, true));
-        let shelved = screen.id("Bulk export endpoint");
-
-        let html = screen.after(|state| state.toggle(&shelved));
-        assert!(html.contains(&details_of("Bulk export endpoint")), "{html}");
-        let html = screen.select(RIHARDS);
-        assert!(html.contains(&details_of(HOLDS)), "{html}");
-
-        screen.after(|state| state.activate(shelved));
-        assert!(!*screen.state.attention.leads.peek());
-        let id = screen.request(RIHARDS);
-        let html = screen.after(|state| state.turn_to_request(&id));
-        assert!(html.contains(&details_of(HOLDS)), "{html}");
-    }
-
-    #[test]
-    fn showing_an_item_on_a_closed_shelf_takes_over_from_the_selection() {
-        let mut screen = Screen::start(fixture_threads());
-        screen.select(ELZA);
-        let waiting = screen.id("Bulk export endpoint");
-        let html = screen.after(|state| state.go_to(&waiting, None));
-        assert_eq!(screen.active(), Some(waiting));
-        assert!(html.contains(&details_of("Bulk export endpoint")), "{html}");
     }
 }

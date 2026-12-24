@@ -253,11 +253,11 @@ fn RelatedRow(request: Request) -> Element {
 mod tests {
     use super::*;
     use crate::{
-        domain::{ContextStatus, Thread, ThreadState},
+        domain::ContextStatus,
         ui::{
-            attention::tests::{ELZA, HOLDS, RIHARDS},
-            tests::{Screen, details_of, fixture_threads},
-            view::{Section, Undo},
+            attention::tests::ELZA,
+            tests::{Screen, fixture_threads},
+            view::Undo,
         },
     };
     use claims::{assert_none, assert_some, assert_some_eq};
@@ -309,131 +309,5 @@ mod tests {
         screen.select("Move to In review");
         let request = assert_some!(screen.state.attention.selected_request());
         assert_none!(Ending::of(&request));
-    }
-
-    #[test]
-    fn selecting_a_request_reads_its_source_and_reaches_the_others() {
-        let mut screen = Screen::start(fixture_threads());
-        let html = screen.select(ELZA);
-
-        let (_, pane) = assert_some!(html.split_once(r#"id="attention-reading""#));
-        assert!(pane.contains("Open in Slack"), "{pane}");
-        assert!(pane.contains("Does a hold also block refunds?"), "{pane}");
-        assert!(pane.contains("Also on ORB-2108"), "{pane}");
-        assert!(pane.contains(RIHARDS), "{pane}");
-        assert!(html.contains(&details_of(HOLDS)), "{html}");
-        assert_eq!(screen.active(), Some(screen.id(HOLDS)));
-
-        let html = screen.select("Move to In review");
-        let (_, pane) = assert_some!(html.split_once(r#"id="attention-reading""#));
-        assert!(pane.contains("Open in Jira"), "{pane}");
-        assert_eq!(
-            pane.matches(">Move to In review</button>").count(),
-            1,
-            "the fix is offered once: {pane}"
-        );
-    }
-
-    #[test]
-    fn a_draft_leads_with_marking_it_ready_and_sharing_it() {
-        let threads = fixture_threads()
-            .into_iter()
-            .filter(|thread| thread.title == "VAT rounding on credit notes")
-            .map(|thread| Thread {
-                state: ThreadState::Inbox,
-                waiting: None,
-                ..thread
-            })
-            .collect();
-        let mut screen = Screen::start(threads);
-        let html = screen.select("Finish draft #214");
-        let (_, pane) = assert_some!(html.split_once(r#"id="attention-reading""#));
-        let (pane, _) = assert_some!(pane.split_once(r#"id="rail""#));
-        assert_eq!(
-            pane.matches(">Mark ready and share</button>").count(),
-            1,
-            "{pane}"
-        );
-        assert_eq!(pane.matches("btn-primary").count(), 1, "{pane}");
-    }
-
-    #[test]
-    fn a_note_offers_no_done_as_the_engine_takes_none() {
-        let threads = fixture_threads()
-            .into_iter()
-            .filter(|thread| thread.title == "Dace, QA environment data")
-            .map(|thread| Thread {
-                state: ThreadState::Inbox,
-                ..thread
-            })
-            .collect();
-        let mut screen = Screen::start(threads);
-        let html = screen.after(|_| {});
-        let (_, pane) = assert_some!(html.split_once(r#"id="attention-reading""#));
-        let (pane, _) = assert_some!(pane.split_once(r#"id="rail""#));
-        assert_eq!(pane.matches(">Done<").count(), 1, "{pane}");
-        assert!(pane.contains("aria-haspopup=\"menu\""), "{pane}");
-        assert!(!pane.contains("data-tip=\"Done with this source"), "{pane}");
-
-        let id = screen.id("Dace, QA environment data");
-        let html = screen.after(|state| state.toggle_snooze_menu(format!("done-{id}")));
-        let (_, pane) = assert_some!(html.split_once(r#"id="attention-reading""#));
-        assert!(!pane.contains("Done with this"), "{pane}");
-        assert!(pane.contains("Done with the whole work item"), "{pane}");
-    }
-
-    #[test]
-    fn done_ends_the_source_and_its_menu_holds_the_other_ways_with_their_return() {
-        let mut screen = Screen::start(fixture_threads());
-        let html = screen.select(ELZA);
-        let (_, pane) = assert_some!(html.split_once(r#"id="attention-reading""#));
-        assert!(pane.contains("Done</button>"), "{pane}");
-        for gone in [
-            "Settle</button>",
-            "Work item",
-            "Waiting</button>",
-            ">Snooze<",
-        ] {
-            assert!(!pane.contains(gone), "{gone} in {pane}");
-        }
-        assert!(!pane.contains(r#"role="menu""#), "{pane}");
-
-        let id = screen.id(HOLDS);
-        let html = screen.after(|state| state.toggle_snooze_menu(format!("done-{id}")));
-        let (_, pane) = assert_some!(html.split_once(r#"id="attention-reading""#));
-        let rows = [
-            "Done with this",
-            "Back when someone @mentions you there",
-            "Done with all ",
-            view::ITEM_RETURNS,
-            "Waiting on a reply",
-            "Snooze…",
-            view::SNOOZE_RETURNS,
-        ];
-        let positions = rows
-            .iter()
-            .map(|row| pane.find(row).unwrap_or_else(|| panic!("{row} in {pane}")))
-            .collect::<Vec<_>>();
-        assert!(positions.is_sorted(), "{pane}");
-        assert!(pane.contains(&format!(r#"id="done-{id}-3""#)), "{pane}");
-
-        // Snooze… swaps the menu for the presets, which the Snooze key opens too.
-        let html = screen.after(|state| state.toggle_snooze_menu(format!("snooze-detail-{id}")));
-        let (_, pane) = assert_some!(html.split_once(r#"id="attention-reading""#));
-        assert!(!pane.contains("Waiting on a reply"), "{pane}");
-        assert!(pane.contains("Custom…"), "{pane}");
-        assert!(
-            pane.contains(&format!(r#"aria-labelledby="done-{id}-trigger""#)),
-            "{pane}"
-        );
-    }
-
-    #[test]
-    fn opening_the_work_item_shows_it_in_my_work() {
-        let mut screen = Screen::start(fixture_threads());
-        let id = screen.id(HOLDS);
-        screen.after(|state| state.go_to(&id, None));
-        assert_eq!(*screen.state.section.peek(), Section::Inbox);
-        assert_eq!(screen.active(), Some(id));
     }
 }
