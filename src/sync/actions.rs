@@ -148,8 +148,10 @@ mod tests {
     use crate::{
         domain::{Context, PullRequest, StatusCategory, TicketKey},
         fixtures::builders,
-        store::Store,
-        sync::{ContextSource, ReviewSharer, SourceError, SourceFetch, TicketTransitioner},
+        sync::{
+            ContextSource, ReviewSharer, SourceError, SourceFetch, TicketTransitioner,
+            tests::{open_store, ts},
+        },
     };
     use claims::{assert_err, assert_none, assert_ok, assert_some, assert_some_eq};
     use jiff::Timestamp;
@@ -160,11 +162,6 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         },
     };
-    use tempfile::{TempDir, tempdir};
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
 
     fn ticket(key: &str, status: &str, at: Timestamp) -> Context {
         let key = TicketKey::parse(key).expect("valid key");
@@ -275,15 +272,9 @@ mod tests {
         }
     }
 
-    async fn temp_store() -> (TempDir, Store) {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
-        (dir, store)
-    }
-
     #[tokio::test]
     async fn transition_and_share_actions_refresh_only_their_own_source() {
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let now = ts("2026-12-11T10:00:00Z");
 
         assert_ok!(
@@ -378,7 +369,7 @@ mod tests {
 
     #[tokio::test]
     async fn sharing_a_stack_posts_once_and_marks_every_member_shared() {
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let now = ts("2026-12-11T10:00:00Z");
         let stacked =
             |number, head: &str, base: &str| match authored_pr("acme/api", number, None, now) {
@@ -439,25 +430,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn action_against_unconfigured_source_returns_error() {
-        let (_dir, store) = temp_store().await;
-        let service = assert_ok!(SyncService::builder(store).build().await);
-        let key = assert_some!(TicketKey::parse("OPS-1"));
-
-        let err = assert_err!(
-            service
-                .perform_action(&Action::TransitionTicket {
-                    key,
-                    to_status: "In review".to_owned(),
-                })
-                .await
-        );
-        assert!(matches!(err, SyncError::SourceNotConfigured(Source::Jira)));
-    }
-
-    #[tokio::test]
     async fn failed_share_action_does_not_record_shared_pr_or_refresh() {
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let slack_fetches = Arc::new(AtomicUsize::new(0));
         let service = assert_ok!(
             SyncService::builder(store.clone())

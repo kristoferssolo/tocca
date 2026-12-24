@@ -284,11 +284,17 @@ mod tests {
         future::{Future, ready},
         sync::atomic::{AtomicUsize, Ordering},
     };
-    use tempfile::tempdir;
+    use tempfile::{TempDir, tempdir};
     use tokio::{spawn, task};
 
-    fn ts(raw: &str) -> Timestamp {
+    pub(super) fn ts(raw: &str) -> Timestamp {
         assert_ok!(raw.parse())
+    }
+
+    pub(super) async fn open_store() -> (TempDir, Store) {
+        let dir = assert_ok!(tempdir());
+        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        (dir, store)
     }
 
     struct MustNotFetchSource {
@@ -329,8 +335,7 @@ mod tests {
 
     #[tokio::test]
     async fn builds_startup_snapshot_from_store_without_network_calls() {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (_dir, store) = open_store().await;
         let at = ts("2026-12-11T09:00:00Z");
         let snooze_until = ts("2026-12-11T15:00:00Z");
         let key = assert_some!(TicketKey::parse("OPS-77"));
@@ -398,8 +403,7 @@ mod tests {
 
     #[tokio::test]
     async fn wait_for_change_notifies_once_per_change_and_returns_immediately_when_behind() {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (_dir, store) = open_store().await;
         let at = ts("2026-12-11T10:00:00Z");
 
         let service = assert_ok!(

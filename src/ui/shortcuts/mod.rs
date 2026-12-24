@@ -314,170 +314,104 @@ pub fn use_shortcuts() {
 mod tests {
     use super::*;
     use crate::{
-        api::Inbox,
         bench,
         domain::ThreadState,
         ui::{
-            navigator::Panels,
-            use_app_state,
+            tests::Screen,
             view::{self, Section, Shelf},
         },
     };
     use claims::{assert_none, assert_some, assert_some_eq};
-    use dioxus::core::NoOpMutations;
-    use editor::Keybindings;
-    use std::{cell::RefCell, collections::HashSet, rc::Rc};
+    use std::{assert_matches, collections::HashSet};
 
-    #[derive(Clone)]
-    struct HarnessProps {
-        handle: Rc<RefCell<Option<AppState>>>,
-    }
-
-    impl PartialEq for HarnessProps {
-        fn eq(&self, other: &Self) -> bool {
-            Rc::ptr_eq(&self.handle, &other.handle)
-        }
-    }
-
-    #[allow(non_snake_case)]
-    fn Harness(props: HarnessProps) -> Element {
-        let HarnessProps { handle } = props;
-        let state = use_app_state(Inbox {
-            threads: bench::threads().into_iter().collect(),
-            ..Inbox::default()
+    fn screen() -> Screen {
+        let mut screen = Screen::start_arc(bench::threads().into());
+        screen.after(|mut state| {
+            state.shortcuts.mac.set(true);
+            state.section.set(Section::Inbox);
         });
-        *handle.borrow_mut() = Some(state);
-        rsx! {
-            Keybindings {}
-        }
+        screen
     }
 
-    struct Screen {
-        vdom: VirtualDom,
-        state: AppState,
-    }
-
-    impl Screen {
-        fn new() -> Self {
-            let handle = Rc::new(RefCell::new(None));
-            let mut vdom = VirtualDom::new_with_props(
-                Harness,
-                HarnessProps {
-                    handle: Rc::clone(&handle),
-                },
-            );
-            vdom.rebuild_in_place();
-            let state = handle.borrow().expect("state initialized");
-            let mut screen = Self { vdom, state };
-            screen.after(|mut state| {
-                state.shortcuts.mac.set(true);
-                state.shelves.set(Some(HashSet::new()));
-                state.pins.set(Some(Vec::new()));
-                state.panels.set(Some(Panels::default()));
-                state.section.set(Section::Inbox);
-            });
-            screen
-        }
-
-        fn after(&mut self, change: impl FnOnce(AppState)) -> String {
-            let state = self.state;
-            self.vdom.in_runtime(|| change(state));
-            self.vdom.render_immediate(&mut NoOpMutations);
-            dioxus::ssr::render(&self.vdom)
-        }
-
-        fn press(&mut self, command: Command, on: &Focused) {
-            self.after(|state| state.run(command, on));
-        }
-
-        fn chord(&self, command: Command) -> Option<String> {
-            self.state
-                .shortcuts
-                .keymap
-                .peek()
-                .chord(command)
-                .map(|chord| chord.to_string())
-        }
+    fn chord(screen: &Screen, command: Command) -> Option<String> {
+        screen
+            .state
+            .shortcuts
+            .keymap
+            .peek()
+            .chord(command)
+            .map(|chord| chord.to_string())
     }
 
     #[test]
-    fn recording_a_free_key_assigns_it() {
-        let mut screen = Screen::new();
-        let html = screen.after(|state| state.shortcuts.record(Command::Settle));
-        assert!(html.contains("Press shortcut"), "{html}");
+    fn recording_assigns_free_keys_and_handles_conflicts_and_reserved_chords() {
+        let mut screen = screen();
 
-        let html = screen.after(|state| state.shortcuts.recorded("x"));
-
-        assert_some_eq!(screen.chord(Command::Settle), "x");
-        assert!(!html.contains("Press shortcut"), "{html}");
-        assert!(html.contains("Change key for Settle: X"), "{html}");
-        assert!(html.contains(">Custom<"), "{html}");
-        assert!(html.contains(">Reset all<"), "{html}");
-    }
-
-    #[test]
-    fn a_taken_key_asks_before_it_moves() {
-        let mut screen = Screen::new();
-        let html = screen.after(|state| {
-            state.shortcuts.record(Command::Pin);
-            state.shortcuts.recorded("s");
+        // Free key
+        screen.after(|state| {
+            state.shortcuts.record(Command::Settle);
+            state.shortcuts.recorded("x");
         });
-        assert!(html.contains("Used by Snooze"), "{html}");
-        assert_some_eq!(screen.chord(Command::Pin), "p");
+        assert_some_eq!(chord(&screen, Command::Settle), "x");
+        assert_eq!(*screen.state.shortcuts.editing.peek(), Editing::Idle);
 
-        screen.after(|state| state.shortcuts.finish(Command::Pin));
-        assert_some_eq!(screen.chord(Command::Snooze), "s");
-
+        // Taken key asks before moving, then moves on replace
         screen.after(|state| {
             state.shortcuts.record(Command::Pin);
             state.shortcuts.recorded("s");
-            state.shortcuts.replace();
         });
-        assert_some_eq!(screen.chord(Command::Pin), "s");
-        assert_none!(screen.chord(Command::Snooze));
+        assert_some_eq!(chord(&screen, Command::Pin), "p");
+        assert_matches!(
+            *screen.state.shortcuts.editing.peek(),
+            Editing::Clash {
+                command: Command::Pin,
+                owner: Command::Snooze,
+                ..
+            }
+        );
 
-        let html = screen.after(|state| state.shortcuts.reset(Command::Snooze));
-        assert!(html.contains("Used by Pin or unpin"), "{html}");
-    }
+        screen.after(|state| state.shortcuts.replace());
+        assert_some_eq!(chord(&screen, Command::Pin), "s");
+        assert_none!(chord(&screen, Command::Snooze));
 
-    #[test]
-    fn a_reserved_key_keeps_recording_and_escape_keeps_the_old_key() {
-        let mut screen = Screen::new();
-        let html = screen.after(|state| {
+        // Reserved key stays in recording, escape cancels, backspace clears
+        screen.after(|state| {
             state.shortcuts.record(Command::Settle);
             state.shortcuts.recorded("mod+q");
         });
-        assert!(html.contains("⌘Q is reserved"), "{html}");
-        assert!(html.contains("Press shortcut"), "{html}");
+        assert_matches!(
+            *screen.state.shortcuts.editing.peek(),
+            Editing::Recording {
+                command: Command::Settle,
+                reserved: Some(_),
+            }
+        );
 
-        let html = screen.after(|state| state.shortcuts.recorded("escape"));
-        assert!(!html.contains("Press shortcut"), "{html}");
-        assert_some_eq!(screen.chord(Command::Settle), "e");
+        screen.after(|state| state.shortcuts.recorded("escape"));
+        assert_eq!(*screen.state.shortcuts.editing.peek(), Editing::Idle);
+        assert_some_eq!(chord(&screen, Command::Settle), "x");
 
         screen.after(|state| {
             state.shortcuts.record(Command::Settle);
             state.shortcuts.recorded("backspace");
         });
-        assert_none!(screen.chord(Command::Settle));
-    }
+        assert_none!(chord(&screen, Command::Settle));
 
-    #[test]
-    fn leaving_one_recorder_for_another_keeps_the_new_one() {
-        let mut screen = Screen::new();
+        // Switching recorder keeps the newer one
         screen.after(|state| {
             state.shortcuts.record(Command::Settle);
             state.shortcuts.record(Command::Snooze);
             state.shortcuts.stop_recording(Command::Settle);
             state.shortcuts.recorded("x");
         });
-        assert_some_eq!(screen.chord(Command::Snooze), "x");
-        assert_some_eq!(screen.chord(Command::Settle), "e");
+        assert_some_eq!(chord(&screen, Command::Snooze), "x");
+        assert_none!(chord(&screen, Command::Settle));
     }
 
     #[test]
     fn item_keys_act_on_the_focused_item_before_the_active_one() {
-        let mut screen = Screen::new();
-        let active = assert_some!(screen.vdom.in_runtime(|| screen.state.active()));
+        let mut screen = screen();
+        let active = assert_some!(screen.active());
         let other = screen
             .state
             .outline_threads
@@ -499,7 +433,7 @@ mod tests {
 
     #[test]
     fn only_the_request_a_key_made_moves_the_focus_on() {
-        let mut screen = Screen::new();
+        let mut screen = screen();
         let first = assert_some!(
             screen
                 .state
@@ -525,15 +459,14 @@ mod tests {
             "the item is already in the inbox"
         );
 
-        // Rendering would send the request to the real backend.
         let state = screen.state;
-        screen.vdom.in_runtime(|| state.run(Command::Settle, &on));
+        screen.in_runtime(|| state.run(Command::Settle, &on));
         assert_none!(state.shortcuts.successor.peek().as_ref());
     }
 
     #[test]
     fn keys_do_nothing_under_settings_or_a_menu() {
-        let mut screen = Screen::new();
+        let mut screen = screen();
         screen.after(|mut state| state.snooze_menu.set(Some("open".to_owned())));
         screen.press(Command::Todo, &Focused::default());
         screen.press(Command::Keybindings, &Focused::default());
@@ -554,7 +487,7 @@ mod tests {
 
     #[test]
     fn tab_keys_go_around_the_open_item() {
-        let mut screen = Screen::new();
+        let mut screen = screen();
         let thread = screen
             .state
             .threads
@@ -590,7 +523,7 @@ mod tests {
 
     #[test]
     fn shelved_items_take_only_the_actions_their_buttons_offer() {
-        let mut screen = Screen::new();
+        let mut screen = screen();
         let settled = screen
             .state
             .threads

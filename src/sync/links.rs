@@ -91,8 +91,7 @@ mod tests {
         domain::{
             Context, Discussion, RelatedTicket, Relations, StatusCategory, Ticket, TicketLink,
         },
-        store::Store,
-        sync::{ContextSource, SourceFetch, TicketLinker},
+        sync::{ContextSource, SourceFetch, TicketLinker, tests::open_store},
     };
     use claims::{assert_err, assert_matches, assert_ok, assert_some};
     use jiff::Timestamp;
@@ -224,8 +223,7 @@ mod tests {
     }
 
     async fn setup() -> Setup {
-        let dir = assert_ok!(tempfile::tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (dir, store) = open_store().await;
         let jira = FakeJira::default();
         let (calls, fetches, refuse) = (
             Arc::clone(&jira.calls),
@@ -327,8 +325,7 @@ mod tests {
 
     #[tokio::test]
     async fn link_types_need_a_jira_linker() {
-        let dir = assert_ok!(tempfile::tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (_dir, store) = open_store().await;
         let service = assert_ok!(SyncService::builder(store).build().await);
 
         assert_matches!(

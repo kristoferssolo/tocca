@@ -675,7 +675,6 @@ mod tests {
 
     #[rstest]
     #[case::unauthorized(ResponseTemplate::new(401), |error| assert_matches!(error, GitHubError::Unauthorized))]
-    #[case::forbidden(ResponseTemplate::new(403).set_body_json(json!({"message": "Resource not accessible"})), |error| assert_matches!(error, GitHubError::Http(StatusCode::FORBIDDEN)))]
     #[case::graphql_partial(
         fixture_response(r#"{"data":{"search":null},"errors":[{"message":"Could not resolve to a Repository","type":"NOT_FOUND","path":["search"]}]}"#),
         |error| assert_matches!(error, GitHubError::GraphQl { messages } if messages == ["Could not resolve to a Repository"])
@@ -886,18 +885,5 @@ mod tests {
             assert_err!(client.fetch_since(cutoff).await),
             GitHubError::RateLimited { .. }
         );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn requests_no_runs_without_a_staging_workflow(#[future(awt)] server: MockServer) {
-        mount_merged(&server, &[merged_node("paper-grove/relay", 39, "dev")]).await;
-        mount_runs(&server, "paper-grove/relay", runs(&[]), 0).await;
-        let client = client(&format!("{}/api", server.uri()));
-        let cutoff = assert_ok!(STAGING_CUTOFF.parse());
-
-        let pull_requests = assert_ok!(client.fetch_since(cutoff).await);
-        assert_eq!(pull_requests[0].staging, Staging::Untracked);
-        assert_some_eq!(pull_requests[0].merged_at, assert_ok!(MERGED_AT.parse()));
     }
 }

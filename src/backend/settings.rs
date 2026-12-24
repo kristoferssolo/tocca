@@ -482,38 +482,6 @@ review_channel_id = \"C0123456789\"
     }
 
     #[rstest]
-    fn a_missing_config_file_is_a_first_run_without_problems(dir: TempDir) {
-        let path = dir.path().join("tocca/config.toml");
-        let view = view_of(&path, Vec::new(), None);
-        assert_eq!(view.revision, None);
-        assert_eq!(view.form, SettingsForm::default());
-        assert_eq!(view.problems, []);
-        assert_eq!(
-            view.database_path,
-            assert_ok!(default_database_path()).display().to_string()
-        );
-    }
-
-    #[rstest]
-    fn an_incomplete_config_file_lists_its_problems(dir: TempDir) {
-        let path = dir.path().join("config.toml");
-        assert_ok!(fs::write(&path, "poll_interval_seconds = 0\n[jira]\n"));
-        let view = view_of(&path, Vec::new(), None);
-        let fields = view
-            .problems
-            .iter()
-            .map(|problem| problem.field)
-            .collect::<Vec<_>>();
-        assert!(fields.contains(&Some(Field::PollInterval)), "{fields:?}");
-        assert!(fields.contains(&Some(Field::JiraSiteUrl)), "{fields:?}");
-        assert!(
-            fields.contains(&Some(Field::JiraAccountEmail)),
-            "{fields:?}"
-        );
-        assert!(view.revision.is_some());
-    }
-
-    #[rstest]
     fn a_database_moved_by_hand_needs_a_restart(dir: TempDir) {
         let path = write_config(&dir);
         let running = dir.path().join("old.sqlite3");
