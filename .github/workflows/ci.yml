@@ -58,9 +58,9 @@ jobs:
             build: true
             cache_key: server-check
           # Everyone develops on macOS or Linux, so only this row compiles the
-          # Windows code.
+          # Windows code, and it lists every failure at once.
           - name: windows
-            recipe: clippy-desktop test
+            recipe: clippy-desktop test --no-fail-fast
             os: windows-2025
             tools: just aqua:tailwindlabs/tailwindcss cargo-nextest
             build: true
