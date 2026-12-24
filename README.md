@@ -37,7 +37,8 @@ just install
 
 On macOS, `just install` copies the release `.app` to `/Applications`. On Linux,
 it installs `bin/tocca` and `lib/Tocca/assets` under `~/.local`.
-`TOCCA_INSTALL_DIR` overrides the destination on both platforms. Debian/Ubuntu
+`TOCCA_INSTALL_DIR` overrides the destination on both platforms. On Windows, it
+runs the installer it builds, and `just` needs Git Bash on `PATH`. Debian/Ubuntu
 builds require `libwebkit2gtk-4.1-dev` and `libxdo-dev`.
 
 ## Setup

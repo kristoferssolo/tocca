@@ -190,6 +190,13 @@ install: build
     install -Dm755 "$app/tocca" "$prefix/bin/tocca"
     echo "Installed $prefix/bin/tocca"
 
+# Git Bash would rewrite `/S` (silent) to a path.
+# Package the release app and run its installer
+[windows]
+[group("build")]
+install: package
+    MSYS2_ARG_CONV_EXCL='*' {{ package_dir }}/tocca-windows-x64-setup.exe /S
+
 # Watch the crate during development
 [group("development")]
 watch:
