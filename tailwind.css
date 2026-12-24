@@ -1532,6 +1532,33 @@
   .side-folds {
     margin-top: auto;
   }
+  /* Slides open and closed. The padding leaves room for focus rings within
+     the clip, and the margin takes it back. */
+  .fold {
+    display: grid;
+    grid-template-rows: 0fr;
+    grid-template-columns: minmax(0, 1fr);
+    visibility: hidden;
+    transition:
+      grid-template-rows 220ms var(--ease-quiet),
+      visibility 0s linear 220ms;
+  }
+  .fold[data-open] {
+    grid-template-rows: 1fr;
+    visibility: visible;
+    transition: grid-template-rows 220ms var(--ease-quiet);
+  }
+  .fold > div {
+    min-height: 0;
+    margin-block: -2px;
+    padding-block: 2px;
+    overflow: clip;
+    opacity: 0;
+    transition: opacity 180ms ease-out;
+  }
+  .fold[data-open] > div {
+    opacity: 1;
+  }
   .side-foot {
     display: flex;
     align-items: center;
@@ -1571,12 +1598,10 @@
   .side-item {
     margin: 1px 6px;
     border-radius: 8px;
+    transition: background-color 120ms ease-out;
   }
   .side-item[data-shown] {
     background: var(--color-control);
-  }
-  .side-item[data-shown]:has(> .side-steps) {
-    padding-bottom: 6px;
   }
   .side-bar {
     position: relative;
@@ -1639,7 +1664,7 @@
     position-area: bottom span-right;
   }
   .side-steps {
-    margin: 0 6px 0 15px;
+    margin: 0 6px 6px 15px;
     padding-left: 6px;
     border-left: 1px solid #333;
   }

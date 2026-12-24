@@ -11,7 +11,7 @@ use crate::{
         send_eval,
         shortcuts::keymap::Command,
         sidebars::{
-            Panel, use_panel_shown,
+            Fold, Panel, use_panel_shown,
             work::{Moves, Shelves},
         },
         view::{self, Section},
@@ -122,7 +122,7 @@ fn Lists() -> Element {
                     }
                 }
             }
-            if open {
+            Fold { open,
                 div { class: "px-1.5",
                     for ((which, glyph), (count, new_count)) in LISTS.into_iter().zip(counts) {
                         NavItem {

@@ -187,6 +187,18 @@ fn Panel(side: Side, label: String, heading: Element, children: Element) -> Elem
     }
 }
 
+/// What folds away under a heading or an item. It stays mounted while folded,
+/// so that it can slide open and closed; CSS keeps it from the keyboard and
+/// assistive technology then.
+#[component]
+fn Fold(open: bool, children: Element) -> Element {
+    rsx! {
+        div { class: "fold", "data-open": open.then_some(""),
+            div { {children} }
+        }
+    }
+}
+
 /// Dims the outline under an open drawer; a click on it closes the drawer.
 #[component]
 pub fn DrawerBackdrop() -> Element {

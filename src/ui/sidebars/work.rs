@@ -14,6 +14,7 @@ use crate::{
         navigator::SETTLED_PAGE,
         outline::is_marked,
         shortcuts::keymap::Command,
+        sidebars::Fold,
         snooze::{MenuKind, SnoozeMenu},
         time,
         view::{self, ContextIcon, Shelf},
@@ -152,21 +153,26 @@ fn MoveRow(item: Item, age: String) -> Element {
                 aside,
                 dim: false,
             }
-            if shown && !(item.steps.is_empty() && finished.is_empty()) {
-                ul { class: "side-steps", aria_label: "Steps",
-                    for (step, label) in finished {
-                        li { key: "{step}", class: "side-step side-step-done",
-                            Icon { glyph: Glyph::Check }
-                            span { class: "sr-only", "Finished: " }
-                            span { class: "truncate", "{label}" }
+            if !(item.steps.is_empty() && finished.is_empty()) {
+                Fold { open: shown,
+                    ul { class: "side-steps", aria_label: "Steps",
+                        for (step, label) in finished {
+                            li {
+                                key: "{step}",
+                                class: "side-step side-step-done",
+                                Icon { glyph: Glyph::Check }
+                                span { class: "sr-only", "Finished: " }
+                                span { class: "truncate", "{label}" }
+                            }
                         }
-                    }
-                    for step in item.steps.iter() {
-                        li { key: "{step.id}",
-                            StepRow {
-                                current: current.as_ref() == Some(&step.id),
-                                age: time::age(step.at, now),
-                                step: step.clone(),
+                        for step in item.steps.iter() {
+                            li { key: "{step.id}",
+                                StepRow {
+                                    shown,
+                                    current: current.as_ref() == Some(&step.id),
+                                    age: time::age(step.at, now),
+                                    step: step.clone(),
+                                }
                             }
                         }
                     }
@@ -176,8 +182,10 @@ fn MoveRow(item: Item, age: String) -> Element {
     }
 }
 
+/// A step of an item, which has its id only while the item is `shown`: the
+/// scripts that focus a step wait for the id, and a folded step takes no focus.
 #[component]
-fn StepRow(step: Request, current: bool, age: String) -> Element {
+fn StepRow(step: Request, shown: bool, current: bool, age: String) -> Element {
     let state = use_context::<AppState>();
     let label = step.label();
     let Request {
@@ -191,16 +199,13 @@ fn StepRow(step: Request, current: bool, age: String) -> Element {
     rsx! {
         button {
             r#type: "button",
-            id: step_id(&id),
+            id: shown.then(|| step_id(&id)),
             class: "side-step",
             "data-request": "{id}",
             aria_current: current.then_some("step"),
-            onclick: {
-                let id = id.clone();
-                move |_| {
-                    state.select_request(&id);
-                    state.close_drawer();
-                }
+            onclick: move |_| {
+                state.select_request(&id);
+                state.close_drawer();
             },
             oncontextmenu: move |event| {
                 event.prevent_default();
@@ -361,7 +366,7 @@ fn ShelfSection(shelf: Shelf) -> Element {
                     }
                 }
             }
-            if open {
+            Fold { open,
                 ul {
                     class: "relative",
                     "data-motion-list": "shelf-{shelf.key()}",

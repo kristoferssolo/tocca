@@ -266,10 +266,10 @@ impl AppState {
         self.set_shelf(which, !self.shelf_open(which));
     }
 
-    /// Opens or closes shelf `which`, which starts Settled over at its first
-    /// page.
+    /// Opens or closes shelf `which`. Settled opens at its first page; it
+    /// keeps its rows while it closes, as they still show until it has.
     pub(in crate::ui) fn press_shelf(mut self, which: Shelf) {
-        if which == Shelf::Settled && self.shelf_open(which) {
+        if which == Shelf::Settled && !self.shelf_open(which) {
             self.settled_shown.set(navigator::SETTLED_FIRST);
         }
         self.toggle_shelf(which);

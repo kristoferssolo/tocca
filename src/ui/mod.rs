@@ -77,11 +77,14 @@ const FOCUS_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); request
 
 /// Scrolls the element whose id it receives into its scroller once it
 /// renders, only as far as it needs.
-const REVEAL_AFTER_RENDER_SCRIPT: &str = "const id = await dioxus.recv(); \
-    const reveal = (tries) => { const element = document.getElementById(id); \
-    if (element) element.scrollIntoView({ block: 'nearest' }); \
-    else if (tries > 0) requestAnimationFrame(() => reveal(tries - 1)); }; \
-    requestAnimationFrame(() => reveal(10)); return true;";
+const REVEAL_AFTER_RENDER_SCRIPT: &str = concat!(
+    include_str!("reveal.js"),
+    "const id = await dioxus.recv(); \
+    const find = (tries) => { const element = document.getElementById(id); \
+    if (element) reveal(element); \
+    else if (tries > 0) requestAnimationFrame(() => find(tries - 1)); }; \
+    requestAnimationFrame(() => find(10)); return true;"
+);
 
 /// Waits as long as the Undo toast stays up. A webview timer works on every
 /// renderer, where a Rust timer would need a runtime per platform.
@@ -600,6 +603,20 @@ mod tests {
         assert_eq!(screen.state.tabs.peek().get(&eleventh), Some(&tab));
         assert_eq!(screen.active(), Some(eleventh));
         assert_none!(*screen.state.drawer.peek());
+    }
+
+    #[test]
+    fn settled_keeps_its_rows_while_closing_and_opens_at_its_first_page() {
+        let mut screen = Screen::start_arc(bench::threads().into());
+        screen.after(|state| state.press_shelf(Shelf::Settled));
+        screen.after(|mut state| state.settled_shown += navigator::SETTLED_PAGE);
+        let paged = *screen.state.settled_shown.peek();
+
+        screen.after(|state| state.press_shelf(Shelf::Settled));
+        assert_eq!(*screen.state.settled_shown.peek(), paged);
+
+        screen.after(|state| state.press_shelf(Shelf::Settled));
+        assert_eq!(*screen.state.settled_shown.peek(), navigator::SETTLED_FIRST);
     }
 
     impl Screen {
