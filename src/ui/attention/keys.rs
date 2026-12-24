@@ -1,72 +1,63 @@
-//! Keys in Needs attention. What a key does to one source applies to the
-//! request the focus is on, or else to the selected one; actions on the whole
+//! Keys on the user's moves. What a key does to one source applies to the
+//! step the focus is on, or else to the selected one; actions on the whole
 //! work item run as they do in the outline.
 
-use crate::{
-    domain::ThreadId,
-    ui::{
-        AppState,
-        attention::{
-            reading::{self, Ending},
-            requests::Request,
-            selection::row_id,
-        },
-        detail::composer_id,
-        outline::row_id as item_row_id,
-        shortcuts::{
-            focus,
-            keymap::Command,
-            run::{Focused, Place, open_in_browser, step_row},
-        },
-        view,
+use crate::ui::{
+    AppState,
+    attention::{
+        pane::{Ending, PANE_ID},
+        requests::Request,
+        selection::{row_id, step_id},
     },
+    detail::composer_id,
+    navigator,
+    shortcuts::{
+        focus,
+        keymap::Command,
+        run::{Focused, Place, open_in_browser, step_row},
+    },
+    view,
 };
 use dioxus::prelude::*;
 
-/// Where J and K stop: the listed requests, then the items on open shelves
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Stop {
-    Request(String),
-    Item(ThreadId),
-}
-
 impl AppState {
-    /// The request keys act on, unless the focus is on a shelf's item or the
-    /// right sidebar follows one.
+    /// The step keys act on, unless the focus is on an item without one or
+    /// the pane shows a whole item.
     pub fn focused_request(self, on: &Focused) -> Option<Request> {
         if !self.attends() {
             return None;
         }
-        let selected = self.attention.selected_request();
         let Some(id) = &on.request else {
-            return selected.filter(|_| on.item.is_none() && *self.attention.leads.peek());
+            let selected = self.attention.selected_request();
+            return selected.filter(|_| on.item.is_none());
         };
         let requests = self.attention.requests.read();
         requests.iter().find(|request| request.id == *id).cloned()
     }
 
-    /// Moves to the next or previous request, and past the last one to the
-    /// items on open shelves, which `shelved` lists.
-    pub fn step_request(self, on: &Focused, shelved: Vec<ThreadId>, forward: bool) {
-        let current = self
-            .focused_request(on)
-            .map(|request| Stop::Request(request.id))
-            .or_else(|| on.item.clone().or_else(|| self.active()).map(Stop::Item));
-        let stops = self
+    /// Moves to the next or previous item of the sidebar: the user's moves,
+    /// then the items on open shelves.
+    pub fn step_side(self, on: &Focused, forward: bool) {
+        let current = on.item.clone().or_else(|| self.active());
+        let rows = self
             .attention
-            .shown
+            .items
             .read()
             .iter()
-            .map(|request| Stop::Request(request.id.clone()))
-            .chain(shelved.into_iter().map(Stop::Item))
+            .map(|item| item.thread.id.clone())
+            .chain(navigator::shelved_ids(
+                &self.groups.read(),
+                self.shelves.read().as_ref(),
+                *self.settled_shown.read(),
+            ))
             .collect::<Vec<_>>();
-        match step_row(&stops, current.as_ref(), forward) {
-            Some(Stop::Request(id)) => {
-                self.select_request(id);
-                self.focus_request(id, on);
-            }
-            Some(Stop::Item(id)) => focus(item_row_id(id)),
-            None => {}
+        if let Some(next) = step_row(&rows, current.as_ref(), forward) {
+            self.select_item(next);
+            focus(if on.place == Place::Pane {
+                PANE_ID.to_owned()
+            } else {
+                row_id(next)
+            });
         }
     }
 
@@ -78,11 +69,8 @@ impl AppState {
         };
         self.select_request(&request.id);
         match command {
-            Command::ToggleItem if on.place == Place::Reading => self.leave_request(),
-            Command::ToggleItem => {
-                focus(reading::PANE_ID.to_owned());
-                self.read_request(&request.id);
-            }
+            Command::ToggleItem if on.place == Place::Pane => focus(step_id(&request.id)),
+            Command::ToggleItem => focus(PANE_ID.to_owned()),
             Command::NextTab => self.step_related(request, on, true),
             Command::PreviousTab => self.step_related(request, on, false),
             Command::TabDone => {
@@ -107,7 +95,6 @@ impl AppState {
                 focus(composer_id(Some(id)));
             }
             Command::Snooze => {
-                self.read_request(&request.id);
                 self.toggle_snooze_menu(format!("snooze-detail-{}", request.thread.id));
             }
             _ => return false,
@@ -115,29 +102,17 @@ impl AppState {
         true
     }
 
-    /// Focuses the row of the request `id` a key just selected, or the request
-    /// itself when the focus was there. While a narrow window hides the list,
-    /// focusing the row does nothing and the focus stays on the request.
-    fn focus_request(self, id: &str, on: &Focused) {
-        let inside = on.place == Place::Reading;
-        if inside || *self.attention.reading.peek() {
-            focus(reading::PANE_ID.to_owned());
-        }
-        if !inside {
-            focus(row_id(id));
-        }
-    }
-
-    /// Selects the next or previous request of the same work item, around
-    /// the ends.
+    /// Selects the next or previous step of the same work item, around the
+    /// ends.
     fn step_related(self, request: &Request, on: &Focused, forward: bool) {
-        let requests = self.attention.requests.read();
-        let related = requests
-            .iter()
-            .filter(|other| other.thread.id == request.thread.id)
-            .map(|other| other.id.clone())
-            .collect::<Vec<_>>();
-        drop(requests);
+        let related = {
+            let requests = self.attention.requests.read();
+            requests
+                .iter()
+                .filter(|other| other.thread.id == request.thread.id)
+                .map(|other| other.id.clone())
+                .collect::<Vec<_>>()
+        };
         let at = related.iter().position(|id| *id == request.id);
         let target = if forward {
             at.and_then(|at| related.get(at.saturating_add(1)))
@@ -148,7 +123,11 @@ impl AppState {
         };
         if let Some(id) = target {
             self.select_request(id);
-            self.focus_request(id, on);
+            focus(if on.place == Place::Pane {
+                PANE_ID.to_owned()
+            } else {
+                step_id(id)
+            });
         }
     }
 }
@@ -159,36 +138,57 @@ mod tests {
     use crate::ui::{
         attention::tests::{ELZA, HOLDS},
         tests::{Screen, fixture_threads},
+        view::{Section, Shelf},
     };
     use claims::{assert_none, assert_some, assert_some_eq};
     use std::collections::HashSet;
 
     #[test]
-    fn keys_step_through_requests_and_past_them_to_open_shelves() {
+    fn keys_step_through_items_and_past_them_to_open_shelves() {
         let mut screen = Screen::start(fixture_threads());
-        let shown = screen.shown();
+        let rows = screen.rows();
         let nowhere = Focused::default();
-        assert_some_eq!(screen.selected(), shown[0].as_str());
+        assert_eq!(screen.active(), Some(screen.id(&rows[0])));
 
         screen.press(Command::NextItem, &nowhere);
-        assert_some_eq!(screen.selected(), shown[1].as_str());
+        assert_eq!(screen.active(), Some(screen.id(&rows[1])));
         let on_third = Focused {
-            item: Some(screen.id(HOLDS)),
-            request: Some(screen.request(&shown[2])),
-            place: Place::Row,
+            item: Some(screen.id(&rows[2])),
+            place: Place::Side,
             ..Focused::default()
         };
         screen.press(Command::PreviousItem, &on_third);
-        assert_some_eq!(screen.selected(), shown[1].as_str());
+        assert_eq!(screen.active(), Some(screen.id(&rows[1])));
 
-        for _ in 0..shown.len() + 3 {
+        for _ in 0..rows.len() + 3 {
             screen.press(Command::NextItem, &nowhere);
         }
-        assert_some_eq!(screen.selected(), shown[shown.len() - 1].as_str());
+        let last = assert_some!(rows.last());
+        assert_eq!(screen.active(), Some(screen.id(last)));
+
+        screen.press(Command::Snoozed, &nowhere);
+        screen.press(Command::NextItem, &nowhere);
+        let snoozed = assert_some!(screen.state.groups.peek().snoozed.first().cloned());
+        assert!(screen.state.shelf_open(Shelf::Snoozed));
+        assert_eq!(screen.active(), Some(snoozed.id.clone()));
     }
 
     #[test]
-    fn tab_keys_go_around_the_requests_of_one_item() {
+    fn a_key_on_the_sidebar_comes_back_from_another_section() {
+        let mut screen = Screen::start(fixture_threads());
+        screen.after(|state| state.show(Section::MyPrs));
+        let on_holds = Focused {
+            item: Some(screen.id(HOLDS)),
+            place: Place::Side,
+            ..Focused::default()
+        };
+        screen.press(Command::ToggleItem, &on_holds);
+        assert_eq!(*screen.state.section.peek(), Section::Attention);
+        assert_eq!(screen.active(), Some(screen.id(HOLDS)));
+    }
+
+    #[test]
+    fn tab_keys_go_around_the_steps_of_one_item() {
         let mut screen = Screen::start(fixture_threads());
         screen.select(ELZA);
         let mut seen = HashSet::new();
@@ -199,21 +199,6 @@ mod tests {
         assert_eq!(seen.len(), 4);
         assert_some_eq!(screen.selected(), ELZA);
         assert_eq!(screen.active(), Some(screen.id(HOLDS)));
-    }
-
-    #[test]
-    fn open_moves_to_the_request_and_back_to_the_list() {
-        let mut screen = Screen::start(fixture_threads());
-        screen.press(Command::ToggleItem, &Focused::default());
-        assert!(*screen.state.attention.reading.peek());
-
-        let inside = Focused {
-            request: screen.state.attention.selected.peek().clone(),
-            place: Place::Reading,
-            ..Focused::default()
-        };
-        screen.press(Command::ToggleItem, &inside);
-        assert!(!*screen.state.attention.reading.peek());
     }
 
     /// Rendering afterwards would send the request to the real backend, so this
@@ -240,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn snoozing_from_the_list_opens_the_menu_beside_the_request() {
+    fn snoozing_from_the_list_opens_the_menu_beside_the_step() {
         let mut screen = Screen::start(fixture_threads());
         screen.select(ELZA);
         screen.press(Command::Snooze, &Focused::default());

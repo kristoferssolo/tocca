@@ -20,7 +20,8 @@ use std::rc::Rc;
 
 /// A snooze button that opens the menu of presets, soonest first, then
 /// Custom…. Opening it focuses the first preset, so Enter or one more click
-/// snoozes with it. `labelled` shows `Snooze` beside the icon.
+/// snoozes with it. `labelled` shows `Snooze` beside the icon. A list passes
+/// the item's `title`, so a screen reader can tell its buttons apart.
 ///
 /// As a [`MenuKind::Remind`] button it sets the item's wait reminder
 /// instead: Indefinitely gives way to No reminder, listed while `reminder`
@@ -32,6 +33,7 @@ pub fn SnoozeMenu(
     labelled: bool,
     #[props(default)] kind: MenuKind,
     #[props(default)] reminder: Option<Timestamp>,
+    #[props(default)] title: Option<String>,
 ) -> Element {
     let app = use_context::<AppState>();
     let open_for = menu_id.clone();
@@ -39,6 +41,8 @@ pub fn SnoozeMenu(
     let toggle_for = menu_id.clone();
     let label = kind.label();
     let tip = (!labelled).then(|| app.shortcuts.tip(label, Command::Snooze));
+    let name = (!labelled)
+        .then(|| title.map_or_else(|| label.to_owned(), |title| format!("{label} {title}")));
     rsx! {
         span { class: "snooze-anchor",
             button {
@@ -47,7 +51,7 @@ pub fn SnoozeMenu(
                 class: if labelled { "btn-icon btn-label" } else { "btn-icon" },
                 "data-tip": tip,
                 "data-open": if open { "" },
-                aria_label: (!labelled).then_some(label),
+                aria_label: name,
                 aria_haspopup: "menu",
                 aria_expanded: open,
                 onclick: move |_| app.toggle_snooze_menu(toggle_for.clone()),
@@ -195,6 +199,8 @@ pub fn step_focus(
         Key::End => last,
         Key::Escape => {
             event.prevent_default();
+            // A drawer around the menu stays open until a second Escape
+            event.stop_propagation();
             app.close_snooze_menu();
             send_eval(FOCUS_AFTER_RENDER_SCRIPT, trigger.to_owned());
             return;

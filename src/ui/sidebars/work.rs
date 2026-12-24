@@ -1,0 +1,414 @@
+//! The list of work in the left sidebar: the user's moves, one row per work
+//! item whose steps unfold under it, then the items on each shelf.
+
+use crate::{
+    domain::{Thread, ThreadId},
+    ui::{
+        AppState,
+        attention::{
+            items::{Item, thread_icon},
+            requests::{Kind, Request},
+            selection::{row_id, step_id},
+        },
+        icons::{Glyph, Icon},
+        navigator::SETTLED_PAGE,
+        outline::is_marked,
+        shortcuts::keymap::Command,
+        snooze::{MenuKind, SnoozeMenu},
+        time,
+        view::{self, ContextIcon, Shelf},
+    },
+};
+use dioxus::prelude::*;
+use jiff::{Timestamp, tz::TimeZone};
+use std::sync::Arc;
+
+#[component]
+pub(super) fn WorkList() -> Element {
+    let state = use_context::<AppState>();
+    let items = state.attention.items.read();
+    let unread_only = (state.unread_only)();
+    let any_unread = use_memo(move || !state.groups.read().unread.is_empty())();
+    let filter = if unread_only {
+        "Show all"
+    } else {
+        "Show only unread"
+    };
+    let now = Timestamp::now();
+    rsx! {
+        section { aria_label: "Your move",
+            h2 { class: "side-heading",
+                "Your move"
+                span { class: "nav-count", "{items.len()}" }
+                span { class: "ml-auto flex items-center gap-0.5",
+                    if unread_only && any_unread {
+                        button {
+                            r#type: "button",
+                            class: "btn-icon",
+                            "data-tip": state.shortcuts.tip("Mark all read", Command::MarkAllRead),
+                            aria_label: "Mark all read",
+                            onclick: move |_| state.mark_all_read(),
+                            Icon { glyph: Glyph::Check }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn-icon",
+                        class: if unread_only { "text-blue" },
+                        "data-tip": state.shortcuts.tip(filter, Command::UnreadOnly),
+                        aria_label: "Only unread",
+                        aria_pressed: unread_only,
+                        onclick: move |_| state.toggle_unread_only(),
+                        Icon { glyph: Glyph::Mail }
+                    }
+                }
+            }
+            ul { class: "relative", "data-motion-list": "your-move",
+                for item in items.iter() {
+                    MoveRow {
+                        key: "{item.thread.id}",
+                        age: time::age(item.at(), now),
+                        item: item.clone(),
+                    }
+                }
+            }
+            if items.is_empty() {
+                p { class: "side-empty",
+                    if unread_only {
+                        "Nothing unread."
+                    } else {
+                        "Nothing needs you."
+                    }
+                }
+            }
+        }
+        for shelf in Shelf::ALL {
+            ShelfSection { key: "{shelf.key()}", shelf }
+        }
+    }
+}
+
+/// The glyph and color that say what a step is about
+const fn step_mark(kind: &Kind, icon: ContextIcon) -> (&'static str, Option<Glyph>) {
+    match kind {
+        Kind::FixChecks => ("text-pr-closed", Some(Glyph::CircleX)),
+        Kind::FollowUp => ("text-blue", Some(Glyph::Bell)),
+        _ => (icon.app_class(), None),
+    }
+}
+
+/// An item that is the user's move: its title, and how many steps it asks
+/// for or how long ago it asked. The item on show unfolds its steps.
+#[component]
+fn MoveRow(item: Item, age: String) -> Element {
+    let state = use_context::<AppState>();
+    let id = item.thread.id.clone();
+    let shown = use_shown(&id);
+    let selected = use_memo(move || state.attention.selected_request().map(|step| step.id))();
+    let current = selected.filter(|_| shown);
+    let (tint, glyph) = item.steps.first().map_or_else(
+        || {
+            item.icon().map_or(("text-muted", Glyph::List), |icon| {
+                (icon.app_class(), icon.into())
+            })
+        },
+        |step| {
+            let (tint, glyph) = step_mark(&step.kind, step.icon);
+            (tint, glyph.unwrap_or_else(|| step.icon.into()))
+        },
+    );
+    let aside = match item.steps.len() {
+        0 | 1 => age,
+        count => format!("{count} steps"),
+    };
+    let request = current
+        .clone()
+        .or_else(|| item.steps.first().map(|step| step.id.clone()));
+    let finished = if shown {
+        state.attention.finished(&id)
+    } else {
+        Vec::new()
+    };
+    let now = Timestamp::now();
+    rsx! {
+        li {
+            class: "side-item",
+            "data-item": "{id}",
+            "data-request": request,
+            "data-shown": shown.then_some(""),
+            RowBar {
+                thread: Arc::clone(&item.thread),
+                shown,
+                tint,
+                glyph,
+                aside,
+                dim: false,
+            }
+            if shown && !(item.steps.is_empty() && finished.is_empty()) {
+                ul { class: "side-steps", aria_label: "Steps",
+                    for (step, label) in finished {
+                        li { key: "{step}", class: "side-step side-step-done",
+                            Icon { glyph: Glyph::Check }
+                            span { class: "sr-only", "Finished: " }
+                            span { class: "truncate", "{label}" }
+                        }
+                    }
+                    for step in item.steps.iter() {
+                        li { key: "{step.id}",
+                            StepRow {
+                                current: current.as_ref() == Some(&step.id),
+                                age: time::age(step.at, now),
+                                step: step.clone(),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn StepRow(step: Request, current: bool, age: String) -> Element {
+    let state = use_context::<AppState>();
+    let label = step.label();
+    let Request {
+        id,
+        thread,
+        context,
+        place,
+        unread,
+        ..
+    } = step;
+    rsx! {
+        button {
+            r#type: "button",
+            id: step_id(&id),
+            class: "side-step",
+            "data-request": "{id}",
+            aria_current: current.then_some("step"),
+            onclick: {
+                let id = id.clone();
+                move |_| {
+                    state.select_request(&id);
+                    state.close_drawer();
+                }
+            },
+            oncontextmenu: move |event| {
+                event.prevent_default();
+                event.stop_propagation();
+                let at = event.client_coordinates();
+                state.open_menu(at.x, at.y, view::readable_keys(&thread, [context]), unread);
+            },
+            span { class: "min-w-0 flex-1 truncate",
+                if unread {
+                    span { class: "new-dot", "aria-hidden": "true" }
+                    span { class: "sr-only", "Unread: " }
+                }
+                "{label}"
+                if let Some(place) = place {
+                    span { class: "side-place", " {place}" }
+                }
+            }
+            span { class: "side-aside", "{age}" }
+        }
+    }
+}
+
+/// Whether the main pane shows item `id`
+fn use_shown(id: &ThreadId) -> bool {
+    let state = use_context::<AppState>();
+    let id = id.clone();
+    use_memo(move || state.attends() && state.attended().as_ref() == Some(&id))()
+}
+
+/// An item's line: its title, with `aside` at the end until hovering or
+/// focusing the line swaps it for the ways to put the item away.
+#[component]
+fn RowBar(
+    thread: Arc<Thread>,
+    shown: bool,
+    tint: &'static str,
+    glyph: Glyph,
+    aside: String,
+    dim: bool,
+) -> Element {
+    let state = use_context::<AppState>();
+    let unread = view::is_unread(&thread);
+    let menu_thread = Arc::clone(&thread);
+    let id = thread.id.clone();
+    rsx! {
+        div { class: "side-bar",
+            button {
+                r#type: "button",
+                id: row_id(&id),
+                class: "side-hit",
+                class: if dim { "side-dim" },
+                aria_current: shown.then_some("true"),
+                aria_keyshortcuts: state.shortcuts.aria(Command::ToggleRead),
+                title: "{thread.title}",
+                onclick: move |_| {
+                    state.select_item(&id);
+                    state.close_drawer();
+                },
+                oncontextmenu: move |event| {
+                    event.prevent_default();
+                    let at = event.client_coordinates();
+                    let keys = view::readable_keys(&menu_thread, 0..menu_thread.contexts.len());
+                    state.open_menu(at.x, at.y, keys, unread);
+                },
+                span { class: "inline-flex {tint}",
+                    Icon { glyph }
+                }
+                span { class: "min-w-0 flex-1 truncate",
+                    if unread {
+                        span { class: "new-dot", "aria-hidden": "true" }
+                        span { class: "sr-only", "Unread: " }
+                    }
+                    "{thread.title}"
+                }
+                span { class: "side-aside", "{aside}" }
+            }
+            RowTools { thread: Arc::clone(&thread) }
+        }
+    }
+}
+
+/// Snooze and Settle for open work, Resume instead of Snooze for a wait set
+/// by hand, or Back to inbox for a snoozed or settled item
+#[component]
+fn RowTools(thread: Arc<Thread>) -> Element {
+    let state = use_context::<AppState>();
+    let id = thread.id.clone();
+    let marked = is_marked(thread.state);
+    let resumes = marked || Shelf::of(thread.state).is_some() && thread.waiting.is_some();
+    let (resume_id, settle_id) = (id.clone(), id.clone());
+    let resume = if marked { "Back to inbox" } else { "Resume" };
+    rsx! {
+        span { class: "side-tools",
+            if resumes {
+                button {
+                    r#type: "button",
+                    class: "btn-icon",
+                    "data-tip": state.shortcuts.tip(resume, Command::Reopen),
+                    aria_label: "{resume}: {thread.title}",
+                    onclick: move |_| state.reopen(resume_id.clone()),
+                    Icon { glyph: Glyph::Undo }
+                }
+            } else {
+                SnoozeMenu {
+                    id: id.clone(),
+                    menu_id: format!("snooze-side-{id}"),
+                    labelled: false,
+                    kind: MenuKind::Snooze,
+                    title: thread.title.clone(),
+                }
+            }
+            if !marked {
+                button {
+                    r#type: "button",
+                    class: "btn-icon",
+                    "data-tip": state.shortcuts.tip("Settle", Command::Settle),
+                    aria_label: "Settle {thread.title}",
+                    onclick: move |_| state.settle(settle_id.clone()),
+                    Icon { glyph: Glyph::Check }
+                }
+            }
+        }
+    }
+}
+
+/// A shelf that folds: its name and count, and its items while it is open.
+/// Settled lists its most recent items a page at a time.
+#[component]
+fn ShelfSection(shelf: Shelf) -> Element {
+    let state = use_context::<AppState>();
+    let threads = use_memo(move || state.groups.read().shelf(shelf).to_vec());
+    let threads = threads.read();
+    let open = use_memo(move || {
+        let shelves = state.shelves.read();
+        shelves.as_ref().is_some_and(|open| open.contains(&shelf))
+    })();
+    let limit = if shelf == Shelf::Settled {
+        (state.settled_shown)()
+    } else {
+        usize::MAX
+    };
+    let more = threads.len().saturating_sub(limit).min(SETTLED_PAGE);
+    let mut settled_shown = state.settled_shown;
+    let now = Timestamp::now();
+    let zone = TimeZone::system();
+    rsx! {
+        section { id: "shelf-{shelf.key()}", aria_label: shelf.title(),
+            h2 {
+                button {
+                    r#type: "button",
+                    class: "side-heading side-fold",
+                    aria_expanded: open,
+                    onclick: move |_| state.press_shelf(shelf),
+                    "{shelf.title()}"
+                    span { class: "nav-count", "{threads.len()}" }
+                    span { class: "chevron ml-auto inline-flex",
+                        Icon { glyph: Glyph::ChevronRight }
+                    }
+                }
+            }
+            if open {
+                ul {
+                    class: "relative",
+                    "data-motion-list": "shelf-{shelf.key()}",
+                    for thread in threads.iter().take(limit) {
+                        ShelfRow {
+                            key: "{thread.id}",
+                            aside: shelf_aside(thread, shelf, now, &zone),
+                            thread: Arc::clone(thread),
+                        }
+                    }
+                }
+                if threads.is_empty() {
+                    p { class: "side-empty", "Nothing here." }
+                }
+                if more > 0 {
+                    button {
+                        r#type: "button",
+                        class: "btn-text mx-1.5 my-1 text-xs",
+                        onclick: move |_| settled_shown += SETTLED_PAGE,
+                        "Show {more} more"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the row of an item on `shelf` ends with: who or what it waits for,
+/// or when it left
+fn shelf_aside(thread: &Thread, shelf: Shelf, now: Timestamp, zone: &TimeZone) -> String {
+    if shelf == Shelf::Settled {
+        return time::age(thread.updated_at, now);
+    }
+    view::next_step(thread, now, zone).map_or_default(|next| next.text)
+}
+
+#[component]
+fn ShelfRow(thread: Arc<Thread>, aside: String) -> Element {
+    let shown = use_shown(&thread.id);
+    let (tint, glyph) = thread_icon(&thread).map_or(("text-muted", Glyph::List), |icon| {
+        (icon.app_class(), icon.into())
+    });
+    rsx! {
+        li {
+            class: "side-item",
+            "data-item": "{thread.id}",
+            "data-shown": shown.then_some(""),
+            RowBar {
+                thread: Arc::clone(&thread),
+                shown,
+                tint,
+                glyph,
+                aside,
+                dim: true,
+            }
+        }
+    }
+}

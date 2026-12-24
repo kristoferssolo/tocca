@@ -345,7 +345,7 @@
   /* Mark read or unread, at the pointer */
   .read-menu {
     position: fixed;
-    z-index: 30;
+    z-index: 41;
     width: 140px;
     padding: 3px;
     border: 1px solid var(--color-border-strong);
@@ -809,7 +809,10 @@
     position: fixed;
     position-anchor: --snooze-menu;
     position-area: bottom span-left;
-    position-try-fallbacks: flip-block;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
     z-index: 41;
     display: flex;
     flex-direction: column;
@@ -1329,226 +1332,103 @@
     font: 500 12px var(--font-sans);
   }
 
-  /* Needs attention: the list of requests, a divider that
-     `assets/split.js` moves by setting `--attention-list`, and the selected
-     request. It fills the space under the header and each side scrolls on its
-     own. */
-  .attention-view {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-  }
-  .attention-view > * {
-    flex: none;
-  }
-  .attention-view > .attention-split {
-    flex: 1 1 0;
-  }
-  .attention-split {
-    display: grid;
-    grid-template-rows: minmax(0, 1fr);
-    grid-template-columns: clamp(273px, var(--attention-list, 48%), 100% - 285px) 1px minmax(0, 1fr);
-    min-height: min(340px, 60vh);
-    border-top: 1px solid var(--color-border-strong);
-  }
-  .attention-list {
-    min-width: 0;
-    overflow-y: auto;
-    padding: 10px 8px 12px 0;
-  }
-  .attention-list > section + section {
-    margin-top: 14px;
-  }
-  .attention-group {
-    display: flex;
-    align-items: baseline;
-    gap: 7px;
-    padding: 2px 8px 4px;
-    font-weight: 590;
-  }
-  .attention-divider {
-    position: relative;
-    background: var(--color-line);
-    cursor: col-resize;
-    outline: none;
-    touch-action: none;
-  }
-  .attention-divider::before,
-  .attention-divider::after {
-    content: "";
-    position: absolute;
-    left: 50%;
-    translate: -50% 0;
-  }
-  .attention-divider::before {
-    inset-block: 0;
-    width: 11px;
-  }
-  .attention-divider::after {
-    top: calc(50% - 15px);
-    width: 3px;
-    height: 30px;
-    border-radius: 2px;
-    background: var(--color-faint);
-  }
-  .attention-divider:is(:focus-visible, [data-dragging]),
-  .attention-divider:is(:hover, :focus-visible, [data-dragging])::after {
-    background: var(--color-blue);
-  }
-  .attention-split:has([data-dragging]) {
-    cursor: col-resize;
-    user-select: none;
-  }
-
-  .request {
-    display: grid;
-    grid-template-columns: 14px minmax(0, 1fr);
-    gap: 1px 9px;
-    width: 100%;
-    padding: 7px 8px 8px;
-    border-radius: 5px;
-    line-height: 19px;
-    text-align: left;
-    cursor: pointer;
-    transition: background-color 120ms ease-out;
-  }
-  .request:hover {
-    background: rgb(255 255 255 / 4%);
-  }
-  .request[aria-pressed="true"] {
-    background: var(--color-selected);
-  }
-  .request:focus {
-    background: rgb(255 255 255 / 10%);
-  }
-  .request-icon {
-    display: inline-flex;
-    margin-top: 3px;
-  }
-  .request-head {
-    position: relative;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    column-gap: 8px;
-    min-width: 0;
-    padding-right: 32px;
-  }
-  .request-head > b {
-    min-width: 0;
-    overflow-wrap: anywhere;
-    font-weight: 600;
-  }
-  .request-step .request-head > b {
-    font-weight: 540;
-  }
-  .request-act .request-head > b {
-    color: var(--color-blue);
-  }
-  .request-place {
-    min-width: 0;
-    color: var(--color-muted);
-    font-size: 12px;
-  }
-  .request-key,
-  .request-age {
-    flex: none;
-    color: var(--color-muted);
-    font: 11px var(--font-mono);
-  }
-  .request-age {
-    position: absolute;
-    top: 3px;
-    right: 0;
-  }
-  .request-line {
-    display: -webkit-box;
-    grid-column: 2;
-    overflow: hidden;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
-    overflow-wrap: anywhere;
-  }
-  .request-step .request-line {
-    color: var(--color-sidebar-muted);
-  }
-
-  .attention-reading {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
+  /* The main pane: one step at a time, or a whole work item */
+  .attention-pane {
+    max-width: 640px;
+    padding: clamp(4px, 4vh, 44px) 8px 40px;
     outline: none;
   }
-  .attention-scroll {
-    flex: 1 1 0;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 14px 4px 20px 20px;
+  .attention-whole {
+    max-width: 900px;
+  }
+  .attention-crumb {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 6px;
+    color: var(--color-muted);
   }
   .attention-title {
     min-width: 0;
+    color: var(--color-sidebar-muted);
     overflow-wrap: anywhere;
-    font-size: 15px;
-    font-weight: 620;
     text-align: left;
     cursor: pointer;
   }
   .attention-title:hover {
+    color: var(--color-text);
     text-decoration: underline;
   }
-  .attention-related {
-    margin-top: 22px;
-    padding-inline: 0;
+  .attention-heading {
+    color: var(--color-text);
+    font-size: 22px;
+    font-weight: 620;
+    letter-spacing: -0.4px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
   }
-  .attention-related-row {
+  /* What waits for an answer, over the source it comes from */
+  .attention-quotes {
     display: flex;
-    align-items: center;
-    gap: 9px;
-    width: 100%;
-    padding: 6px 0;
-    border-radius: 5px;
+    flex-direction: column;
+    gap: 8px;
+    margin: 14px 0 22px;
+    font-size: 15px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  .attention-next {
+    padding-top: 22px;
+    color: var(--color-muted);
+  }
+  .attention-next > button {
+    color: var(--color-text);
     text-align: left;
     cursor: pointer;
   }
-  .attention-related-row:hover {
-    background: rgb(255 255 255 / 4%);
+  .attention-next > button:hover {
+    text-decoration: underline;
   }
-  .attention-back {
-    display: none;
+  .attention-sources {
+    margin-top: 34px;
+    font-size: 12.5px;
   }
-  /* One side at a time */
-  @media (width < 600px) {
-    .attention-split {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .attention-list {
-      padding-right: 0;
-    }
-    .attention-divider,
-    .attention-split[data-reading] > .attention-list,
-    .attention-split:not([data-reading]) > .attention-reading {
-      display: none;
-    }
-    .request[aria-pressed="true"]:not(:focus) {
-      background: none;
-    }
-    .attention-back {
-      display: inline-flex;
-      align-self: flex-start;
-      margin: 8px 0 0 -4px;
-      color: var(--color-blue);
-    }
-    .attention-scroll {
-      padding: 8px 0 20px;
-    }
+  .attention-source {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: calc(100% + 16px);
+    margin: 0 -8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    color: var(--color-sidebar-muted);
+    text-align: left;
+    cursor: pointer;
+  }
+  .attention-source:hover {
+    background: var(--color-hover);
+    color: var(--color-text);
+  }
+  /* The heading above already sets the item apart. */
+  .attention-whole > .work-detail {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  /* No chevron stands above the tabs here for a rail to hang from. */
+  .attention-whole :is(.work-tab-item, .work-tab-add)::before,
+  .attention-whole :is(.work-tab-item, .work-tab-add)::after {
+    content: none;
   }
 
-  /* The sidebars around the outline. A wide window lays them in the
-     margins beside the 1100px outline, up to 304px each, and hides each on
-     demand; a narrow one opens them over the outline instead, within the
-     workspace below whatever title bar the platform draws. The header
-     buttons for each mode carry `.panel-wide` or `.panel-narrow`. */
+  /* The sidebars around the main pane. A window with room lays each beside
+     the pane and hides it on demand; a narrower one opens it over the pane
+     instead, within the workspace below whatever title bar the platform
+     draws. The left one holds the list of work, so it stays beside the pane
+     down to 760px, and the right one down to 1180px. The buttons for each
+     mode carry `.nav-wide` or `.nav-narrow` for the left sidebar, and
+     `.panel-wide` or `.panel-narrow` for the right one. */
   .side-panel {
     display: flex;
     flex: none;
@@ -1559,16 +1439,22 @@
     background: var(--color-canvas);
     font-size: 13px;
   }
+  /* Its search and foot stay put while the list scrolls between them. */
   .side-left {
-    width: clamp(196px, calc((100vw - 1100px) / 2), 304px);
+    width: clamp(248px, 22vw, 296px);
+    overflow: hidden;
+    padding: 12px 0 0;
     border-right: 1px solid var(--color-border-strong);
+  }
+  .side-left > .side-head {
+    padding: 0 8px;
   }
   .side-right {
     width: clamp(240px, calc((100vw - 1100px) / 2), 304px);
     padding-top: 4px;
     border-left: 1px solid var(--color-border-strong);
   }
-  .btn-icon.panel-wide {
+  .btn-icon:is(.panel-wide, .nav-wide) {
     display: none;
   }
   /* The search above the outline, for when the navigator's is out of view */
@@ -1586,21 +1472,38 @@
     z-index: 34;
     background: rgb(0 0 0 / 45%);
   }
+  @media (width >= 760px) {
+    .btn-icon.nav-wide {
+      display: inline-flex;
+    }
+    .nav-narrow,
+    .side-left[data-collapsed] {
+      display: none;
+    }
+  }
   @media (width >= 1180px) {
     .btn-icon.panel-wide {
       display: inline-flex;
     }
     .panel-narrow,
-    .drawer-backdrop {
-      display: none;
-    }
-    .side-panel[data-collapsed] {
+    .drawer-backdrop,
+    .side-right[data-collapsed] {
       display: none;
     }
   }
-  @media (width < 1180px) {
-    .side-panel {
+  @media (width < 760px) {
+    .side-left {
       display: none;
+      left: 0;
+    }
+  }
+  @media (width < 1180px) {
+    .side-right {
+      display: none;
+      right: 0;
+    }
+    .side-panel[data-drawer] {
+      display: flex;
       position: absolute;
       top: 0;
       bottom: 0;
@@ -1608,16 +1511,162 @@
       width: min(304px, calc(100vw - 48px));
       box-shadow: 0 14px 32px -18px rgba(0, 0, 0, 0.75);
     }
-    .side-left {
-      left: 0;
-    }
-    .side-right {
-      right: 0;
-    }
-    .side-panel[data-drawer] {
-      display: flex;
+    /* A menu open in it shows over the Undo toast too. */
+    .side-panel[data-drawer]:has([data-open]) {
+      z-index: 42;
     }
   }
+  .side-scroll {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    padding-bottom: 12px;
+  }
+  .side-foot {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 8px;
+    border-top: 1px solid var(--color-border-strong);
+  }
+  .side-heading {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    min-height: 26px;
+    margin-top: 10px;
+    padding: 0 8px 0 14px;
+    color: var(--color-sidebar-muted);
+    font-size: 12px;
+    font-weight: 560;
+  }
+  .side-fold {
+    cursor: pointer;
+  }
+  .side-fold:hover {
+    color: var(--color-text);
+  }
+  .side-fold > .chevron {
+    margin-right: 6px;
+  }
+  .side-empty {
+    padding: 4px 14px;
+    color: var(--color-muted);
+    font-size: 12px;
+  }
+
+  /* A work item in the sidebar. The one on show is a block that holds its
+     steps. */
+  .side-item {
+    margin: 1px 6px;
+    border-radius: 8px;
+  }
+  .side-item[data-shown] {
+    background: var(--color-control);
+  }
+  .side-item[data-shown]:has(> .side-steps) {
+    padding-bottom: 6px;
+  }
+  .side-bar {
+    position: relative;
+    border-radius: 8px;
+  }
+  .side-item:not([data-shown]) > .side-bar:hover {
+    background: var(--color-hover);
+  }
+  .side-hit {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    height: 32px;
+    padding: 0 8px;
+    border-radius: 8px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .side-hit[aria-current] {
+    font-weight: 600;
+  }
+  /* WebKit does not always draw a focus ring when a script moves the focus. */
+  .side-hit:focus,
+  button.side-step:focus {
+    background: rgb(255 255 255 / 8%);
+  }
+  .side-dim:not([aria-current]) {
+    color: var(--color-sidebar-muted);
+  }
+  .side-aside {
+    flex-shrink: 0;
+    max-width: 50%;
+    overflow: hidden;
+    color: var(--color-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Hovering or focusing the line swaps its end for the buttons, which keep
+     the room they need so the title truncates before them. */
+  .side-tools {
+    position: absolute;
+    top: 2px;
+    right: 3px;
+    display: flex;
+    opacity: 0;
+  }
+  .side-bar:is(:hover, :focus-within, :has([data-open])) > .side-tools {
+    opacity: 1;
+  }
+  .side-bar:is(:hover, :focus-within, :has([data-open])) .side-aside {
+    width: 54px;
+    visibility: hidden;
+  }
+  /* The menu opens into the main pane, as the sidebar is narrower. */
+  .side-tools .snooze-menu {
+    position-area: bottom span-right;
+  }
+  .side-steps {
+    margin: 0 6px 0 15px;
+    padding-left: 6px;
+    border-left: 1px solid #333;
+  }
+  .side-step {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 6px;
+    color: var(--color-sidebar-muted);
+    text-align: left;
+  }
+  button.side-step {
+    cursor: pointer;
+  }
+  button.side-step:hover {
+    color: var(--color-text);
+  }
+  .side-step[aria-current] {
+    background: #262727;
+    color: var(--color-text);
+  }
+  .side-step-done {
+    color: var(--color-muted);
+    text-decoration: line-through;
+  }
+  .side-place {
+    color: var(--color-muted);
+  }
+  /* The muted color is too faint on these lighter backgrounds. */
+  .side-step:is([aria-current], :focus) :is(.side-place, .side-aside) {
+    color: var(--color-sidebar-muted);
+  }
+
   .side-head {
     display: flex;
     align-items: center;
@@ -1835,59 +1884,6 @@
     margin-top: 1px;
     color: var(--color-muted);
     font: 11px var(--font-mono);
-  }
-
-  /* Keep the section visible while its rows scroll underneath. */
-  .shelf-heading {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    padding: 6px 8px;
-    background: color-mix(in srgb, var(--color-blue) 10%, var(--color-canvas));
-    color: var(--color-blue);
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 16px;
-  }
-  .shelf-heading + ul :is(.work-item, .work-toggle) {
-    scroll-margin-top: 28px;
-  }
-
-  /* Shelf controls in the bottom bar */
-  .shelf-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 6px;
-    border-radius: 6px;
-    color: var(--color-muted);
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-    transition: color 120ms ease-out;
-  }
-  .shelf-toggle:hover {
-    background: var(--color-hover);
-    color: var(--color-text);
-  }
-  .shelf-toggle[aria-expanded="true"] {
-    background: color-mix(in srgb, var(--color-blue) 15%, transparent);
-    color: var(--color-blue);
-  }
-  .shelf-toggle[aria-expanded="true"] > .tabular-nums {
-    color: inherit;
-  }
-  .shelf-toggle > .tabular-nums {
-    color: var(--color-muted);
-    font-weight: 400;
-  }
-  .shelf-toggle > .chevron {
-    display: inline-flex;
-  }
-  .shelf-toggle svg {
-    width: 12px;
-    height: 12px;
   }
 
   .chevron {

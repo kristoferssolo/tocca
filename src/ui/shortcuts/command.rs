@@ -138,8 +138,10 @@ impl Command {
             Self::ToggleItem => CommandMeta::new(Group::Move, "Open or close item")
                 .key("o")
                 .aliases(&["expand", "collapse"]),
-            Self::NextTab => CommandMeta::new(Group::Move, "Next tab").key("]").repeats(),
-            Self::PreviousTab => CommandMeta::new(Group::Move, "Previous tab")
+            Self::NextTab => CommandMeta::new(Group::Move, "Next step or tab")
+                .key("]")
+                .repeats(),
+            Self::PreviousTab => CommandMeta::new(Group::Move, "Previous step or tab")
                 .key("[")
                 .repeats(),
             Self::Start => CommandMeta::new(Group::Item, "Start")
@@ -159,16 +161,16 @@ impl Command {
                 .aliases(&["reopen", "unsettle", "unsnooze", "unwait"]),
             Self::Pin => CommandMeta::new(Group::Item, "Pin or unpin").key("p"),
             Self::ToggleRead => CommandMeta::new(Group::Item, "Mark read or unread").key("u"),
-            Self::TabDone => CommandMeta::new(Group::Item, "Mark tab done").key("d"),
+            Self::TabDone => CommandMeta::new(Group::Item, "Mark step or tab done").key("d"),
             Self::OpenInBrowser => CommandMeta::new(Group::Item, "Open in browser")
                 .key("g")
                 .aliases(&["link", "url", "web"]),
             Self::AddNote => CommandMeta::new(Group::Item, "Add a note")
                 .key("c")
                 .aliases(&["comment"]),
-            Self::Attention => CommandMeta::new(Group::GoTo, "Needs attention")
+            Self::Attention => CommandMeta::new(Group::GoTo, "Your move")
                 .key("0")
-                .aliases(&["inbox", "home"]),
+                .aliases(&["inbox", "home", "needs attention"]),
             Self::MyWork => CommandMeta::new(Group::GoTo, "My work").key("1"),
             Self::Todo => CommandMeta::new(Group::GoTo, "Todo").key("2"),
             Self::Unread => CommandMeta::new(Group::GoTo, "Unread").key("3"),
@@ -178,7 +180,9 @@ impl Command {
             Self::MyPrs => CommandMeta::new(Group::GoTo, "My PRs")
                 .key("5")
                 .aliases(&["pull requests", "github"]),
-            Self::Waiting => CommandMeta::new(Group::GoTo, "Waiting").key("6"),
+            Self::Waiting => CommandMeta::new(Group::GoTo, "Their move")
+                .key("6")
+                .aliases(&["waiting"]),
             Self::Snoozed => CommandMeta::new(Group::GoTo, "Snoozed").key("7"),
             Self::Settled => CommandMeta::new(Group::GoTo, "Settled").key("8"),
             Self::Search => CommandMeta::new(Group::App, "Search")

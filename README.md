@@ -4,7 +4,7 @@ One inbox for the Jira tickets, GitHub pull requests, and Slack threads
 waiting on you. A ticket and everything mentioning its key form one work item;
 the app opens on the replies, reviews, and fixes that need your move.
 
-![tocca moving through Needs attention and opening My work](docs/media/demo.gif)
+![tocca moving through the work that needs a reply or review](docs/media/demo.gif)
 
 ## Install
 
@@ -65,19 +65,20 @@ settings (keeping comments) and restarts the sources. See
 
 ## Usage
 
-Run `tocca` without arguments, or start it like any other app. It opens on
-Needs attention with every reply, review, and fix waiting on you, one line each
-even for the same ticket:
+Run `tocca` without arguments, or start it like any other app. The left sidebar
+lists your work, one row per work item:
 
-- **Respond:** questions waiting for a reply.
-- **Act:** other steps, such as reviews and failing checks.
-- **Continue:** your own work (excluded from the count).
+- **Your move:** items that need a reply, a review, a fix, or your own work,
+  with the people waiting for an answer first.
+- **Their move:** items waiting on someone else.
+- **Snoozed** and **Settled:** work you put away.
+- **Lists:** other views, such as My work, Todo, PR reviews, and My PRs.
 
-The selected line shows its source beside the list. Done clears that source
-only; the menu beside it holds the other ways to put work away, each showing
-what brings it back (done with the whole work item, waiting on a reply, or
-snooze). Outside Needs attention, open work is split by work item between My
-work (what you have started) and Todo (asks you have not taken up).
+The selected item unfolds its steps, and the main pane shows one of them at a
+time with its source. Done clears that source and goes on to the next step; the
+menu beside it holds the other ways to put work away, each showing what brings
+it back (done with the whole work item, waiting on a reply, or snooze). Click
+the item's name above a step to open all its sources at once.
 
 On your own draft pull request, "Mark ready and share" marks it ready for
 review on GitHub and posts it to the review channel in one step. A stack with
@@ -89,10 +90,10 @@ Shortcuts below use `Cmd` on macOS and `Ctrl` on Linux and Windows. Press `?`
 to open Settings, Keybindings and click a key to rebind it; changes save
 immediately in webview storage, not `config.toml`.
 
-- **Navigation and items:** `0` opens Needs attention, `1` opens My work, and
-  `J`/`K` move between rows. Item keys such as `E` (settle), `S` (snooze), and
-  `W` (waiting) act on the focused item, or the right sidebar's item when none
-  has focus.
+- **Navigation and items:** `0` opens Your move, `1` opens My work, `J`/`K` move
+  between items, and `[`/`]` move between an item's steps. Item keys such as `E`
+  (settle), `S` (snooze), and `W` (waiting) act on the focused item, or on the
+  one the main pane shows when none has focus.
 - **Standup drafts:** While open (including while typing), `Cmd+S` saves,
   `Cmd+Shift+C` copies, `Cmd+Shift+D` drafts again, and `Cmd+Shift+X` closes.
   Opening the draft has no default key. Copying also saves. Saved standups are

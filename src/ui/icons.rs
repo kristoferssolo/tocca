@@ -173,7 +173,7 @@ fn shape(glyph: Glyph) -> Element {
     }
 }
 
-/// The sidebar toggles', the navigator's, and Needs attention's glyphs
+/// The sidebar toggles', the navigator's, and the list of work's glyphs
 fn navigator_shape(glyph: Glyph) -> Element {
     match glyph {
         Glyph::More => rsx! {

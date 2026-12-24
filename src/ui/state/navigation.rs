@@ -4,6 +4,7 @@ use crate::{
     domain::{Thread, ThreadId},
     ui::{
         PANELS_KEY, PINS_KEY, SHELVES_KEY, TAB_ORDER_KEY,
+        attention::selection::row_id,
         navigator::{self, RailView, Side},
         reveal, save_storage, shortcuts,
         state::{AppState, Menu},
@@ -30,8 +31,13 @@ impl AppState {
         }
     }
 
-    /// Expands item `id` and makes it the one the user works in.
+    /// Shows item `id` with all its sources and makes it the one the user
+    /// works in: in the main pane, or expanded in the list on show there.
     pub(in crate::ui) fn open(mut self, id: ThreadId) {
+        if self.attends_now() {
+            self.open_whole(&id);
+            return;
+        }
         if !self.expanded.peek().contains(&id) {
             self.expanded.write().insert(id.clone());
         }
@@ -41,29 +47,24 @@ impl AppState {
     /// Makes the expanded item `id` the one the user works in, which turns
     /// the right sidebar to its details when it was another one.
     pub(in crate::ui) fn activate(mut self, id: ThreadId) {
-        if !self.expanded.peek().contains(&id) {
+        if self.attends_now() || !self.expanded.peek().contains(&id) {
             return;
         }
-        if self.attends() {
-            self.turn_to_shelf(&id);
-        }
-        let visible = self.visible.peek();
-        let shown = |open: &ThreadId| visible.contains(open);
+        let listed = self.listed.peek();
+        let shown = |open: &ThreadId| listed.contains(open);
         if self.focus.peek().activates(&id, shown) {
             self.focus.write().activate(id, shown);
         }
     }
 
-    /// The item the user works in: the most recent expanded one on screen, or
-    /// the selected request's. Reading it subscribes to what the screen shows.
+    /// The item the user works in: the one the main pane shows, or in a list
+    /// there the most recent expanded one. Reading it subscribes to both.
     pub(in crate::ui) fn active(self) -> Option<ThreadId> {
-        let visible = self.visible.read();
-        let expanded = self.focus.read().active(|id| visible.contains(id)).cloned();
         if self.attends() {
-            self.attended(expanded)
-        } else {
-            expanded
+            return self.attended();
         }
+        let listed = self.listed.read();
+        self.focus.read().active(|id| listed.contains(id)).cloned()
     }
 
     pub(in crate::ui) fn show_rail(mut self, view: RailView) {
@@ -82,15 +83,16 @@ impl AppState {
         self.unread_only.toggle();
     }
 
-    /// Whether the outline lists `thread` now, before the shelves.
+    /// Whether the outline lists `thread` now
     fn lists(self, thread: &Thread) -> bool {
         self.listed.peek().contains(&thread.id)
     }
 
     /// Shows item `id` open on tab `tab`, or the tab it shows, and makes it
-    /// the one the user works in. The outline keeps its section and search
-    /// while they list the item, so drafts in it stay; otherwise it moves to
-    /// the item's section or opens its shelf. Nothing is sent anywhere.
+    /// the one the user works in. A list in the main pane keeps its section
+    /// and search while it has the item, so drafts in it stay; otherwise the
+    /// item takes the whole pane, and its shelf opens in the sidebar. Nothing
+    /// is sent anywhere.
     pub(in crate::ui) fn go_to(mut self, id: &ThreadId, tab: Option<String>) {
         let thread = self
             .inbox
@@ -102,23 +104,16 @@ impl AppState {
         let Some(thread) = thread else {
             return;
         };
-        let route = navigator::route(
-            &thread,
-            self.lists(&thread),
-            *self.section.peek(),
-            self.query.peek().is_some(),
-            *self.unread_only.peek(),
-        );
-        if route.close_search {
-            self.set_query(None);
+        if let Some(tab) = tab {
+            self.choose_tab(id.clone(), tab);
         }
-        if let Some(section) = route.section {
-            self.show(section);
+        self.close_drawer();
+        if self.lists(&thread) {
+            self.open(id.clone());
+            reveal(format!("item-{id}"));
+            return;
         }
-        if route.show_read {
-            self.toggle_unread_only();
-        }
-        if let Some(shelf) = route.shelf {
+        if let Some(shelf) = Shelf::of(thread.state) {
             self.store_shelf(shelf, true);
         }
         // Settled lists a page at a time; list as many pages as reach it
@@ -134,12 +129,8 @@ impl AppState {
                 self.settled_shown.set(needed);
             }
         }
-        if let Some(tab) = tab {
-            self.choose_tab(id.clone(), tab);
-        }
-        self.open(id.clone());
-        self.close_drawer();
-        reveal(format!("item-{id}"), "nearest");
+        self.open_whole(id);
+        reveal(row_id(id));
     }
 
     /// Pins or unpins item `id` and remembers the pins. Does nothing until
@@ -195,6 +186,17 @@ impl AppState {
             Side::Left => panels.left = !panels.left,
             Side::Right => panels.right = !panels.right,
         }
+        self.panels.set(Some(panels));
+        save_storage(PANELS_KEY, panels);
+    }
+
+    /// Unfolds or folds the other lists in the left sidebar and remembers it,
+    /// once the sidebars load.
+    pub(in crate::ui) fn toggle_lists(mut self) {
+        let Some(mut panels) = *self.panels.peek() else {
+            return;
+        };
+        panels.lists = !panels.lists;
         self.panels.set(Some(panels));
         save_storage(PANELS_KEY, panels);
     }
@@ -264,14 +266,9 @@ impl AppState {
         self.set_shelf(which, !self.shelf_open(which));
     }
 
-    /// Opens or closes shelf `which` from the bar. Search results list every
-    /// section, so during a search it closes the search and opens the shelf.
+    /// Opens or closes shelf `which`, which starts Settled over at its first
+    /// page.
     pub(in crate::ui) fn press_shelf(mut self, which: Shelf) {
-        if self.query.peek().is_some() {
-            self.toggle_search();
-            self.set_shelf(which, true);
-            return;
-        }
         if which == Shelf::Settled && self.shelf_open(which) {
             self.settled_shown.set(navigator::SETTLED_FIRST);
         }
@@ -283,7 +280,7 @@ impl AppState {
     /// an early click cannot drop the ones saved.
     pub(in crate::ui) fn set_shelf(self, which: Shelf, open: bool) {
         if self.store_shelf(which, open) && open {
-            reveal(format!("shelf-{}", which.key()), "start");
+            reveal(format!("shelf-{}", which.key()));
         }
     }
 

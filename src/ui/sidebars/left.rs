@@ -1,5 +1,6 @@
-//! The left sidebar (navigator): search, outline sections, pins, GitHub pull
-//! requests, and the Settings and standup triggers.
+//! The left sidebar (navigator): search, the pins, the list of work, the other
+//! lists behind a fold, and at the foot Settings, the standup, a new note,
+//! and the sync status.
 
 use crate::{
     domain::Thread,
@@ -9,11 +10,12 @@ use crate::{
         navigator::{self, Side},
         send_eval,
         shortcuts::keymap::Command,
-        sidebars::{Panel, use_panel_shown},
+        sidebars::{Panel, use_panel_shown, work::WorkList},
         view::{self, Section},
     },
 };
 use dioxus::prelude::*;
+use jiff::Timestamp;
 use std::sync::Arc;
 
 /// The navigator's search field
@@ -23,49 +25,42 @@ pub const SEARCH_FIELD_ID: &str = "navigator-search";
 const BLUR_SCRIPT: &str =
     "const id = await dioxus.recv(); document.getElementById(id)?.blur(); return true;";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct NavCounts {
-    inbox: (usize, usize),
-    todo: (usize, usize),
-    unread: usize,
-    reviews: (usize, usize),
-    my_prs: (usize, usize),
-}
+/// The sections the main pane can list instead of the user's moves
+const LISTS: [(Section, Glyph); 5] = [
+    (Section::Inbox, Glyph::Inbox),
+    (Section::Todo, Glyph::List),
+    (Section::Unread, Glyph::Mail),
+    (Section::Reviews, Glyph::Review),
+    (Section::MyPrs, Glyph::PullRequest),
+];
 
-impl NavCounts {
-    const fn of(self, section: Section) -> (usize, usize) {
-        match section {
-            Section::Attention => (0, 0),
-            Section::Inbox => self.inbox,
-            Section::Todo => self.todo,
-            Section::Unread => (self.unread, 0),
-            Section::Reviews => self.reviews,
-            Section::MyPrs => self.my_prs,
+#[component]
+pub fn Navigator() -> Element {
+    rsx! {
+        Panel {
+            side: Side::Left,
+            label: "Workspace",
+            heading: rsx! {
+                SearchField {}
+            },
+            nav {
+                class: "side-scroll",
+                aria_label: "Work",
+                "data-side": "",
+                "data-motion-scroll": "",
+                Pins {}
+                WorkList {}
+                Lists {}
+            }
+            Foot {}
         }
     }
 }
 
-/// The left sidebar: search, the outline's sections with their counts, the
-/// pinned items, the user's pull requests, then Settings and the standup draft.
+/// The pinned items, once there are any
 #[component]
-pub fn Navigator() -> Element {
+fn Pins() -> Element {
     let state = use_context::<AppState>();
-    let counts = use_memo(move || {
-        let groups = state.groups.read();
-        NavCounts {
-            inbox: (groups.inbox.len(), groups.section_unread(Section::Inbox)),
-            todo: (groups.todo.len(), groups.section_unread(Section::Todo)),
-            unread: groups.unread.len(),
-            reviews: (
-                groups.reviews.len(),
-                groups.section_unread(Section::Reviews),
-            ),
-            my_prs: (groups.my_prs.len(), groups.section_unread(Section::MyPrs)),
-        }
-    })();
-    let searching = use_memo(move || state.active_query.read().is_some())();
-    let section = (state.section)();
-    let reviewing = state.reviewing();
     let pinned = use_memo(move || {
         let pins = state.pins.read();
         let pins = pins.as_deref().unwrap_or_default();
@@ -75,78 +70,113 @@ pub fn Navigator() -> Element {
         navigator::pinned(pins, &state.threads.read())
     });
     let pinned = pinned.read();
-    let item = |which: Section, glyph: Glyph| {
-        let (count, new_count) = counts.of(which);
-        rsx! {
-            NavItem {
-                section: which,
-                glyph,
-                count,
-                new_count,
-                current: section == which && !searching,
-                show_zero: !reviewing,
-            }
-        }
-    };
-    let (attention_count, attention_unread) = use_memo(move || {
-        let requests = state.attention.requests.read();
-        let mut count = 0_usize;
-        let mut unread = 0_usize;
-        for request in requests.iter() {
-            if request.kind.group().is_immediate() {
-                count = count.saturating_add(1);
-                if request.unread {
-                    unread = unread.saturating_add(1);
-                }
-            }
-        }
-        (count, unread)
-    })();
+    if pinned.is_empty() {
+        return rsx! {};
+    }
     rsx! {
-        Panel {
-            side: Side::Left,
-            label: "Workspace",
-            heading: rsx! {
-                SearchField {}
-            },
-            nav { class: "flex min-h-0 flex-1 flex-col", aria_label: "Work",
-                NavItem {
-                    section: Section::Attention,
-                    glyph: Glyph::Bell,
-                    count: attention_count,
-                    new_count: attention_unread,
-                    current: section == Section::Attention && !searching,
-                    show_zero: !reviewing,
+        section { aria_label: "Pinned",
+            h2 { class: "side-heading", "Pinned" }
+            ul { class: "px-1.5",
+                for thread in pinned.iter() {
+                    PinItem { key: "{thread.id}", thread: Arc::clone(thread) }
                 }
-                {item(Section::Inbox, Glyph::Inbox)}
-                {item(Section::Todo, Glyph::List)}
-                {item(Section::Unread, Glyph::Mail)}
-                if !reviewing || !pinned.is_empty() {
-                    h3 { class: "side-subtitle", "Pinned" }
-                    if pinned.is_empty() {
-                        p { class: "px-1.5 py-1 text-xs text-muted",
-                            "Pin a work item to keep it here."
+            }
+        }
+    }
+}
+
+/// The other ways to list the work, folded away until the user opens them
+#[component]
+fn Lists() -> Element {
+    let state = use_context::<AppState>();
+    let counts = use_memo(move || {
+        let groups = state.groups.read();
+        LISTS.map(|(section, _)| {
+            let unread = match section {
+                Section::Unread => 0,
+                _ => groups.section_unread(section),
+            };
+            (groups.section(section).len(), unread)
+        })
+    })();
+    let open = use_memo(move || state.panels.read().unwrap_or_default().lists)();
+    let searching = use_memo(move || state.active_query.read().is_some())();
+    let section = (state.section)();
+    rsx! {
+        section { aria_label: "Lists",
+            h2 {
+                button {
+                    r#type: "button",
+                    class: "side-heading side-fold",
+                    aria_expanded: open,
+                    onclick: move |_| state.toggle_lists(),
+                    "Lists"
+                    span { class: "chevron ml-auto inline-flex",
+                        Icon { glyph: Glyph::ChevronRight }
+                    }
+                }
+            }
+            if open {
+                div { class: "px-1.5",
+                    for ((which, glyph), (count, new_count)) in LISTS.into_iter().zip(counts) {
+                        NavItem {
+                            key: "{which.title()}",
+                            section: which,
+                            glyph,
+                            count,
+                            new_count,
+                            current: section == which && !searching,
                         }
                     }
-                    ul {
-                        for thread in pinned.iter() {
-                            PinItem {
-                                key: "{thread.id}",
-                                thread: Arc::clone(thread),
-                            }
-                        }
-                    }
                 }
-                if !reviewing {
-                    h3 { class: "side-subtitle", "GitHub" }
-                }
-                div { class: if reviewing { "mt-4" },
-                    {item(Section::Reviews, Glyph::Review)}
-                    {item(Section::MyPrs, Glyph::PullRequest)}
-                }
-                div { class: "mt-auto flex gap-1 pt-5",
-                    SettingsButton { in_header: false }
-                    StandupButton { in_header: false }
+            }
+        }
+    }
+}
+
+/// Settings, the standup and a new note, and when the sources last synced.
+/// A click on that refreshes them; its tooltip lists sync errors.
+#[component]
+fn Foot() -> Element {
+    let state = use_context::<AppState>();
+    let sources = use_memo(move || state.inbox.read().sources.clone());
+    let sources = sources.read();
+    let sync = view::sync_label(&sources, (state.syncing)(), Timestamp::now());
+    let errors = view::sync_errors(&sources);
+    let failed = !errors.is_empty();
+    let tip = if failed {
+        errors
+    } else {
+        "Refresh now".to_owned()
+    };
+    rsx! {
+        div { class: "side-foot",
+            SettingsButton { in_header: false }
+            StandupButton { in_header: false }
+            button {
+                r#type: "button",
+                class: "btn-icon",
+                "data-tip": state.shortcuts.tip("New note", Command::NewNote),
+                aria_label: "New note",
+                aria_keyshortcuts: state.shortcuts.aria(Command::NewNote),
+                aria_pressed: (state.composing)(),
+                onclick: move |_| {
+                    state.close_drawer();
+                    let mut composing = state.composing;
+                    composing.toggle();
+                },
+                Icon { glyph: Glyph::Plus }
+            }
+            if let Some(sync) = sync {
+                button {
+                    r#type: "button",
+                    class: "btn-text ml-auto min-w-0 text-xs",
+                    class: if failed { "text-text" },
+                    "data-tip": "{tip}",
+                    disabled: (state.syncing)(),
+                    onclick: move |_| state.refresh(),
+                    Icon { glyph: Glyph::Refresh }
+                    span { class: "truncate", "{sync}" }
                 }
             }
         }
@@ -206,7 +236,7 @@ pub fn SettingsButton(in_header: bool) -> Element {
         button {
             r#type: "button",
             class: "btn-icon",
-            class: if in_header && navigator_shown { "panel-narrow" },
+            class: if in_header && navigator_shown { "nav-narrow" },
             "data-tip": state.shortcuts.tip("Settings", Command::Settings),
             "data-tip-side": if in_header { "bottom" },
             aria_label: "Settings",
@@ -235,7 +265,7 @@ pub fn StandupButton(in_header: bool) -> Element {
         button {
             r#type: "button",
             class: "btn-icon",
-            class: if in_header && navigator_shown { "panel-narrow" },
+            class: if in_header && navigator_shown { "nav-narrow" },
             "data-tip": state.shortcuts.tip(label, Command::DraftStandup),
             "data-tip-side": if in_header { "bottom" },
             aria_label: label,
@@ -259,7 +289,6 @@ fn NavItem(
     count: usize,
     new_count: usize,
     current: bool,
-    show_zero: bool,
 ) -> Element {
     let state = use_context::<AppState>();
     let unread_list = section == Section::Unread;
@@ -278,12 +307,10 @@ fn NavItem(
                 span { class: "new-dot nav-new", "aria-hidden": "true" }
                 span { class: "sr-only", "{new_count} unread, " }
             }
-            if count > 0 || show_zero {
-                span {
-                    class: "nav-count",
-                    class: if unread_list && count > 0 { "text-blue" },
-                    "{count}"
-                }
+            span {
+                class: "nav-count",
+                class: if unread_list && count > 0 { "text-blue" },
+                "{count}"
             }
         }
     }

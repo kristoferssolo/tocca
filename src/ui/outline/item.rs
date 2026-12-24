@@ -166,7 +166,7 @@ pub(super) fn WorkItem(
                 }
             }
             if expanded {
-                Detail {
+                ItemDetail {
                     id: format!("work-{}", thread.id),
                     thread: Arc::clone(&thread),
                     reviews,
@@ -180,7 +180,12 @@ pub(super) fn WorkItem(
 /// An expanded item: side tabs when it has more than one source, the open
 /// tab's conversation, and a note composer with Start, Snooze, and Settle.
 #[component]
-fn Detail(id: String, thread: Arc<Thread>, reviews: bool, source_in_header: bool) -> Element {
+pub fn ItemDetail(
+    id: String,
+    thread: Arc<Thread>,
+    #[props(default)] reviews: bool,
+    #[props(default)] source_in_header: bool,
+) -> Element {
     let state = use_context::<AppState>();
     let chosen_for = thread.id.clone();
     let chosen = use_memo(move || state.tabs.read().get(&chosen_for).cloned())();
