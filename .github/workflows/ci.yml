@@ -15,10 +15,13 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   SQLX_OFFLINE: "true"
+defaults:
+  run:
+    shell: bash
 jobs:
   check:
-    name: ${{ matrix.recipe }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name || matrix.recipe }}
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -54,6 +57,14 @@ jobs:
             tools: cargo-binstall just aqua:tailwindlabs/tailwindcss cargo:sqlx-cli
             build: true
             cache_key: server-check
+          # Everyone develops on macOS or Linux, so only this row compiles the
+          # Windows code.
+          - name: windows
+            recipe: clippy-desktop test
+            os: windows-2025
+            tools: just aqua:tailwindlabs/tailwindcss cargo-nextest
+            build: true
+            cache_key: windows
           - recipe: audit
             tools: cargo-binstall just cargo:cargo-audit
             rust_env: true
