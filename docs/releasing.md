@@ -18,7 +18,7 @@ Preview unreleased notes with `git cliff --unreleased`.
 
 The Package workflow runs `just package` on each platform, then installs and
 starts the result. The release is created only when all of them pass. It also
-runs on pull requests that change the packaging or `Cargo.toml`, so a version
+runs on pull requests that change the packaging or dependencies, so a version
 bump is packaged before it is tagged. Those packages are attached to the
 workflow run.
 
