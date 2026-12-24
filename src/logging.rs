@@ -361,10 +361,18 @@ fn open_private(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Opens `path` to append, only as a regular file
+///
+/// Windows refuses to lock a file that is open only to append, so it is opened
+/// to read as well.
 #[cfg(not(unix))]
 fn open_private(path: &Path) -> io::Result<File> {
     refuse_non_file(path)?;
-    OpenOptions::new().create(true).append(true).open(path)
+    OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)
 }
 
 #[cfg(test)]
