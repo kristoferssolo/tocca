@@ -189,11 +189,11 @@ fn Panel(side: Side, label: String, heading: Element, children: Element) -> Elem
 
 /// What folds away under a heading or an item. It stays mounted while folded,
 /// so that it can slide open and closed; CSS keeps it from the keyboard and
-/// assistive technology then.
+/// assistive technology then. `data-open` would mark it as an open menu.
 #[component]
 fn Fold(open: bool, children: Element) -> Element {
     rsx! {
-        div { class: "fold", "data-open": open.then_some(""),
+        div { class: "fold", "data-unfolded": open.then_some(""),
             div { {children} }
         }
     }

@@ -1543,7 +1543,7 @@
       grid-template-rows 220ms var(--ease-quiet),
       visibility 0s linear 220ms;
   }
-  .fold[data-open] {
+  .fold[data-unfolded] {
     grid-template-rows: 1fr;
     visibility: visible;
     transition: grid-template-rows 220ms var(--ease-quiet);
@@ -1556,7 +1556,7 @@
     opacity: 0;
     transition: opacity 180ms ease-out;
   }
-  .fold[data-open] > div {
+  .fold[data-unfolded] > div {
     opacity: 1;
   }
   .side-foot {
