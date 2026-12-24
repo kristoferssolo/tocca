@@ -3385,6 +3385,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "keyring-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "281c851dbae0de36d405299dd463126df4826dc32665c1314e931696b8cdee77"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "konst"
 version = "0.2.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6306,6 +6315,7 @@ dependencies = [
  "claims",
  "dioxus",
  "jiff",
+ "keyring-core",
  "pulldown-cmark",
  "regex",
  "reqwest 0.13.5",
@@ -6323,6 +6333,7 @@ dependencies = [
  "toml_edit 0.25.21+spec-1.1.0",
  "tracing-subscriber",
  "url",
+ "windows-native-keyring-store",
  "wiremock",
  "zeroize",
 ]
@@ -7256,6 +7267,18 @@ name = "windows-link"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
+name = "windows-native-keyring-store"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "063426e76fdec7438d56bb777f67e318a84a25c707b07e575cb8b78e10c028f8"
+dependencies = [
+ "byteorder",
+ "keyring-core",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
 
 [[package]]
 name = "windows-numerics"

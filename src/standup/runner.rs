@@ -54,6 +54,10 @@ const CODEX_ARGS: &[&str] = &[
     "--config=project_doc_max_bytes=0",
 ];
 
+/// Process creation flag from the Windows API
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Settings for one non-interactive draft request
 #[derive(Debug, Clone)]
 pub struct Cli {
@@ -139,6 +143,9 @@ impl Cli {
     /// the CLI find `node`.
     fn command(&self, path: Option<&OsStr>, home: Option<&Path>) -> Command {
         let mut command = Command::new(&self.executable);
+        // The app has no console, so Windows would open one for the CLI
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
         // An unset `PATH` would otherwise lose the system's default directories
         let inherited = env::split_paths(path.unwrap_or_else(|| OsStr::new("/usr/bin:/bin")));
         let installs = home

@@ -167,6 +167,8 @@ impl FieldMeta {
 
 const DEFAULT_DATABASE_PATH: &str = if cfg!(target_os = "linux") {
     "~/.local/share/tocca/tocca.sqlite3"
+} else if cfg!(windows) {
+    r"%LOCALAPPDATA%\tocca\tocca.sqlite3"
 } else {
     "~/Library/Application Support/tocca/tocca.sqlite3"
 };

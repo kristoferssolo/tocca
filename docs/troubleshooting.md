@@ -3,7 +3,8 @@
 ## Logs
 
 Log file: `~/Library/Logs/tocca/tocca.log` on macOS (also viewable in
-Console.app), or `$XDG_STATE_HOME/tocca/tocca.log` (when absolute) or
+Console.app), `%LOCALAPPDATA%\tocca\logs\tocca.log` on Windows, or
+`$XDG_STATE_HOME/tocca/tocca.log` (when absolute) or
 `~/.local/state/tocca/tocca.log` on Linux.
 
 The inbox shows each source's full error; the log adds started sources,
@@ -23,6 +24,7 @@ successful syncs stay out at the default level.
 ## Database
 
 `~/Library/Application Support/tocca/tocca.sqlite3` on macOS;
+`%LOCALAPPDATA%\tocca\tocca.sqlite3` on Windows;
 `$XDG_DATA_HOME/tocca/tocca.sqlite3` (when absolute) or
 `~/.local/share/tocca/tocca.sqlite3` on Linux. `database_path` in `config.toml`
 overrides this (takes effect after restarting `tocca`). On Linux, if

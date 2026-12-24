@@ -4,6 +4,8 @@ mod file;
 mod form;
 mod secrets;
 
+#[cfg(windows)]
+pub use crate::config::secrets::CredentialManager;
 #[cfg(target_os = "macos")]
 pub use crate::config::secrets::LoginKeychain;
 #[cfg(unix)]
@@ -128,15 +130,28 @@ pub enum ConfigError {
 
 /// Overrides the platform's config file location
 pub const CONFIG_VAR: &str = "TOCCA_CONFIG";
+/// Names the folder for settings: always set on Windows, optional on Linux
+const CONFIG_HOME_VAR: &str = if cfg!(windows) {
+    "APPDATA"
+} else {
+    "XDG_CONFIG_HOME"
+};
+/// Names the folder for data: always set on Windows, optional on Linux
+const DATA_HOME_VAR: &str = if cfg!(windows) {
+    "LOCALAPPDATA"
+} else {
+    "XDG_DATA_HOME"
+};
 
 impl Config {
     /// Returns the explicitly configured path or the user's tocca/config.toml
-    /// under the Linux XDG config directory or ~/.config
+    /// under the Linux XDG config directory, `%APPDATA%` on Windows, or
+    /// ~/.config
     ///
     /// # Errors
     /// Returns [`ConfigError::HomeDirectory`] if the home directory is unavailable.
     pub fn default_path() -> Result<PathBuf, ConfigError> {
-        config_path(env::var_os(CONFIG_VAR), env::var_os("XDG_CONFIG_HOME"))
+        config_path(env::var_os(CONFIG_VAR), env::var_os(CONFIG_HOME_VAR))
     }
 
     /// Loads a caller-supplied path, or the standard config path for None
@@ -163,11 +178,12 @@ fn home_dir(setting: &'static str) -> Result<PathBuf, ConfigError> {
     env::home_dir().ok_or(ConfigError::HomeDirectory { setting })
 }
 
-/// Linux XDG overrides must be absolute, even when the working directory is known
-fn xdg_directory(value: Option<OsString>) -> Option<PathBuf> {
+/// The folder a platform variable names. Linux XDG overrides must be absolute,
+/// even when the working directory is known. macOS uses neither variable.
+fn platform_directory(value: Option<OsString>) -> Option<PathBuf> {
     value
         .map(PathBuf::from)
-        .filter(|dir| cfg!(target_os = "linux") && dir.is_absolute())
+        .filter(|dir| cfg!(any(target_os = "linux", windows)) && dir.is_absolute())
 }
 
 fn config_path(
@@ -177,7 +193,7 @@ fn config_path(
     if let Some(path) = requested.filter(|path| !path.is_empty()) {
         return Ok(PathBuf::from(path));
     }
-    let dir = match xdg_directory(config_home) {
+    let dir = match platform_directory(config_home) {
         Some(dir) => dir,
         None => home_dir("the config file")?.join(".config"),
     };
@@ -185,7 +201,7 @@ fn config_path(
 }
 
 pub(crate) fn default_database_path() -> Result<PathBuf, ConfigError> {
-    database_path(env::var_os("XDG_DATA_HOME"), env::home_dir())
+    database_path(env::var_os(DATA_HOME_VAR), env::home_dir())
 }
 
 fn database_path(
@@ -193,7 +209,7 @@ fn database_path(
     home: Option<PathBuf>,
 ) -> Result<PathBuf, ConfigError> {
     const FILE: &str = "tocca/tocca.sqlite3";
-    if let Some(dir) = xdg_directory(data_home) {
+    if let Some(dir) = platform_directory(data_home) {
         return Ok(dir.join(FILE));
     }
     let home = home.ok_or(ConfigError::HomeDirectory {
@@ -407,6 +423,19 @@ mod tests {
         assert_eq!(
             assert_ok!(database_path(Some("/data".into()), None)),
             Path::new("/data/tocca/tocca.sqlite3")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_keeps_settings_and_data_under_app_data() {
+        assert_eq!(
+            assert_ok!(config_path(None, Some(r"C:\Roaming".into()))),
+            Path::new(r"C:\Roaming\tocca\config.toml")
+        );
+        assert_eq!(
+            assert_ok!(database_path(Some(r"C:\Local".into()), None)),
+            Path::new(r"C:\Local\tocca\tocca.sqlite3")
         );
     }
 
