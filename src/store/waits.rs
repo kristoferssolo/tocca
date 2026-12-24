@@ -64,28 +64,51 @@ impl Store {
     ///
     /// Returns an error if a database delete or the transaction fails.
     pub async fn clear_lapsed_waits(&self, lapsed: &[(ThreadId, Timestamp)]) -> Result<u64> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let mut removed: u64 = 0;
-        for (thread_id, waited_at) in lapsed {
-            let thread_id = thread_id.as_str();
-            let waited_at = format_timestamp(*waited_at);
-            let outcome = sqlx::query!(
-                r#"
-                DELETE FROM
-                    thread_waits
-                WHERE
-                    thread_id = ?1
-                    AND waited_at = ?2
-                "#,
-                thread_id,
-                waited_at,
-            )
-            .execute(&mut *tx)
-            .await?;
-            removed = removed.saturating_add(outcome.rows_affected());
+        match lapsed {
+            [] => Ok(0),
+            [(thread_id, waited_at)] => {
+                let thread_id = thread_id.as_str();
+                let waited_at = format_timestamp(*waited_at);
+                let outcome = sqlx::query!(
+                    r#"
+                    DELETE FROM
+                        thread_waits
+                    WHERE
+                        thread_id = ?1
+                        AND waited_at = ?2
+                    "#,
+                    thread_id,
+                    waited_at,
+                )
+                .execute(&self.pool)
+                .await?;
+                Ok(outcome.rows_affected())
+            }
+            _ => {
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+                let mut removed: u64 = 0;
+                for (thread_id, waited_at) in lapsed {
+                    let thread_id = thread_id.as_str();
+                    let waited_at = format_timestamp(*waited_at);
+                    let outcome = sqlx::query!(
+                        r#"
+                        DELETE FROM
+                            thread_waits
+                        WHERE
+                            thread_id = ?1
+                            AND waited_at = ?2
+                        "#,
+                        thread_id,
+                        waited_at,
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                    removed = removed.saturating_add(outcome.rows_affected());
+                }
+                tx.commit().await?;
+                Ok(removed)
+            }
         }
-        tx.commit().await?;
-        Ok(removed)
     }
 
     pub(super) async fn clear_wait_with<'e, E>(executor: E, thread_id: &ThreadId) -> Result<u64>

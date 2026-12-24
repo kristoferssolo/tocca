@@ -74,6 +74,8 @@ pub enum Backend {
 #[derive(Debug)]
 pub struct Live {
     service: SyncService,
+    /// Configured flags for Jira, GitHub, and Slack in [`operations::SOURCES`] order
+    configured: [bool; 3],
     /// The store the service writes to, kept open across a restart
     store: Store,
     database_path: PathBuf,

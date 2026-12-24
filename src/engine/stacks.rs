@@ -1,8 +1,11 @@
 //! Finds stacks among the user's open pull requests, so a stack can be shared
 //! for review in one post.
 
-use crate::domain::{Action, Context, PrRole, PrState, ThreadId};
-use std::collections::{HashMap, HashSet};
+use crate::domain::{Action, Context, PrRole, PrState, PullRequest, ThreadId};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+};
 
 /// Open pull requests stacked on one another, bottom first
 #[derive(Debug, PartialEq, Eq)]
@@ -14,43 +17,77 @@ struct Stack<'a> {
 /// Stack actions by the repository and number of each member
 pub(super) type StackActions<'a> = HashMap<(&'a str, u64), Action>;
 
-/// The [`Action::ShareStack`] of each stack that has no member shared yet,
-/// keyed by every member's repository and number
-pub(super) fn share_stack_actions<'a>(
-    contexts: &'a [Context],
+/// Computes share-stack and ready-stack actions in a single scan over contexts,
+/// skipping the draft stack pass when no authored drafts exist.
+pub(super) fn build_stack_actions<'a>(
+    context_slices: &[&'a [Context]],
     shared: &HashSet<ThreadId>,
-) -> StackActions<'a> {
-    unshared_stack_actions(stacks(contexts, false), shared, |repo, numbers| {
-        Action::ShareStack { repo, numbers }
-    })
-}
-
-/// The [`Action::MarkReady`] of each stack, drafts included, that has no
-/// member shared yet, keyed by every member's repository and number
-pub(super) fn ready_stack_actions<'a>(
-    contexts: &'a [Context],
-    shared: &HashSet<ThreadId>,
-) -> StackActions<'a> {
-    unshared_stack_actions(stacks(contexts, true), shared, |repo, numbers| {
-        Action::MarkReady {
-            repo,
-            numbers,
-            share: true,
+    key_buf: &mut String,
+) -> (StackActions<'a>, StackActions<'a>) {
+    let mut open = Vec::new();
+    let mut with_drafts = Vec::new();
+    let mut has_draft = false;
+    for context in context_slices.iter().flat_map(|slice| slice.iter()) {
+        let Context::PullRequest(pr) = context else {
+            continue;
+        };
+        if pr.role != PrRole::Author || pr.head_branch.is_empty() {
+            continue;
         }
-    })
+        match pr.state {
+            PrState::Open => {
+                open.push(pr);
+                with_drafts.push(pr);
+            }
+            PrState::Draft => {
+                has_draft = true;
+                with_drafts.push(pr);
+            }
+            PrState::Merged | PrState::Closed => {}
+        }
+    }
+
+    let share = unshared_stack_actions(
+        stacks_from_prs(open),
+        shared,
+        key_buf,
+        |repo, numbers| Action::ShareStack { repo, numbers },
+    );
+    let ready = if has_draft {
+        unshared_stack_actions(
+            stacks_from_prs(with_drafts),
+            shared,
+            key_buf,
+            |repo, numbers| Action::MarkReady {
+                repo,
+                numbers,
+                share: true,
+            },
+        )
+    } else {
+        HashMap::new()
+    };
+    (share, ready)
 }
 
 fn unshared_stack_actions<'a>(
     stacks: Vec<Stack<'a>>,
     shared: &HashSet<ThreadId>,
+    key_buf: &mut String,
     action: impl Fn(String, Vec<u64>) -> Action,
 ) -> StackActions<'a> {
+    if stacks.is_empty() {
+        return HashMap::new();
+    }
     let mut actions = HashMap::new();
     for Stack { repo, numbers } in stacks {
         if !shared.is_empty()
-            && numbers
-                .iter()
-                .any(|&number| shared.contains(&ThreadId::for_shared_pull_request(repo, number)))
+            && numbers.iter().any(|&number| {
+                key_buf.clear();
+                let _ = write!(key_buf, "pr:{repo}#{number}");
+                key_buf.make_ascii_lowercase();
+                shared.contains(key_buf.as_str())
+            })
         {
             continue;
         }
@@ -72,20 +109,10 @@ fn unshared_stack_actions<'a>(
 /// each pull request follows the one it is based on. Merged and closed pull
 /// requests, and ones without branch names (cached before those were
 /// kept) are not members. A stack has at least two pull requests.
-fn stacks(contexts: &[Context], drafts: bool) -> Vec<Stack<'_>> {
-    let mut open = contexts
-        .iter()
-        .filter_map(|context| match context {
-            Context::PullRequest(pr)
-                if pr.role == PrRole::Author
-                    && (pr.state == PrState::Open || drafts && pr.state == PrState::Draft)
-                    && !pr.head_branch.is_empty() =>
-            {
-                Some(pr)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+fn stacks_from_prs(mut open: Vec<&PullRequest>) -> Vec<Stack<'_>> {
+    if open.len() < 2 {
+        return Vec::new();
+    }
     open.sort_unstable_by(|a, b| a.repo.cmp(&b.repo).then(a.number.cmp(&b.number)));
     open.dedup_by(|a, b| a.repo == b.repo && a.number == b.number);
     if open.len() < 2 {
@@ -244,7 +271,20 @@ mod tests {
             .into_iter()
             .map(Context::PullRequest)
             .collect::<Vec<_>>();
-        let found = stacks(&contexts, false)
+        let open = contexts
+            .iter()
+            .filter_map(|context| match context {
+                Context::PullRequest(pr)
+                    if pr.role == PrRole::Author
+                        && pr.state == PrState::Open
+                        && !pr.head_branch.is_empty() =>
+                {
+                    Some(pr)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let found = stacks_from_prs(open)
             .into_iter()
             .map(|stack| (stack.repo, stack.numbers))
             .collect::<Vec<_>>();
@@ -268,7 +308,8 @@ mod tests {
             .iter()
             .map(|&number| ThreadId::for_pull_request(REPO, number))
             .collect();
-        let actions = ready_stack_actions(&contexts, &shared);
+        let mut key_buf = String::new();
+        let (_, actions) = build_stack_actions(&[&contexts], &shared, &mut key_buf);
         let expected = offered.then(|| Action::MarkReady {
             repo: REPO.to_owned(),
             numbers: vec![1, 2, 3],

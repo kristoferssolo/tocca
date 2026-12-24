@@ -107,16 +107,6 @@ impl SyncServiceBuilder {
         self
     }
 
-    /// Register a [`TicketTransitioner`] for [`crate::domain::Action::TransitionTicket`]
-    #[must_use]
-    pub fn with_ticket_transitioner<T>(mut self, transitioner: T) -> Self
-    where
-        T: TicketTransitioner + 'static,
-    {
-        self.ticket_transitioner = Some(Arc::new(transitioner));
-        self
-    }
-
     /// Register a [`TicketLinker`] for adding links and parents to tickets
     #[must_use]
     pub fn with_ticket_linker<L>(mut self, linker: L) -> Self
@@ -254,6 +244,7 @@ impl SyncServiceBuilder {
             automatic_lock: AsyncMutex::new(()),
             refresh_slot: StdMutex::new(RefreshSlot::Idle),
             ticket_moves: StdMutex::new(TicketMoves::default()),
+            maintained_threads_version: StdMutex::new(None),
         });
         snooze::spawn_expiry_task(&inner);
 

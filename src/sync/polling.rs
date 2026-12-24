@@ -72,11 +72,6 @@ pub struct PollHandle {
 }
 
 impl PollHandle {
-    /// Request the background poller to stop without waiting for it to exit
-    pub fn signal_stop(&self) {
-        let _ = self.shutdown.send(true);
-    }
-
     /// Stop the background poller and await its clean shutdown
     pub async fn stop(mut self) {
         let _ = self.shutdown.send(true);

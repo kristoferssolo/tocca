@@ -36,25 +36,31 @@ use std::{borrow::Borrow, fmt, ops::Not};
 pub struct TicketKey(String);
 
 impl TicketKey {
+    /// Whether `prefix` is a valid uppercase Jira project prefix: an ASCII
+    /// uppercase letter followed by zero or more ASCII uppercase letters or
+    /// digits.
+    #[must_use]
+    pub fn is_valid_project(prefix: &str) -> bool {
+        let mut bytes = prefix.bytes();
+        bytes.next().is_some_and(|b| b.is_ascii_uppercase())
+            && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    }
+
     /// Parses a whole key: an uppercase project prefix, a dash, and a number.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let (project, number) = text.split_once('-')?;
-        let mut project_chars = project.chars();
-        let starts_with_letter = project_chars.next().is_some_and(|c| c.is_ascii_uppercase());
-        let project_is_valid = starts_with_letter
-            && project_chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
-        let number_is_valid = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
-        (project_is_valid && number_is_valid).then(|| Self(text.to_owned()))
+        let number_is_valid = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+        (Self::is_valid_project(project) && number_is_valid).then(|| Self(text.to_owned()))
     }
 
-    /// Finds the first key of one of `projects` in free text, ignoring case,
-    /// so that branch names such as `feature/ops-4712-login-redirect` match.
-    ///
-    /// Only the given project prefixes count, because text like `utf-8` has
-    /// the same shape as a key.
+    /// Finds the first `(project, number)` of one of `projects` in free text,
+    /// ignoring case, without allocating.
     #[must_use]
-    pub fn find_in(text: &str, projects: &[&str]) -> Option<Self> {
+    pub(crate) fn find_in_parts<'a, 'p>(
+        text: &'a str,
+        projects: &[&'p str],
+    ) -> Option<(&'p str, &'a str)> {
         if projects.is_empty() || !text.contains('-') {
             return None;
         }
@@ -69,29 +75,39 @@ impl TicketKey {
             for number in parts {
                 if !number.is_empty()
                     && number.bytes().all(|byte| byte.is_ascii_digit())
-                    && let Some(project) = projects
+                    && let Some(&project) = projects
                         .iter()
                         .find(|candidate| candidate.eq_ignore_ascii_case(prev))
                 {
-                    let mut chars = project.bytes();
-                    let valid_project = chars.next().is_some_and(|byte| byte.is_ascii_alphabetic())
-                        && chars.all(|byte| byte.is_ascii_alphanumeric());
+                    let mut bytes = project.bytes();
+                    let valid_project = bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+                        && bytes.all(|byte| byte.is_ascii_alphanumeric());
                     if valid_project {
-                        let mut key = String::with_capacity(
-                            project.len().saturating_add(1).saturating_add(number.len()),
-                        );
-                        for byte in project.bytes() {
-                            key.push(char::from(byte.to_ascii_uppercase()));
-                        }
-                        key.push('-');
-                        key.push_str(number);
-                        return Some(Self(key));
+                        return Some((project, number));
                     }
                 }
                 prev = number;
             }
         }
         None
+    }
+
+    /// Finds the first key of one of `projects` in free text, ignoring case,
+    /// so that branch names such as `feature/ops-4712-login-redirect` match.
+    ///
+    /// Only the given project prefixes count, because text like `utf-8` has
+    /// the same shape as a key.
+    #[must_use]
+    pub fn find_in(text: &str, projects: &[&str]) -> Option<Self> {
+        let (project, number) = Self::find_in_parts(text, projects)?;
+        let mut key =
+            String::with_capacity(project.len().saturating_add(1).saturating_add(number.len()));
+        for byte in project.bytes() {
+            key.push(char::from(byte.to_ascii_uppercase()));
+        }
+        key.push('-');
+        key.push_str(number);
+        Some(Self(key))
     }
 
     #[must_use]
@@ -130,7 +146,9 @@ impl ThreadId {
     /// ignores it too.
     #[must_use]
     pub fn for_shared_pull_request(repo: &str, number: u64) -> Self {
-        Self::for_pull_request(&repo.to_ascii_lowercase(), number)
+        let mut id = format!("pr:{repo}#{number}");
+        id.make_ascii_lowercase();
+        Self(id)
     }
 
     /// The thread of a Slack conversation without a linked ticket or pull request.
@@ -200,6 +218,7 @@ pub struct Person {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub author: Person,
+    #[serde(default, skip_serializing_if = "Not::not")]
     pub from_me: bool,
     pub text: String,
     pub at: Timestamp,

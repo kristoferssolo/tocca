@@ -132,7 +132,7 @@ mod waits;
 mod workflow;
 
 pub use crate::engine::{
-    turns::{asks, incoming_at, latest_activity, mark_holds, slack_turn},
+    turns::{asks, incoming_at, latest_activity, slack_turn},
     waits::wait_signals,
     workflow::{WorkflowConfig, latest_merge},
 };
@@ -144,8 +144,8 @@ use crate::{
     },
     engine::{
         grouping::group_contexts,
-        presentation::{context_active_at, project, title, updated_at},
-        stacks::{StackActions, ready_stack_actions, share_stack_actions},
+        presentation::{context_active_at, context_updated_at, project, title},
+        stacks::{StackActions, build_stack_actions},
         turns::{
             MessageActivity, context_turn, holds_at, quiet_channel_since, unread_since, with_mark,
         },
@@ -183,10 +183,21 @@ pub struct Input<'a> {
 /// Builds the current threads. Pass the snapshot time to evaluate snoozes
 #[must_use]
 pub fn build_threads(input: &Input<'_>, now: Timestamp) -> Vec<Thread> {
+    build_threads_from_slices(input, &[input.contexts], now)
+}
+
+/// Builds the current threads from pre-partitioned context slices without
+/// concatenating them into a single buffer.
+#[must_use]
+pub(crate) fn build_threads_from_slices(
+    input: &Input<'_>,
+    context_slices: &[&[Context]],
+    now: Timestamp,
+) -> Vec<Thread> {
     let mut key_buf = String::new();
-    let share_stacks = share_stack_actions(input.contexts, input.shared_for_review);
-    let ready_stacks = ready_stack_actions(input.contexts, input.shared_for_review);
-    let mut threads = group_contexts(input.contexts, input.jira_projects, input.placements)
+    let (share_stacks, ready_stacks) =
+        build_stack_actions(context_slices, input.shared_for_review, &mut key_buf);
+    let mut threads = group_contexts(context_slices, input.jira_projects, input.placements)
         .into_iter()
         .map(|(id, contexts)| {
             build_thread(
@@ -207,6 +218,79 @@ pub fn build_threads(input: &Input<'_>, now: Timestamp) -> Vec<Thread> {
     threads
 }
 
+struct EvaluatedContexts {
+    contexts: Vec<ThreadContext>,
+    latest_others: Option<Timestamp>,
+    latest_active: Option<Timestamp>,
+    latest_updated: Option<Timestamp>,
+    latest_call: Option<Timestamp>,
+    has_unmoved_ticket: bool,
+}
+
+fn evaluate_contexts(
+    id: &ThreadId,
+    contexts: &[&Context],
+    (ticket, step): (Option<&Ticket>, &TicketStep),
+    authored: &AuthoredPrSummary,
+    stored: Option<Mark>,
+    input: &Input<'_>,
+    key_buf: &mut String,
+) -> EvaluatedContexts {
+    let mut evaluated = EvaluatedContexts {
+        contexts: Vec::with_capacity(contexts.len()),
+        latest_others: None,
+        latest_active: None,
+        latest_updated: None,
+        latest_call: None,
+        has_unmoved_ticket: false,
+    };
+    for &context in contexts {
+        let own_step = match context {
+            Context::Ticket(this) if ticket.is_some_and(|ticket| ticket.key == this.key) => step,
+            Context::Ticket(this) if input.workflow.is_past_review(this, authored) => {
+                &TicketStep::Waiting
+            }
+            _ => &TicketStep::None,
+        };
+        if let Context::Ticket(this) = context
+            && !this.not_mine
+            && this.category != StatusCategory::Done
+            && !input.workflow.is_past_review(this, authored)
+        {
+            evaluated.has_unmoved_ticket = true;
+        }
+        let auto = context_turn(context, id, authored.has_open_pr(), own_step);
+        let (mark, placement, read) = lookup_context_state(context, input, key_buf);
+        let mut activity = MessageActivity::of(context);
+        evaluated.latest_others = evaluated.latest_others.max(activity.others);
+        let mark = mark.filter(|mark| holds_at(context, auto, mark, activity.incoming));
+        let quiet_since = quiet_channel_since(context, stored, mark);
+        let context_active = context_active_at(context, quiet_since);
+        evaluated.latest_active = evaluated.latest_active.max(context_active);
+        evaluated.latest_updated = evaluated.latest_updated.max(context_updated_at(context));
+        let turn = if quiet_since.is_some() {
+            activity.others = None;
+            Turn::Done
+        } else {
+            auto
+        };
+        let mut thread_context =
+            with_mark(context, turn, mark, placement, activity.unanswered_mention);
+        evaluated.latest_call = evaluated
+            .latest_call
+            .max(called_at(&thread_context, context_active));
+        thread_context.unread = unread_since(
+            context,
+            thread_context.ask,
+            input.reads.since,
+            read,
+            activity,
+        );
+        evaluated.contexts.push(thread_context);
+    }
+    evaluated
+}
+
 fn build_thread(
     id: ThreadId,
     contexts: &[&Context],
@@ -223,43 +307,22 @@ fn build_thread(
             ticket_step(ticket, &authored, input)
         });
     let stored = input.marks.get(&id).copied();
-    let mut thread_contexts = Vec::with_capacity(contexts.len());
-    let mut latest_others: Option<Timestamp> = None;
-    let mut latest_active: Option<Timestamp> = None;
-    let mut latest_call: Option<Timestamp> = None;
-    for &context in contexts {
-        let own_step = match context {
-            Context::Ticket(this) if ticket.is_some_and(|ticket| ticket.key == this.key) => &step,
-            Context::Ticket(this) if input.workflow.is_past_review(this, &authored) => {
-                &TicketStep::Waiting
-            }
-            _ => &TicketStep::None,
-        };
-        let auto = context_turn(context, &id, authored.has_open_pr(), own_step);
-        let (mark, placement, read) = lookup_context_state(context, input, key_buf);
-        let mut activity = MessageActivity::of(context);
-        latest_others = latest_others.max(activity.others);
-        let mark = mark.filter(|mark| holds_at(context, auto, mark, activity.incoming));
-        let quiet_since = quiet_channel_since(context, stored, mark);
-        let context_active = context_active_at(context, quiet_since);
-        latest_active = latest_active.max(context_active);
-        let turn = if quiet_since.is_some() {
-            activity.others = None;
-            Turn::Done
-        } else {
-            auto
-        };
-        let mut thread_context = with_mark(context, turn, mark, placement);
-        latest_call = latest_call.max(called_at(&thread_context, context_active));
-        thread_context.unread = unread_since(
-            context,
-            thread_context.ask,
-            input.reads.since,
-            read,
-            activity,
-        );
-        thread_contexts.push(thread_context);
-    }
+    let EvaluatedContexts {
+        contexts: thread_contexts,
+        latest_others,
+        latest_active,
+        latest_updated,
+        latest_call,
+        has_unmoved_ticket,
+    } = evaluate_contexts(
+        &id,
+        contexts,
+        (ticket, &step),
+        &authored,
+        stored,
+        input,
+        key_buf,
+    );
     let (manual, automatic) = step.into_actions();
     let actions = collect_thread_actions(
         contexts,
@@ -269,13 +332,11 @@ fn build_thread(
         input.shared_for_review,
         key_buf,
     );
-    let updated_at = updated_at(contexts);
+    let updated_at = latest_updated.unwrap_or(Timestamp::UNIX_EPOCH);
     // Settling hides the thread, so a ticket still to be moved on, by hand or
     // once its code is on staging, keeps it in view
     let settled_on_merge = authored.merged_at.filter(|_| {
-        input.auto_settle_on_merge
-            && authored.all_finished()
-            && !input.workflow.has_unmoved_ticket(contexts, &authored)
+        input.auto_settle_on_merge && authored.all_finished() && !has_unmoved_ticket
     });
     let mark = with_merge_settle(stored, settled_on_merge, now);
     let active_at = latest_active.unwrap_or(updated_at);
@@ -295,6 +356,7 @@ fn build_thread(
         &actions,
         latest_others,
         now,
+        key_buf,
     );
     let asked = if waiting.is_none() && state == ThreadState::Inbox && actions.is_empty() {
         unanswered_question(&thread_contexts, latest_others)
@@ -310,7 +372,13 @@ fn build_thread(
         state,
         actions,
         automatic,
-        ready: ready_actions(contexts, ready_stacks, input.shared_for_review),
+        ready: ready_actions(
+            contexts,
+            &authored,
+            ready_stacks,
+            input.shared_for_review,
+            key_buf,
+        ),
         waiting,
         asked,
         updated_at,

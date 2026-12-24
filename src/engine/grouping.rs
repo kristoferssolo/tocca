@@ -1,5 +1,10 @@
-use crate::domain::{Context, Placement, PullRequest, ThreadId, TicketKey, pull_request_url};
-use std::collections::{BTreeMap, HashMap};
+use crate::domain::{
+    Context, Placement, PullRequest, SlackThread, ThreadId, TicketKey, pull_request_url,
+};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write as _,
+};
 
 /// Groups contexts by ticket, pull request, Slack conversation, or note.
 ///
@@ -8,92 +13,138 @@ use std::collections::{BTreeMap, HashMap};
 /// `ticket:KEY`, including attached notes, follows it; any other context moves
 /// alone. A ticket assigned to someone else stays out unless the user added it.
 pub(super) fn group_contexts<'a>(
-    contexts: &'a [Context],
+    context_slices: &[&'a [Context]],
     jira_projects: &[&str],
     placements: &HashMap<String, Placement>,
 ) -> HashMap<ThreadId, Vec<&'a Context>> {
+    let total_contexts: usize = context_slices.iter().map(|slice| slice.len()).sum();
     let mut pull_requests: Option<HashMap<u64, Vec<&'a PullRequest>>> = None;
     let aliases = TicketAliases::new(placements);
 
-    let mut groups = HashMap::<_, Vec<_>>::with_capacity(contexts.len().div_ceil(2));
+    let mut groups = HashMap::<ThreadId, Vec<&'a Context>>::with_capacity(total_contexts.div_ceil(2));
     let mut notes = BTreeMap::new();
     let mut key_buf = String::new();
-    for context in contexts {
+    let mut id_buf = String::new();
+    for context in context_slices.iter().flat_map(|slice| slice.iter()) {
         let placement = if placements.is_empty() {
             None
         } else {
             context.write_key(&mut key_buf);
             placements.get(key_buf.as_str())
         };
-        let id = match (context, placement) {
+        let resolved: &str = match (context, placement) {
             (Context::Ticket(ticket), _)
                 if ticket.not_mine && placement.is_none_or(|placed| placed.added_at.is_none()) =>
             {
                 continue;
             }
-            (Context::Ticket(ticket), _) => ThreadId::for_ticket(&ticket.key),
+            (Context::Ticket(ticket), _) => {
+                write_ticket_id(&mut id_buf, ticket.key.as_str());
+                aliases.resolve_str(&id_buf)
+            }
             (Context::Note(note), _) => {
                 let target =
                     placement.map_or(note.thread.as_ref(), |placed| placed.target.as_ref());
                 notes.insert(
                     ThreadId::for_note(&note.id),
                     (
-                        target.cloned().map(|target| aliases.resolve(target)),
+                        target.map(|target| aliases.resolve_owned(target)),
                         context,
                     ),
                 );
                 continue;
             }
-            (_, Some(placed)) => placed
-                .target
-                .clone()
-                .unwrap_or_else(|| ThreadId::from_stored(key_buf.clone())),
-            (Context::PullRequest(pr), None) => pull_request_thread(pr, jira_projects),
-            (Context::Slack(slack), None) => slack
-                .ticket
-                .as_ref()
-                .map(ThreadId::for_ticket)
-                .or_else(|| {
-                    if jira_projects.is_empty() {
-                        return None;
-                    }
-                    slack
-                        .messages
-                        .iter()
-                        .find_map(|message| TicketKey::find_in(&message.text, jira_projects))
-                        .as_ref()
-                        .map(ThreadId::for_ticket)
-                })
-                .or_else(|| {
-                    let pull_requests = pull_requests.get_or_insert_with(|| {
-                        let mut by_number: HashMap<u64, Vec<&'a PullRequest>> = HashMap::new();
-                        for candidate in contexts {
-                            if let Context::PullRequest(pr) = candidate {
-                                by_number.entry(pr.number).or_default().push(pr);
-                            }
-                        }
-                        by_number
-                    });
-                    if pull_requests.is_empty() {
-                        return None;
-                    }
-                    slack
-                        .messages
-                        .iter()
-                        .flat_map(|message| pull_request_references(&message.text))
-                        .find_map(|(repo, number)| {
-                            matching_pull_request(pull_requests.get(&number)?, repo)
-                        })
-                        .map(|pr| pull_request_thread(pr, jira_projects))
-                })
-                .unwrap_or_else(|| ThreadId::for_slack_thread(&slack.channel_id, &slack.thread_ts)),
+            (_, Some(placed)) => {
+                let raw = placed
+                    .target
+                    .as_ref()
+                    .map_or(key_buf.as_str(), ThreadId::as_str);
+                aliases.resolve_str(raw)
+            }
+            (Context::PullRequest(pr), None) => {
+                write_pull_request_id(&mut id_buf, pr, jira_projects);
+                aliases.resolve_str(&id_buf)
+            }
+            (Context::Slack(slack), None) => {
+                write_slack_id(
+                    &mut id_buf,
+                    slack,
+                    context_slices,
+                    jira_projects,
+                    &mut pull_requests,
+                );
+                aliases.resolve_str(&id_buf)
+            }
         };
-        groups.entry(aliases.resolve(id)).or_default().push(context);
+        if let Some(group) = groups.get_mut(resolved) {
+            group.push(context);
+        } else {
+            groups.insert(ThreadId::from_stored(resolved.to_owned()), vec![context]);
+        }
     }
 
-    // Resolve note targets first so a note can attach to a standalone note in
-    // any input order. In a cycle the last note visited becomes a standalone
-    // thread. Starting with the smallest unresolved ID makes that choice stable.
+    attach_notes(&mut groups, notes);
+    groups
+}
+
+fn write_slack_id<'a>(
+    id_buf: &mut String,
+    slack: &SlackThread,
+    context_slices: &[&'a [Context]],
+    jira_projects: &[&str],
+    pull_requests: &mut Option<HashMap<u64, Vec<&'a PullRequest>>>,
+) {
+    if let Some(ticket) = &slack.ticket {
+        write_ticket_id(id_buf, ticket.as_str());
+    } else if let Some((project, number)) = (!jira_projects.is_empty())
+        .then(|| {
+            slack
+                .messages
+                .iter()
+                .find_map(|message| TicketKey::find_in_parts(&message.text, jira_projects))
+        })
+        .flatten()
+    {
+        write_ticket_parts_id(id_buf, project, number);
+    } else if let Some(pr) = find_slack_pr(slack, context_slices, pull_requests) {
+        write_pull_request_id(id_buf, pr, jira_projects);
+    } else {
+        id_buf.clear();
+        let _ = write!(id_buf, "slack:{}/{}", slack.channel_id, slack.thread_ts);
+    }
+}
+
+fn find_slack_pr<'a>(
+    slack: &SlackThread,
+    context_slices: &[&'a [Context]],
+    pull_requests: &mut Option<HashMap<u64, Vec<&'a PullRequest>>>,
+) -> Option<&'a PullRequest> {
+    let pull_requests = pull_requests.get_or_insert_with(|| {
+        let mut by_number: HashMap<u64, Vec<&'a PullRequest>> = HashMap::new();
+        for candidate in context_slices.iter().flat_map(|slice| slice.iter()) {
+            if let Context::PullRequest(pr) = candidate {
+                by_number.entry(pr.number).or_default().push(pr);
+            }
+        }
+        by_number
+    });
+    if pull_requests.is_empty() {
+        return None;
+    }
+    slack
+        .messages
+        .iter()
+        .flat_map(|message| pull_request_references(&message.text))
+        .find_map(|(repo, number)| matching_pull_request(pull_requests.get(&number)?, repo))
+}
+
+/// Resolve note targets first so a note can attach to a standalone note in
+/// any input order. In a cycle the last note visited becomes a standalone
+/// thread. Starting with the smallest unresolved ID makes that choice stable.
+fn attach_notes<'a>(
+    groups: &mut HashMap<ThreadId, Vec<&'a Context>>,
+    mut notes: BTreeMap<ThreadId, (Option<ThreadId>, &'a Context)>,
+) {
     let mut chain = Vec::new();
     while let Some(first) = notes.pop_first() {
         let mut next = Some(first);
@@ -111,8 +162,6 @@ pub(super) fn group_contexts<'a>(
             }
         }
     }
-
-    groups
 }
 
 /// Where each moved ticket took its work item
@@ -131,33 +180,60 @@ impl<'a> TicketAliases<'a> {
 
     /// Follows ticket moves from `id` to the work item they end in. Moves that
     /// form a cycle leave `id` where it is.
-    fn resolve(&self, id: ThreadId) -> ThreadId {
-        let Some(&first) = self.0.get(id.as_str()) else {
+    fn resolve_str<'b>(&'a self, id: &'b str) -> &'b str
+    where
+        'a: 'b,
+    {
+        let Some(&first) = self.0.get(id) else {
             return id;
         };
         let mut current = first;
         let mut seen = Vec::new();
         while let Some(&next) = self.0.get(current.as_str()) {
-            if next == &id || seen.contains(&next) {
+            if next.as_str() == id || seen.contains(&next) {
                 return id;
             }
             seen.push(next);
             current = next;
         }
-        current.clone()
+        current.as_str()
+    }
+
+    fn resolve_owned(&self, id: &ThreadId) -> ThreadId {
+        let resolved = self.resolve_str(id.as_str());
+        if resolved == id.as_str() {
+            id.clone()
+        } else {
+            ThreadId::from_stored(resolved.to_owned())
+        }
     }
 }
 
-fn pull_request_thread(pr: &PullRequest, jira_projects: &[&str]) -> ThreadId {
-    pr.ticket
-        .as_ref()
-        .map(ThreadId::for_ticket)
-        .or_else(|| {
-            TicketKey::find_in(&pr.title, jira_projects)
-                .as_ref()
-                .map(ThreadId::for_ticket)
-        })
-        .unwrap_or_else(|| ThreadId::for_pull_request(&pr.repo, pr.number))
+fn write_ticket_id(buf: &mut String, key: &str) {
+    buf.clear();
+    buf.push_str("ticket:");
+    buf.push_str(key);
+}
+
+fn write_ticket_parts_id(buf: &mut String, project: &str, number: &str) {
+    buf.clear();
+    buf.push_str("ticket:");
+    for byte in project.bytes() {
+        buf.push(char::from(byte.to_ascii_uppercase()));
+    }
+    buf.push('-');
+    buf.push_str(number);
+}
+
+fn write_pull_request_id(buf: &mut String, pr: &PullRequest, jira_projects: &[&str]) {
+    if let Some(ticket) = &pr.ticket {
+        write_ticket_id(buf, ticket.as_str());
+    } else if let Some((project, number)) = TicketKey::find_in_parts(&pr.title, jira_projects) {
+        write_ticket_parts_id(buf, project, number);
+    } else {
+        buf.clear();
+        let _ = write!(buf, "pr:{}#{}", pr.repo, pr.number);
+    }
 }
 
 fn matching_pull_request<'a>(

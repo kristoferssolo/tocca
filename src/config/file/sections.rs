@@ -52,7 +52,7 @@ impl Jira {
         }
         if project_prefixes
             .iter()
-            .any(|prefix| TicketKey::parse(&format!("{prefix}-1")).is_none())
+            .any(|prefix| !TicketKey::is_valid_project(prefix))
         {
             checks.invalid(
                 "jira.project_prefixes",

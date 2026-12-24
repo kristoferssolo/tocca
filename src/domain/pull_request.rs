@@ -1,6 +1,7 @@
 use crate::domain::{Message, Person, TicketKey};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::ops::Not;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PrState {
@@ -40,6 +41,13 @@ pub enum Staging {
     Deployed,
 }
 
+impl Staging {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    const fn is_untracked(&self) -> bool {
+        matches!(self, Self::Untracked)
+    }
+}
+
 /// How the user relates to a pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PrRole {
@@ -77,13 +85,13 @@ pub struct PullRequest {
     pub reviewed_at: Option<Timestamp>,
     /// The user approved this pull request of someone else's, and the approval
     /// was not dismissed.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Not::not")]
     pub approved_by_me: bool,
     /// The ticket named in the branch or title, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<TicketKey>,
     pub updated_at: Timestamp,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_at: Option<Timestamp>,
     /// The branch the pull request merges from. Empty in snapshots saved
     /// before branch names were kept.
@@ -93,7 +101,7 @@ pub struct PullRequest {
     /// before branch names were kept.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_branch: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Staging::is_untracked")]
     pub staging: Staging,
 }
 

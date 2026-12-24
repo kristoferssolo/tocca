@@ -39,21 +39,6 @@ impl WorkflowConfig {
                 && !same_status(&ticket.status, &self.start_status)
                 && !same_status(&ticket.status, &self.review_status)
     }
-
-    /// Whether one of the user's tickets among `contexts` is neither done nor
-    /// past review
-    pub(super) fn has_unmoved_ticket(
-        &self,
-        contexts: &[&Context],
-        authored: &AuthoredPrSummary,
-    ) -> bool {
-        contexts.iter().any(|context| {
-            matches!(context, Context::Ticket(ticket)
-                if !ticket.not_mine
-                    && ticket.category != StatusCategory::Done
-                    && !self.is_past_review(ticket, authored))
-        })
-    }
 }
 
 /// Ignores case, as choosing a Jira transition does
@@ -67,19 +52,20 @@ fn same_status(a: &str, b: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct AuthoredPrSummary {
-    flags: u8,
+    flags: u16,
     pub(super) merged_at: Option<Timestamp>,
 }
 
 impl AuthoredPrSummary {
-    const ANY: u8 = 1 << 0;
-    const HAS_OPEN_PR: u8 = 1 << 1;
-    const HAS_OPEN_NON_DRAFT: u8 = 1 << 2;
-    const HAS_NON_MERGED: u8 = 1 << 3;
-    const HAS_UNFINISHED: u8 = 1 << 4;
-    const STAGING_PENDING: u8 = 1 << 5;
-    const STAGING_DEPLOYED: u8 = 1 << 6;
-    const HAS_MERGED: u8 = 1 << 7;
+    const ANY: u16 = 1 << 0;
+    const HAS_OPEN_PR: u16 = 1 << 1;
+    const HAS_OPEN_NON_DRAFT: u16 = 1 << 2;
+    const HAS_NON_MERGED: u16 = 1 << 3;
+    const HAS_UNFINISHED: u16 = 1 << 4;
+    const STAGING_PENDING: u16 = 1 << 5;
+    const STAGING_DEPLOYED: u16 = 1 << 6;
+    const HAS_MERGED: u16 = 1 << 7;
+    const HAS_DRAFT: u16 = 1 << 8;
 
     pub(super) fn of(contexts: &[&Context]) -> Self {
         let mut summary = Self::default();
@@ -93,8 +79,10 @@ impl AuthoredPrSummary {
             summary.flags |= Self::ANY;
             match pr.state {
                 PrState::Draft => {
-                    summary.flags |=
-                        Self::HAS_OPEN_PR | Self::HAS_NON_MERGED | Self::HAS_UNFINISHED;
+                    summary.flags |= Self::HAS_OPEN_PR
+                        | Self::HAS_DRAFT
+                        | Self::HAS_NON_MERGED
+                        | Self::HAS_UNFINISHED;
                 }
                 PrState::Open => {
                     summary.flags |= Self::HAS_OPEN_PR
@@ -125,7 +113,7 @@ impl AuthoredPrSummary {
         summary
     }
 
-    const fn has(&self, flag: u8) -> bool {
+    const fn has(&self, flag: u16) -> bool {
         (self.flags & flag) != 0
     }
 
@@ -139,6 +127,10 @@ impl AuthoredPrSummary {
 
     pub(super) const fn has_open_non_draft(&self) -> bool {
         self.has(Self::HAS_OPEN_NON_DRAFT)
+    }
+
+    pub(super) const fn has_draft(&self) -> bool {
+        self.has(Self::HAS_DRAFT)
     }
 
     pub(super) const fn any_merged(&self) -> bool {
@@ -236,9 +228,14 @@ pub(super) fn collect_thread_actions(
 /// none of it is shared, and the draft alone
 pub(super) fn ready_actions(
     contexts: &[&Context],
+    authored: &AuthoredPrSummary,
     ready_stacks: &StackActions<'_>,
     shared_for_review: &HashSet<ThreadId>,
+    key_buf: &mut String,
 ) -> Vec<Action> {
+    if !authored.has_draft() {
+        return Vec::new();
+    }
     let mut actions = Vec::new();
     for context in contexts {
         let Context::PullRequest(pr) = context else {
@@ -255,8 +252,7 @@ pub(super) fn ready_actions(
         actions.push(Action::MarkReady {
             repo: pr.repo.clone(),
             numbers: vec![pr.number],
-            share: !shared_for_review
-                .contains(&ThreadId::for_shared_pull_request(&pr.repo, pr.number)),
+            share: !is_shared(pr, shared_for_review, key_buf),
         });
     }
     actions
@@ -307,21 +303,23 @@ pub(super) fn ticket_step(
     }
 }
 
+fn is_shared(pr: &PullRequest, shared: &HashSet<ThreadId>, key_buf: &mut String) -> bool {
+    if shared.is_empty() {
+        return false;
+    }
+    key_buf.clear();
+    let _ = write!(key_buf, "pr:{}#{}", pr.repo, pr.number);
+    key_buf.make_ascii_lowercase();
+    shared.contains(key_buf.as_str())
+}
+
 fn share_for_review(
     pr: &PullRequest,
     shared: &HashSet<ThreadId>,
     key_buf: &mut String,
 ) -> Option<Action> {
-    if pr.state != PrState::Open {
+    if pr.state != PrState::Open || is_shared(pr, shared, key_buf) {
         return None;
-    }
-    if !shared.is_empty() {
-        key_buf.clear();
-        let _ = write!(key_buf, "pr:{}#{}", pr.repo, pr.number);
-        key_buf.make_ascii_lowercase();
-        if shared.contains(key_buf.as_str()) {
-            return None;
-        }
     }
     Some(Action::ShareForReview {
         repo: pr.repo.clone(),

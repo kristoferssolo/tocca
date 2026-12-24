@@ -33,10 +33,10 @@ impl Store {
         placement: &Placement,
         jira: &[Context],
     ) -> Result<()> {
-        let batch_json = serialize_snapshot(Source::Jira, jira)?;
+        let rows = serialize_snapshot(Source::Jira, jira)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         Self::set_placement_with(&mut *tx, context_key, placement).await?;
-        replace_contexts_in_tx(&mut tx, Source::Jira.as_str(), batch_json.as_deref()).await?;
+        replace_contexts_in_tx(&mut tx, Source::Jira.as_str(), &rows).await?;
         tx.commit().await?;
         Ok(())
     }

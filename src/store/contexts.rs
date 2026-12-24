@@ -2,30 +2,34 @@ use crate::{
     domain::Context,
     store::{Result, Source, Store, StoreError},
 };
-use serde::{Serialize, Serializer};
 use sqlx::{Sqlite, SqliteExecutor, Transaction};
-use std::io;
+use std::fmt::Write as _;
 
-#[derive(Serialize)]
-struct SnapshotEntry<'a> {
-    key: ContextKey<'a>,
-    context: &'a Context,
+pub(super) struct SerializedContext {
+    key: String,
+    payload: String,
 }
 
-struct ContextKey<'a>(&'a Context);
-
-impl Serialize for ContextKey<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        match self.0 {
-            Context::Ticket(ticket) => serializer.serialize_str(ticket.key.as_str()),
-            Context::PullRequest(pr) => {
-                serializer.collect_str(&format_args!("{}#{}", pr.repo, pr.number))
-            }
-            Context::Slack(thread) => {
-                serializer.collect_str(&format_args!("{}/{}", thread.channel_id, thread.thread_ts))
-            }
-            Context::Note(note) => serializer.serialize_str(&note.id.0),
+fn context_key(context: &Context) -> String {
+    match context {
+        Context::Ticket(ticket) => ticket.key.as_str().to_owned(),
+        Context::PullRequest(pr) => {
+            let mut key = String::with_capacity(pr.repo.len().saturating_add(10));
+            let _ = write!(key, "{}#{}", pr.repo, pr.number);
+            key
         }
+        Context::Slack(thread) => {
+            let mut key = String::with_capacity(
+                thread
+                    .channel_id
+                    .len()
+                    .saturating_add(1)
+                    .saturating_add(thread.thread_ts.len()),
+            );
+            let _ = write!(key, "{}/{}", thread.channel_id, thread.thread_ts);
+            key
+        }
+        Context::Note(note) => note.id.0.clone(),
     }
 }
 
@@ -43,13 +47,13 @@ impl Store {
     /// serialization fails, or if the database transaction fails (including
     /// duplicate context keys within the same snapshot).
     pub async fn replace_contexts(&self, source: Source, contexts: &[Context]) -> Result<()> {
-        let batch_json = serialize_snapshot(source, contexts)?;
+        let rows = serialize_snapshot(source, contexts)?;
         let source_name = source.as_str();
 
         // Acquire the WAL write lock up front so concurrent syncs wait on
         // busy_timeout instead of failing with SQLITE_BUSY_SNAPSHOT mid-write.
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        replace_contexts_in_tx(&mut tx, source_name, batch_json.as_deref()).await?;
+        replace_contexts_in_tx(&mut tx, source_name, &rows).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -61,14 +65,15 @@ impl Store {
     /// Returns an error if the query fails or a stored JSON payload cannot be
     /// deserialized.
     pub async fn load_contexts(&self) -> Result<Vec<Context>> {
-        Self::load_contexts_with(&self.pool).await
+        let payloads = Self::load_context_payloads_with(&self.pool).await?;
+        decode_payloads(&payloads)
     }
 
-    pub(super) async fn load_contexts_with<'e, E>(executor: E) -> Result<Vec<Context>>
+    pub(super) async fn load_context_payloads_with<'e, E>(executor: E) -> Result<Vec<String>>
     where
         E: SqliteExecutor<'e>,
     {
-        let payloads = sqlx::query_scalar!(
+        Ok(sqlx::query_scalar!(
             r#"
             SELECT
                 payload
@@ -77,9 +82,7 @@ impl Store {
             "#
         )
         .fetch_all(executor)
-        .await?;
-
-        decode_payloads(&payloads)
+        .await?)
     }
 
     /// Load all cached contexts for a single `source`
@@ -111,7 +114,7 @@ impl Store {
 pub(super) async fn replace_contexts_in_tx(
     tx: &mut Transaction<'_, Sqlite>,
     source_name: &str,
-    batch_json: Option<&str>,
+    rows: &[SerializedContext],
 ) -> Result<()> {
     sqlx::query!(
         r#"
@@ -125,20 +128,22 @@ pub(super) async fn replace_contexts_in_tx(
     .execute(&mut **tx)
     .await?;
 
-    if let Some(batch_json) = batch_json {
+    let (chunks, remainder) = rows.as_chunks::<16>();
+    for chunk in chunks {
+        insert_context_chunk(tx, source_name, chunk).await?;
+    }
+
+    for row in remainder {
         sqlx::query!(
             r#"
             INSERT INTO
                 cached_contexts (source, context_key, payload)
-            SELECT
-                ?1,
-                json_extract(value, '$.key'),
-                json_extract(value, '$.context')
-            FROM
-                json_each(?2)
+            VALUES
+                (?1, ?2, ?3)
             "#,
             source_name,
-            batch_json,
+            row.key,
+            row.payload,
         )
         .execute(&mut **tx)
         .await?;
@@ -147,25 +152,102 @@ pub(super) async fn replace_contexts_in_tx(
     Ok(())
 }
 
-pub(super) fn serialize_snapshot(source: Source, contexts: &[Context]) -> Result<Option<String>> {
-    if contexts.is_empty() {
-        return Ok(None);
-    }
+async fn insert_context_chunk(
+    tx: &mut Transaction<'_, Sqlite>,
+    source_name: &str,
+    [
+        r0,
+        r1,
+        r2,
+        r3,
+        r4,
+        r5,
+        r6,
+        r7,
+        r8,
+        r9,
+        r10,
+        r11,
+        r12,
+        r13,
+        r14,
+        r15,
+    ]: &[SerializedContext; 16],
+) -> Result<()> {
+    sqlx::query!(
+        r#"
+        INSERT INTO
+            cached_contexts (source, context_key, payload)
+        VALUES
+            (?1, ?2, ?3),
+            (?1, ?4, ?5),
+            (?1, ?6, ?7),
+            (?1, ?8, ?9),
+            (?1, ?10, ?11),
+            (?1, ?12, ?13),
+            (?1, ?14, ?15),
+            (?1, ?16, ?17),
+            (?1, ?18, ?19),
+            (?1, ?20, ?21),
+            (?1, ?22, ?23),
+            (?1, ?24, ?25),
+            (?1, ?26, ?27),
+            (?1, ?28, ?29),
+            (?1, ?30, ?31),
+            (?1, ?32, ?33)
+        "#,
+        source_name,
+        r0.key,
+        r0.payload,
+        r1.key,
+        r1.payload,
+        r2.key,
+        r2.payload,
+        r3.key,
+        r3.payload,
+        r4.key,
+        r4.payload,
+        r5.key,
+        r5.payload,
+        r6.key,
+        r6.payload,
+        r7.key,
+        r7.payload,
+        r8.key,
+        r8.payload,
+        r9.key,
+        r9.payload,
+        r10.key,
+        r10.payload,
+        r11.key,
+        r11.payload,
+        r12.key,
+        r12.payload,
+        r13.key,
+        r13.payload,
+        r14.key,
+        r14.payload,
+        r15.key,
+        r15.payload,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
 
-    let mut entries = Vec::with_capacity(contexts.len());
+pub(super) fn serialize_snapshot(
+    source: Source,
+    contexts: &[Context],
+) -> Result<Vec<SerializedContext>> {
+    let mut rows = Vec::with_capacity(contexts.len());
     for context in contexts {
         validate_context_source(source, context)?;
-        entries.push(SnapshotEntry {
-            key: ContextKey(context),
-            context,
+        rows.push(SerializedContext {
+            key: context_key(context),
+            payload: serde_json::to_string(context)?,
         });
     }
-
-    let mut buf = Vec::with_capacity(contexts.len().saturating_mul(256));
-    serde_json::to_writer(&mut buf, &entries)?;
-    let json = String::from_utf8(buf)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(Some(json))
+    Ok(rows)
 }
 
 fn validate_context_source(expected: Source, context: &Context) -> Result<()> {
@@ -191,7 +273,7 @@ fn validate_context_source(expected: Source, context: &Context) -> Result<()> {
     Ok(())
 }
 
-fn decode_payloads(payloads: &[String]) -> Result<Vec<Context>> {
+pub(super) fn decode_payloads(payloads: &[String]) -> Result<Vec<Context>> {
     let mut contexts = Vec::with_capacity(payloads.len());
     for payload in payloads {
         contexts.push(serde_json::from_str(payload)?);
@@ -263,14 +345,20 @@ mod tests {
 
     #[test]
     fn decodes_pull_requests_cached_before_staging_tracking() {
-        let current = pull_request("acme/api", 7, "Cache");
-        let mut payload = assert_ok!(serde_json::to_value(&current));
+        let Context::PullRequest(mut current) = pull_request("acme/api", 7, "Cache") else {
+            panic!("expected a pull request");
+        };
+        current.merged_at = Some(ts("2026-04-08T10:05:00Z"));
+        current.staging = crate::domain::Staging::Deployed;
+        let mut payload = assert_ok!(serde_json::to_value(Context::PullRequest(current.clone())));
         let fields = assert_some!(payload["PullRequest"].as_object_mut());
         assert_some!(fields.remove("merged_at"));
         assert_some!(fields.remove("staging"));
 
         let decoded = assert_ok!(decode_payloads(&[payload.to_string()]));
-        assert_eq!(decoded, [current]);
+        current.merged_at = None;
+        current.staging = crate::domain::Staging::Untracked;
+        assert_eq!(decoded, [Context::PullRequest(current)]);
     }
 
     #[test]

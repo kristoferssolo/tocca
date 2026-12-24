@@ -11,7 +11,6 @@ use crate::{
     },
 };
 use std::{future::Future, sync::Arc};
-use tokio::time;
 
 impl SyncService {
     /// The issue link types the Jira site has
@@ -81,16 +80,7 @@ impl SyncService {
         &self,
         call: impl Future<Output = std::result::Result<T, SourceError>>,
     ) -> Result<T> {
-        let timeout = self.inner.source_timeout;
-        let error = match time::timeout(timeout, call).await {
-            Ok(Ok(value)) => return Ok(value),
-            Ok(Err(error)) => error,
-            Err(_) => SourceError::timeout(Source::Jira, timeout),
-        };
-        Err(SyncError::ActionFailed {
-            source: Source::Jira,
-            error,
-        })
+        self.call_source(Source::Jira, call).await
     }
 }
 

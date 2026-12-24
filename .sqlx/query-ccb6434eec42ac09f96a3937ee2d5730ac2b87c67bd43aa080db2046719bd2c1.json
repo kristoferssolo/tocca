@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO\n                cached_contexts (source, context_key, payload)\n            VALUES\n                (?1, ?2, ?3)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "ccb6434eec42ac09f96a3937ee2d5730ac2b87c67bd43aa080db2046719bd2c1"
+}

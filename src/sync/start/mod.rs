@@ -14,7 +14,7 @@ use crate::{
     store::Source,
     sync::{
         SyncService,
-        error::{Result, SourceError, SyncError},
+        error::{Result, SyncError},
         start::moves::{SeenMove, returned_at, tickets_to_start},
         state::InboxSnapshot,
     },
@@ -24,7 +24,6 @@ use std::{
     collections::HashMap,
     sync::{Arc, MutexGuard, PoisonError},
 };
-use tokio::time;
 
 impl SyncService {
     /// Sets the status of the context with `context_key` by hand, or with
@@ -334,24 +333,22 @@ impl SyncService {
             .as_ref()
             .map(Arc::clone)
             .ok_or(SyncError::SourceNotConfigured(Source::Jira))?;
-        let timeout = self.inner.source_timeout;
         // Recorded first, as a poll may fetch the moved ticket before it returns
         self.ticket_moves().begin(key.clone());
-        let error =
-            match time::timeout(timeout, transitioner.transition_ticket(key, to_status)).await {
-                Ok(Ok(())) => {
-                    let finished_at = (self.inner.clock)();
-                    self.ticket_moves().finish(key, finished_at);
-                    return Ok(());
-                }
-                Ok(Err(error)) => error,
-                Err(_) => SourceError::timeout(Source::Jira, timeout),
-            };
-        self.ticket_moves().abandon(key);
-        Err(SyncError::ActionFailed {
-            source: Source::Jira,
-            error,
-        })
+        match self
+            .call_jira(transitioner.transition_ticket(key, to_status))
+            .await
+        {
+            Ok(()) => {
+                let finished_at = (self.inner.clock)();
+                self.ticket_moves().finish(key, finished_at);
+                Ok(())
+            }
+            Err(error) => {
+                self.ticket_moves().abandon(key);
+                Err(error)
+            }
+        }
     }
 
     fn ticket_moves(&self) -> MutexGuard<'_, TicketMoves> {
@@ -371,7 +368,7 @@ mod tests {
         },
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, SourceFetch, TicketTransitioner},
+        sync::{ContextSource, SourceError, SourceFetch, TicketTransitioner},
     };
     use claims::{assert_err, assert_matches, assert_ok, assert_some};
     use rstest::rstest;
