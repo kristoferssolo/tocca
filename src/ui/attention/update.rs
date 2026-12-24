@@ -29,16 +29,26 @@ const FOCUS_IF_LOST_SCRIPT: &str = "const [kind, gone, next] = await dioxus.recv
 
 impl AppState {
     /// Applies an inbox update and keeps the selection in place around it.
-    /// What the user finished hands over to what comes next, with the
+    /// A step or item that is over hands over to what comes next, with the
     /// keyboard focus if it was there.
     pub fn on_inbox_update(self, apply: impl FnOnce()) {
         if !self.attends_now() {
             apply();
+            self.forget_removed_item();
             return;
         }
         match self.opened_thread() {
             Some(opened) => self.update_around_item(&opened, apply),
             None => self.update_around_step(apply),
+        }
+    }
+
+    /// Without this, an item that left the inbox while another section was on
+    /// show would leave the main pane empty.
+    fn forget_removed_item(self) {
+        let mut opened = self.attention.opened;
+        if opened.peek().is_some() && self.opened_thread().is_none() {
+            opened.set(None);
         }
     }
 
@@ -137,6 +147,7 @@ mod tests {
         ui::{
             attention::tests::{ELZA, HOLDS},
             tests::{Screen, fixture_threads},
+            view::Section,
         },
     };
     use claims::{assert_none, assert_some, assert_some_eq};
@@ -241,6 +252,21 @@ mod tests {
         screen.sync(fixture_threads());
         assert_eq!(screen.active(), Some(holds));
         assert_some!(screen.selected());
+    }
+
+    #[test]
+    fn an_item_removed_behind_another_section_gives_way_to_a_step() {
+        let mut screen = Screen::start(fixture_threads());
+        let holds = screen.id(HOLDS);
+        screen.after(|state| state.open_whole(&holds));
+        screen.after(|state| state.show(Section::MyPrs));
+        let mut threads = fixture_threads();
+        threads.retain(|thread| thread.title != HOLDS);
+        screen.sync(threads);
+
+        screen.after(|state| state.show(Section::Attention));
+        assert_some!(screen.selected());
+        assert_some!(screen.active());
     }
 
     #[test]

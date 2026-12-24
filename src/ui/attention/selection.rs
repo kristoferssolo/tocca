@@ -27,8 +27,10 @@ pub fn step_id(id: &str) -> String {
     format!("step-{id}")
 }
 
-/// The steps the user finished on the item they are on, so its list shows
-/// what they got through until they move to another item.
+/// The steps that ended while the user is on their item, so its list shows
+/// what is behind them until they move to another item. Replies are written in
+/// Slack, GitHub, or Jira, so a step leaving the inbox is what tells that it
+/// is over, whoever ended it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Finished {
     item: Option<ThreadId>,
@@ -90,8 +92,8 @@ impl AttentionState {
             .cloned()
     }
 
-    /// The steps of item `id` the user finished while on it, as their ids and
-    /// labels. One that came back, as after Undo, is not finished.
+    /// The steps of item `id` that ended while the user is on it, as their ids
+    /// and labels. One that came back, as after Undo, is not finished.
     pub fn finished(self, id: &ThreadId) -> Vec<(String, String)> {
         let finished = self.finished.read();
         if finished.item.as_ref() != Some(id) {
