@@ -2,10 +2,19 @@ name: Package
 on:
   # release.yml publishes what this builds
   workflow_call:
-  # A tag cannot be fixed once pushed, so changes to the packaging are built in
-  # the pull request
+  # Test packaging changes on a branch, one platform at a time if needed
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to package
+        type: choice
+        options: [all, linux, macos, windows]
+        default: all
+  # A tag cannot be fixed once pushed, so changes to the packaging are built when
+  # the pull request opens. Later pushes need a manual run.
   pull_request:
     branches: [main]
+    types: [opened, reopened, ready_for_review]
     paths:
       - .github/workflows/package.yml
       - .github/workflows/release.yml
@@ -19,8 +28,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: package-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: package-${{ github.ref }}-${{ inputs.platform || 'all' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 env:
   CARGO_TERM_COLOR: always
   SQLX_OFFLINE: "true"
@@ -30,20 +39,14 @@ defaults:
 jobs:
   package:
     name: package-${{ matrix.platform }}
-    runs-on: ${{ matrix.os }}
+    # The oldest Linux image that runs the prebuilt dx, because the binary needs
+    # at least its glibc, 2.39. Dioxus.toml and the README name that version.
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","macos":"macos-15","windows":"windows-2025"}')[matrix.platform] }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The oldest image that runs the prebuilt dx, because the binary needs
-          # at least its glibc, 2.39. Dioxus.toml and the README name that version.
-          - platform: linux
-            os: ubuntu-24.04
-          - platform: macos
-            os: macos-15
-          - platform: windows
-            os: windows-2025
+        platform: ${{ fromJSON((inputs.platform || 'all') == 'all' && '["linux","macos","windows"]' || format('["{0}"]', inputs.platform)) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

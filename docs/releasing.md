@@ -18,9 +18,16 @@ Preview unreleased notes with `git cliff --unreleased`.
 
 The Package workflow runs `just package` on each platform, then installs and
 starts the result. The release is created only when all of them pass. It also
-runs on pull requests that change the packaging or dependencies, so a version
-bump is packaged before it is tagged. Those packages are attached to the
+runs when a pull request that changes the packaging or dependencies opens, so a
+version bump is packaged before it is tagged. Those packages are attached to the
 workflow run.
+
+Later pushes to the pull request do not run it again. If they touch the
+packaging, run it by hand before merging, for one platform or `all`:
+
+```sh
+gh workflow run package.yml --ref "$(git branch --show-current)" -f platform=linux
+```
 
 | Platform              | Packages                                                       |
 | --------------------- | -------------------------------------------------------------- |
