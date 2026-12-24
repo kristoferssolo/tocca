@@ -32,6 +32,9 @@ const MAX_CACHE_BYTES: u64 = 200 * 1024 * 1024;
 /// How long the cache keeps a file at most
 const MAX_CACHE_AGE: Duration = Duration::from_hours(30 * 24);
 
+/// How long a `.partial` file is spared before `prune` drops it as abandoned
+const STALE_PARTIAL_AGE: Duration = Duration::from_mins(5);
+
 /// Numbers the cache's writes, to name their temporary files
 static WRITES: AtomicU64 = AtomicU64::new(0);
 
@@ -174,13 +177,11 @@ impl DiskCache {
 
     async fn prune(&self) -> io::Result<()> {
         let now = SystemTime::now();
+        let partial_ttl = self.max_age.min(STALE_PARTIAL_AGE);
         let mut kept = Vec::new();
         let mut entries = fs::read_dir(&self.dir).await?;
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
-            if path.extension() == Some(OsStr::new("partial")) {
-                continue;
-            }
             // A concurrent write may rename or drop a file mid-scan
             let Ok(metadata) = entry.metadata().await else {
                 continue;
@@ -192,6 +193,12 @@ impl DiskCache {
                 continue;
             }
             let age = now.duration_since(modified).unwrap_or_default();
+            if path.extension() == Some(OsStr::new("partial")) {
+                if age > partial_ttl {
+                    remove(&path).await;
+                }
+                continue;
+            }
             if age > self.max_age {
                 remove(&path).await;
             } else {
@@ -319,6 +326,28 @@ mod tests {
             .collect::<Vec<_>>();
         left.sort();
         assert_eq!(left, ["3", "4"]);
+    }
+
+    #[tokio::test]
+    async fn pruning_drops_stale_partials_and_spares_fresh_ones() {
+        let dir = assert_ok!(tempdir());
+        let cache = DiskCache {
+            dir: dir.path().to_path_buf(),
+            max_bytes: 1024,
+            max_age: Duration::from_hours(24),
+        };
+        let now = SystemTime::now();
+        let stale = dir.path().join("1.1-0.partial");
+        let fresh = dir.path().join("2.1-1.partial");
+        assert_ok!(std::fs::write(&stale, b"stale"));
+        assert_ok!(std::fs::write(&fresh, b"fresh"));
+        let stale_file = assert_ok!(File::options().write(true).open(&stale));
+        assert_ok!(stale_file.set_modified(assert_some!(now.checked_sub(Duration::from_mins(10)))));
+
+        assert_ok!(cache.prune().await);
+
+        assert!(!stale.exists());
+        assert!(fresh.exists());
     }
 
     #[test]
