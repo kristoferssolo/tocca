@@ -9,7 +9,7 @@ mod right;
 mod work;
 
 pub use crate::ui::sidebars::{
-    left::{Navigator, SEARCH_FIELD_ID, SettingsButton, StandupButton},
+    left::{LISTS_ID, Navigator, SEARCH_FIELD_ID, SettingsButton, StandupButton},
     right::Rail,
 };
 use crate::ui::{
@@ -188,12 +188,15 @@ fn Panel(side: Side, label: String, heading: Element, children: Element) -> Elem
 }
 
 /// What folds away under a heading or an item. It stays mounted while folded,
-/// so that it can slide open and closed; CSS keeps it from the keyboard and
-/// assistive technology then. `data-open` would mark it as an open menu.
+/// so that it can slide open and closed, but is inert as soon as it closes.
+/// `data-open` would mark it as an open menu.
 #[component]
 fn Fold(open: bool, children: Element) -> Element {
     rsx! {
-        div { class: "fold", "data-unfolded": open.then_some(""),
+        div {
+            class: "fold",
+            "data-unfolded": open.then_some(""),
+            "inert": (!open).then_some("true"),
             div { {children} }
         }
     }

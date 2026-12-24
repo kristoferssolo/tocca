@@ -143,6 +143,7 @@ fn MoveRow(item: Item, age: String) -> Element {
             "data-shown": shown.then_some(""),
             RowBar {
                 thread: Arc::clone(&item.thread),
+                unfolded: true,
                 shown,
                 tint,
                 glyph,
@@ -179,7 +180,7 @@ fn MoveRow(item: Item, age: String) -> Element {
 }
 
 /// A step of an item, which has its id only while the item is `shown`: the
-/// scripts that focus a step wait for the id, and a folded step takes no focus.
+/// scripts that focus a row wait for its id, and a folded one takes no focus.
 #[component]
 fn StepRow(step: Request, shown: bool, current: bool, age: String) -> Element {
     let state = use_context::<AppState>();
@@ -243,10 +244,12 @@ fn use_shown(id: &ThreadId) -> bool {
 }
 
 /// An item's line: its title, with `aside` at the end until hovering or
-/// focusing the line swaps it for the ways to put the item away.
+/// focusing the line swaps it for the ways to put the item away. It has its id
+/// only while `unfolded`, as [`StepRow`] does.
 #[component]
 fn RowBar(
     thread: Arc<Thread>,
+    unfolded: bool,
     shown: bool,
     tint: &'static str,
     glyph: Glyph,
@@ -261,7 +264,7 @@ fn RowBar(
         div { class: "side-bar",
             button {
                 r#type: "button",
-                id: row_id(&id),
+                id: unfolded.then(|| row_id(&id)),
                 class: "side-hit",
                 class: if dim { "side-dim" },
                 aria_current: shown.then_some("true"),
@@ -380,6 +383,7 @@ fn ShelfSection(shelf: Shelf) -> Element {
                     for thread in threads.iter().take(limit) {
                         ShelfRow {
                             key: "{thread.id}",
+                            unfolded: open,
                             aside: shelf_aside(thread, shelf, now, &zone),
                             thread: Arc::clone(thread),
                         }
@@ -411,7 +415,7 @@ fn shelf_aside(thread: &Thread, shelf: Shelf, now: Timestamp, zone: &TimeZone) -
 }
 
 #[component]
-fn ShelfRow(thread: Arc<Thread>, aside: String) -> Element {
+fn ShelfRow(thread: Arc<Thread>, unfolded: bool, aside: String) -> Element {
     let shown = use_shown(&thread.id);
     let (tint, glyph) = thread_icon(&thread).map_or(("text-muted", Glyph::List), |icon| {
         (icon.app_class(), icon.into())
@@ -423,6 +427,7 @@ fn ShelfRow(thread: Arc<Thread>, aside: String) -> Element {
             "data-shown": shown.then_some(""),
             RowBar {
                 thread: Arc::clone(&thread),
+                unfolded,
                 shown,
                 tint,
                 glyph,

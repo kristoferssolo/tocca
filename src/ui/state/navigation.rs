@@ -7,6 +7,7 @@ use crate::{
         attention::selection::row_id,
         navigator::{self, RailView, Side},
         reveal, save_storage, shortcuts,
+        sidebars::LISTS_ID,
         state::{AppState, Menu},
         view::{SearchQuery, Section, Shelf},
     },
@@ -191,7 +192,7 @@ impl AppState {
     }
 
     /// Unfolds or folds the other lists in the left sidebar and remembers it,
-    /// once the sidebars load.
+    /// once the sidebars load. Unfolded lists scroll into view.
     pub(in crate::ui) fn toggle_lists(mut self) {
         let Some(mut panels) = *self.panels.peek() else {
             return;
@@ -199,6 +200,9 @@ impl AppState {
         panels.lists = !panels.lists;
         self.panels.set(Some(panels));
         save_storage(PANELS_KEY, panels);
+        if panels.lists {
+            reveal(LISTS_ID.to_owned());
+        }
     }
 
     /// Opens the sidebar `side` over the outline in a narrow window, or

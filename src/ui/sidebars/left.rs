@@ -24,6 +24,9 @@ use std::sync::Arc;
 /// The navigator's search field
 pub const SEARCH_FIELD_ID: &str = "navigator-search";
 
+/// The section that folds the other lists
+pub const LISTS_ID: &str = "navigator-lists";
+
 /// Takes the keyboard focus off the field with the id it receives
 const BLUR_SCRIPT: &str =
     "const id = await dioxus.recv(); document.getElementById(id)?.blur(); return true;";
@@ -109,7 +112,7 @@ fn Lists() -> Element {
     let searching = use_memo(move || state.active_query.read().is_some())();
     let section = (state.section)();
     rsx! {
-        section { aria_label: "Lists",
+        section { id: LISTS_ID, aria_label: "Lists",
             h2 {
                 button {
                     r#type: "button",

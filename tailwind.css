@@ -831,6 +831,10 @@
       top: 100%;
       right: 0;
     }
+    /* The menu hangs within the fold here, which would clip it. */
+    .fold:has([data-open]) > div {
+      overflow: visible;
+    }
   }
   .snooze-item {
     display: flex;
