@@ -1,4 +1,5 @@
 use crate::mrkdwn::{Span, Style, unescape};
+use std::ops::Range;
 
 pub(super) fn spans(line: &str) -> Vec<Span> {
     let mut out = Vec::new();
@@ -10,14 +11,32 @@ fn inline(text: &str, style: Style, out: &mut Vec<Span>) {
     let mut plain_start = 0;
     let mut pos = 0;
     let mut previous = None;
+    let mut next_url = bare_url(text, 0);
     let mut no_backtick = false;
     let mut no_gt = false;
     let mut no_bold = false;
     let mut no_italic = false;
     let mut no_strike = false;
-    while let Some(rest) = text.get(pos..) {
+    loop {
+        if next_url.as_ref().is_some_and(|url| url.start < pos) {
+            next_url = bare_url(text, pos);
+        }
+        let until = next_url.as_ref().map_or(text.len(), |url| url.start);
+        let rest = text.get(pos..until).unwrap_or_default();
         let Some(offset) = rest.find(['`', '<', '*', '_', '~']) else {
-            break;
+            let Some(range) = next_url.clone() else {
+                break;
+            };
+            flush_slice(text, plain_start..range.start, style, out);
+            pos = range.end;
+            plain_start = pos;
+            let url = text.get(range).unwrap_or_default();
+            previous = url.chars().next_back();
+            out.push(Span::Link {
+                label: unescape(url),
+                url: unescape(url),
+            });
+            continue;
         };
         if offset > 0 {
             previous = rest
@@ -31,44 +50,31 @@ fn inline(text: &str, style: Style, out: &mut Vec<Span>) {
         let after_pos = marker_pos.saturating_add(current.len_utf8());
         let after = text.get(after_pos..).unwrap_or_default();
         match current {
-            '`' if !no_backtick => {
-                if let Some(end) = after.find('`') {
-                    if end > 0
-                        && let Some((inside, _)) = enclosed(after, end)
-                    {
-                        flush_slice(
-                            text.get(plain_start..marker_pos).unwrap_or_default(),
-                            style,
-                            out,
-                        );
-                        out.push(Span::Code(unescape(inside)));
-                        pos = after_pos.saturating_add(end).saturating_add(1);
-                        plain_start = pos;
-                        previous = Some(current);
-                        continue;
-                    }
+            '`' | '<' => {
+                let (close, exhausted) = if current == '`' {
+                    ('`', &mut no_backtick)
                 } else {
-                    no_backtick = true;
-                }
-            }
-            '<' if !no_gt => {
-                if let Some(end) = after.find('>') {
-                    if let Some((inside, _)) = enclosed(after, end)
-                        && let Some(span) = reference(inside)
-                    {
-                        flush_slice(
-                            text.get(plain_start..marker_pos).unwrap_or_default(),
-                            style,
-                            out,
-                        );
-                        out.push(span);
-                        pos = after_pos.saturating_add(end).saturating_add(1);
-                        plain_start = pos;
-                        previous = Some(current);
-                        continue;
+                    ('>', &mut no_gt)
+                };
+                if !*exhausted {
+                    if let Some(end) = after.find(close) {
+                        if let Some((inside, _)) = enclosed(after, end)
+                            && let Some(span) = if current == '`' {
+                                (!inside.is_empty()).then(|| Span::Code(unescape(inside)))
+                            } else {
+                                reference(inside)
+                            }
+                        {
+                            flush_slice(text, plain_start..marker_pos, style, out);
+                            out.push(span);
+                            pos = after_pos.saturating_add(end).saturating_add(1);
+                            plain_start = pos;
+                            previous = Some(current);
+                            continue;
+                        }
+                    } else {
+                        *exhausted = true;
                     }
-                } else {
-                    no_gt = true;
                 }
             }
             '*' | '_' | '~' if previous.is_none_or(|before: char| !before.is_alphanumeric()) => {
@@ -80,11 +86,7 @@ fn inline(text: &str, style: Style, out: &mut Vec<Span>) {
                 if !*exhausted {
                     if let Some(end) = closing(after, current) {
                         if let Some((inside, _)) = enclosed(after, end) {
-                            flush_slice(
-                                text.get(plain_start..marker_pos).unwrap_or_default(),
-                                style,
-                                out,
-                            );
+                            flush_slice(text, plain_start..marker_pos, style, out);
                             inline(inside, styled(style, current), out);
                             pos = after_pos.saturating_add(end).saturating_add(1);
                             plain_start = pos;
@@ -101,7 +103,61 @@ fn inline(text: &str, style: Style, out: &mut Vec<Span>) {
         previous = Some(current);
         pos = after_pos;
     }
-    flush_slice(text.get(plain_start..).unwrap_or_default(), style, out);
+    flush_slice(text, plain_start..text.len(), style, out);
+}
+
+/// Where the first web address written without `<...>` at or after `from` is,
+/// without the punctuation of the sentence around it.
+fn bare_url(text: &str, from: usize) -> Option<Range<usize>> {
+    text.get(from..)?
+        .match_indices("http")
+        .find_map(|(offset, _)| {
+            let start = from.saturating_add(offset);
+            let (before, candidate) = text.split_at_checked(start)?;
+            if before.ends_with(char::is_alphanumeric) {
+                return None;
+            }
+            let scheme = ["https://", "http://"]
+                .into_iter()
+                .find(|scheme| candidate.starts_with(scheme))?;
+            let end = candidate
+                .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '`' | '"'))
+                .unwrap_or(candidate.len());
+            let mut url = candidate.get(..end)?;
+            for escape in ["&lt;", "&gt;"] {
+                url = url.split_once(escape).map_or(url, |(url, _)| url);
+            }
+            let url = trim_url(url);
+            url.strip_prefix(scheme)?
+                .starts_with(char::is_alphanumeric)
+                .then(|| start..start.saturating_add(url.len()))
+        })
+}
+
+/// `url` without trailing punctuation or a bracket that opened before it
+fn trim_url(mut url: &str) -> &str {
+    loop {
+        let trimmed = url
+            .strip_suffix("&amp;")
+            .unwrap_or(url)
+            .trim_end_matches(['.', ',', ':', '!', '?', '\'', '’', '”', '*', '_', '~']);
+        // The `;` of an escape goes with the escape above
+        let trimmed = match trimmed.strip_suffix(';') {
+            Some(rest) if !trimmed.ends_with("&amp;") => rest,
+            _ => trimmed,
+        };
+        let trimmed = [('(', ')'), ('[', ']'), ('{', '}')]
+            .into_iter()
+            .find_map(|(open, close)| {
+                let rest = trimmed.strip_suffix(close)?;
+                (trimmed.matches(close).count() > trimmed.matches(open).count()).then_some(rest)
+            })
+            .unwrap_or(trimmed);
+        if trimmed.len() == url.len() {
+            return url;
+        }
+        url = trimmed;
+    }
 }
 
 /// Splits `text` around the one-byte closing marker at `end`.
@@ -182,7 +238,9 @@ fn reference(inner: &str) -> Option<Span> {
     matches!(special, "here" | "channel" | "everyone").then(|| text(format!("@{special}")))
 }
 
-fn flush_slice(pending: &str, style: Style, out: &mut Vec<Span>) {
+/// Adds the part of `text` in `range`, if any, as a span in `style`
+fn flush_slice(text: &str, range: Range<usize>, style: Style, out: &mut Vec<Span>) {
+    let pending = text.get(range).unwrap_or_default();
     if pending.is_empty() {
         return;
     }
