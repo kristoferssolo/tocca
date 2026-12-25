@@ -124,8 +124,9 @@ fn bare_url(text: &str, from: usize) -> Option<Range<usize>> {
                 .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '`' | '"'))
                 .unwrap_or(candidate.len());
             let mut url = candidate.get(..end)?;
-            for escape in ["&lt;", "&gt;"] {
-                url = url.split_once(escape).map_or(url, |(url, _)| url);
+            // A comma right before another address separates the two
+            for stop in ["&lt;", "&gt;", ",https://", ",http://"] {
+                url = url.split_once(stop).map_or(url, |(url, _)| url);
             }
             let url = trim_url(url);
             url.strip_prefix(scheme)?
@@ -140,7 +141,7 @@ fn trim_url(mut url: &str) -> &str {
         let trimmed = url
             .strip_suffix("&amp;")
             .unwrap_or(url)
-            .trim_end_matches(['.', ',', ':', '!', '?', '\'', '’', '”', '*', '_', '~']);
+            .trim_end_matches(['.', ',', ':', '!', '?', '\'', '’', '”']);
         // The `;` of an escape goes with the escape above
         let trimmed = match trimmed.strip_suffix(';') {
             Some(rest) if !trimmed.ends_with("&amp;") => rest,

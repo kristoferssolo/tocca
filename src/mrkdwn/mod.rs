@@ -548,6 +548,8 @@ mod tests {
     #[case::parentheses("(", "https://x.test/a", ").")]
     #[case::own_parentheses("", "https://x.test/a_(b)", "")]
     #[case::markers_inside("", "https://x.test/_a_/*b*/c", " now")]
+    #[case::marker_at_the_end("", "https://x.test/a_", " now")]
+    #[case::address_inside("", "https://x.test/?to=https://y.test", "")]
     #[case::unpaired_marker_before("5 * 3 ", "http://x.test", "")]
     #[case::query("", "https://x.test/?a=1&amp;b=2", "; next")]
     #[case::escaped_brackets("&lt;", "https://x.test/a", "&gt;")]
@@ -559,6 +561,22 @@ mod tests {
         let mut expected = vec![text(&unescape(before)), link, text(&unescape(after))];
         expected.retain(|span| *span != text(""));
         assert_eq!(spans(&format!("{before}{url}{after}")), expected);
+    }
+
+    #[test]
+    fn a_comma_alone_separates_bare_urls_in_bold() {
+        let link = |url: &str| Span::Link {
+            label: url.to_owned(),
+            url: url.to_owned(),
+        };
+        assert_eq!(
+            spans("*https://x.test/a,https://y.test/b*"),
+            [
+                link("https://x.test/a"),
+                bold(","),
+                link("https://y.test/b")
+            ]
+        );
     }
 
     #[rstest]
