@@ -109,8 +109,17 @@ build:
 
 # Bundle the release app for the current platform
 [group("build")]
-bundle:
+bundle: licenses
     dx bundle --release
+
+# `--frozen` reads the licenses from the fetched crates alone, so the result does
+# not depend on a web service.
+# Collect the licenses of the crates in the released app
+[group("build")]
+licenses:
+    mkdir -p target/licenses
+    cargo fetch --locked
+    cargo about generate --frozen --fail --features static-openssl --output-file target/licenses/CRATE-LICENSES.txt about.hbs
 
 # The release workflow uploads what `just package` leaves here. The names have
 # no version, so links to the latest release keep working.
@@ -119,7 +128,7 @@ package_dir := "target/package"
 # Package the release app as published: a disk image
 [macos]
 [group("build")]
-package:
+package: licenses
     rm -rf {{ package_dir }}
     dx bundle --release --locked --package-types dmg --out-dir {{ package_dir }}/bundle
     mv {{ package_dir }}/bundle/*.dmg {{ package_dir }}/tocca-macos-arm64.dmg
@@ -130,7 +139,7 @@ package:
 # Package the release app as published: a .deb, and an archive for other distributions
 [linux]
 [group("build")]
-package:
+package: licenses
     #!/usr/bin/env bash
     set -euo pipefail
     out={{ package_dir }}
@@ -149,7 +158,7 @@ package:
 # Package the release app as published: an installer
 [windows]
 [group("build")]
-package:
+package: licenses
     rm -rf {{ package_dir }}
     dx bundle --release --locked --package-types nsis --out-dir {{ package_dir }}/bundle
     mv {{ package_dir }}/bundle/*-setup.exe {{ package_dir }}/tocca-windows-x64-setup.exe
@@ -160,7 +169,7 @@ install_dir := env("TOCCA_INSTALL_DIR", "/Applications")
 # Bundle the release app and install it, replacing an earlier copy
 [macos]
 [group("build")]
-install:
+install: licenses
     #!/usr/bin/env bash
     set -euo pipefail
     out_dir=target/install

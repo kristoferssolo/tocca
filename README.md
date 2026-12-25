@@ -108,3 +108,13 @@ immediately in webview storage, not `config.toml`.
 - [Architecture](docs/architecture.md) (desktop runtime, features, attachment cache)
 - [Development](docs/development.md) (`just` recipes, Tailwind CSS, debug overrides)
 - [Releasing](docs/releasing.md) (version bumps, tags, packages, GitHub releases)
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Code, icons, and styles from other
+projects are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.

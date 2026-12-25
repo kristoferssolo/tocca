@@ -10,6 +10,8 @@ cargo-nextest = "0.9.152"
 # Writes release notes and CHANGELOG.md from the commit history
 git-cliff = "2.14.2"
 "cargo:bacon" = "3.26.0"
+# Lists the licenses of the crates in the released app
+"cargo:cargo-about" = "0.9.3"
 "cargo:cargo-audit" = "0.23.0"
 # `dx`: serves, builds, and bundles the app, and formats `rsx!` markup
 "cargo:dioxus-cli" = "0.7.10"

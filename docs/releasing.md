@@ -22,6 +22,11 @@ runs on pull requests that change the packaging or dependencies, so a version
 bump is packaged before it is tagged. Those packages are attached to the
 workflow run.
 
+Each package carries `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.txt`,
+and the crate licenses that `just licenses` collects. A crate under a license
+missing from `about.toml` fails the build. Add copied code, icons, and bundled
+libraries to `THIRD-PARTY-NOTICES.txt` by hand.
+
 | Platform              | Packages                                                       |
 | --------------------- | -------------------------------------------------------------- |
 | macOS (Apple silicon) | `tocca-macos-arm64.dmg`                                        |

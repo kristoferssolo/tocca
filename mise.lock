@@ -234,6 +234,11 @@ version = "3.26.0"
 backend = "cargo:bacon"
 specifiers = ["3.26.0"]
 
+[[tools."cargo:cargo-about"]]
+version = "0.9.3"
+backend = "cargo:cargo-about"
+specifiers = ["0.9.3"]
+
 [[tools."cargo:cargo-audit"]]
 version = "0.23.0"
 backend = "cargo:cargo-audit"

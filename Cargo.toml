@@ -5,6 +5,7 @@ description = "One inbox for the Jira tickets, GitHub pull requests, and Slack t
 homepage = "https://github.com/kristoferssolo/tocca"
 authors = ["Kristofers Solo <dev@kristofers.xyz>"]
 edition = "2024"
+license = "MIT OR Apache-2.0"
 # Released as GitHub releases, never to crates.io
 publish = false
 
