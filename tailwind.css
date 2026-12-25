@@ -2,7 +2,8 @@
 
 @source "./src";
 
-/* Palette and motion copied from t3code's dark theme. Dark only. */
+/* Palette and motion copied from t3code's dark theme (MIT, see
+   THIRD-PARTY-NOTICES.txt). Dark only. */
 @theme {
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
   --font-mono: ui-monospace, Menlo, monospace;

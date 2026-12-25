@@ -1,5 +1,6 @@
 //! Inline SVG icons drawn with lucide's 24-unit shapes. They inherit the text
-//! colour, so a parent decides whether an icon is lit or dim.
+//! colour, so a parent decides whether an icon is lit or dim. Lucide's license is in
+//! THIRD-PARTY-NOTICES.txt.
 
 use crate::ui::view::ContextIcon;
 use dioxus::prelude::*;
