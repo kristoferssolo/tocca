@@ -1,0 +1,14 @@
+The released tocca app includes the Rust crates below. Each license is followed
+by the crates that use it and its text. The source of every crate is at the
+address beside it.
+{{#each licenses}}
+
+================================================================================
+{{{name}}}
+
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}: {{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{{crate.name}}}{{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

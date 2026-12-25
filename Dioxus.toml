@@ -12,6 +12,9 @@ identifier = "app.tocca"
 publisher = "tocca"
 # On Linux the 256px image in icon.ico is written first, then replaced by the PNG.
 icon = ["icons/icon.ico", "icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns"]
+copyright = "Copyright (c) 2026 Kristofers Solo"
+# dx skips a missing file with only a warning. `just licenses` writes the last one.
+resources = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt", "target/licenses/CRATE-LICENSES.txt"]
 
 [bundle.deb]
 depends = ["libc6 (>= 2.39)", "libwebkit2gtk-4.1-0", "libxdo3"]

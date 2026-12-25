@@ -12,6 +12,9 @@ on:
       - Cargo.lock
       - Cargo.toml
       - Dioxus.toml
+      - LICENSE-*
+      - THIRD-PARTY-NOTICES.txt
+      - about.*
       - icons/**
       - justfile
       - mise.lock
@@ -54,7 +57,7 @@ jobs:
         with:
           # mise.lock uses lockfile version 5, which needs mise 2026.12 or later
           version: 2026.12.3
-          install_args: --locked cargo-binstall just cargo:dioxus-cli
+          install_args: --locked cargo-binstall just cargo:cargo-about cargo:dioxus-cli
       - name: Install Linux build and test dependencies
         if: matrix.platform == 'linux'
         run: |
