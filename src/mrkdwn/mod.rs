@@ -5,7 +5,8 @@
 //! `~strike~`, inline and fenced code, `>` quotes, bulleted and numbered list
 //! lines, `<url|label>` links, channel, group, and broadcast references, and
 //! the `&amp;`, `&lt;`, `&gt;` escapes. User mentions arrive already rendered
-//! as `@Name`. Anything unrecognized stays as written.
+//! as `@Name`. Web addresses written without `<...>`, as Jira and GitHub text
+//! has them, are links too. Anything unrecognized stays as written.
 //!
 //! tocca adds one reference of its own, `<attachment:ID|name>`, for a Jira
 //! attachment. Alone on a line, it is a block the panel can show an image in.
@@ -541,10 +542,54 @@ mod tests {
         assert_eq!(parse(line), [Block::Line(vec![text(line)])]);
     }
 
+    #[rstest]
+    #[case::comma("Finea: ", "https://x.test/issues/SERVICE-DQ", ",")]
+    #[case::sentence_end("See ", "https://x.test/a.html", ".")]
+    #[case::parentheses("(", "https://x.test/a", ").")]
+    #[case::own_parentheses("", "https://x.test/a_(b)", "")]
+    #[case::markers_inside("", "https://x.test/_a_/*b*/c", " now")]
+    #[case::marker_at_the_end("", "https://x.test/a_", " now")]
+    #[case::address_inside("", "https://x.test/?to=https://y.test", "")]
+    #[case::unpaired_marker_before("5 * 3 ", "http://x.test", "")]
+    #[case::query("", "https://x.test/?a=1&amp;b=2", "; next")]
+    #[case::escaped_brackets("&lt;", "https://x.test/a", "&gt;")]
+    fn bare_urls_are_links(#[case] before: &str, #[case] url: &str, #[case] after: &str) {
+        let link = Span::Link {
+            label: unescape(url),
+            url: unescape(url),
+        };
+        let mut expected = vec![text(&unescape(before)), link, text(&unescape(after))];
+        expected.retain(|span| *span != text(""));
+        assert_eq!(spans(&format!("{before}{url}{after}")), expected);
+    }
+
+    #[test]
+    fn a_comma_alone_separates_bare_urls_in_bold() {
+        let link = |url: &str| Span::Link {
+            label: url.to_owned(),
+            url: url.to_owned(),
+        };
+        assert_eq!(
+            spans("*https://x.test/a,https://y.test/b*"),
+            [
+                link("https://x.test/a"),
+                bold(","),
+                link("https://y.test/b")
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::no_host("https:// and http://.")]
+    #[case::inside_a_word("xhttps://x.test")]
+    fn lookalike_urls_stay_text(#[case] line: &str) {
+        assert_eq!(spans(line), [text(line)]);
+    }
+
     #[test]
     fn nests_styles_and_keeps_code_literal() {
         assert_eq!(
-            spans("*bold ~gone~* and `*raw*`"),
+            spans("*bold ~gone~* and `*raw* https://x.test`"),
             [
                 bold("bold "),
                 Span::Text {
@@ -556,7 +601,7 @@ mod tests {
                     },
                 },
                 text(" and "),
-                Span::Code("*raw*".to_owned()),
+                Span::Code("*raw* https://x.test".to_owned()),
             ]
         );
     }
