@@ -109,7 +109,7 @@ build:
 
 # Bundle the release app for the current platform
 [group("build")]
-bundle:
+bundle: licenses
     dx bundle --release
 
 # `--frozen` reads the licenses from the fetched crates alone, so the result does
@@ -169,7 +169,7 @@ install_dir := env("TOCCA_INSTALL_DIR", "/Applications")
 # Bundle the release app and install it, replacing an earlier copy
 [macos]
 [group("build")]
-install:
+install: licenses
     #!/usr/bin/env bash
     set -euo pipefail
     out_dir=target/install
