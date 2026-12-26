@@ -60,7 +60,8 @@ const listen = async (channel) => {
   const places = {
     ".work-toggle": "row",
     "[role=tab]": "tab",
-    "[data-side]": "side",
+    "[data-side] .side-step": "step",
+    "[data-side] [data-item]": "side",
     ".attention-pane": "pane",
   };
   let bindings = {};

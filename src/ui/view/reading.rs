@@ -119,7 +119,7 @@ impl Dwell {
 
 /// When the user last marked each context unread by hand, so a [`Dwell`]
 /// that started before does not read it right away
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct HandUnread {
     serial: u64,
     marked: HashMap<String, u64>,
