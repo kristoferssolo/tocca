@@ -231,6 +231,35 @@ impl AppState {
         );
     }
 
+    /// Opens or closes shelf `which` for its key. A sidebar out of sight comes
+    /// up first, beside the outline in a `wide` window and over it in a narrow
+    /// one, and then the shelf only opens.
+    pub(in crate::ui) fn show_shelf(mut self, which: Shelf, wide: bool) {
+        let side = Side::Left;
+        let hidden = if wide {
+            // The right sidebar's drawer would dim this one.
+            self.close_drawer();
+            !self.panels.peek().unwrap_or_default().left
+        } else {
+            *self.drawer.peek() != Some(side)
+        };
+        if !hidden {
+            self.press_shelf(which);
+            return;
+        }
+        if wide {
+            self.toggle_panel(side);
+        } else {
+            self.drawer.set(Some(side));
+            shortcuts::focus(side.closer_id().to_owned());
+        }
+        if self.shelf_open(which) {
+            self.set_shelf(which, true);
+        } else {
+            self.press_shelf(which);
+        }
+    }
+
     pub(in crate::ui) fn close_drawer(mut self) {
         if self.drawer.peek().is_some() {
             self.drawer.set(None);

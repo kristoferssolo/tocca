@@ -91,9 +91,13 @@ impl AppState {
     fn update_around_item(self, before: &Thread, apply: impl FnOnce()) {
         let home = Shelf::of(before.state);
         let listed = self.home_rows(home);
+        let mut opened = self.attention.opened;
+        // One that shows for want of a step keeps its place from here on.
+        if opened.peek().is_none() {
+            opened.set(Some(before.id.clone()));
+        }
         apply();
         let after = self.opened_thread();
-        let mut opened = self.attention.opened;
         let Some(after) = after else {
             opened.set(None);
             return;

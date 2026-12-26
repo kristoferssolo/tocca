@@ -37,12 +37,21 @@ pub enum Place {
     Row,
     /// One of an item's side tabs
     Tab,
-    /// The list of work in the left sidebar
+    /// An item's row in the left sidebar
     Side,
+    /// A step's row under its item there
+    Step,
     /// The step or item in the main pane
     Pane,
     #[default]
     Elsewhere,
+}
+
+impl Place {
+    /// The list of work in the left sidebar
+    const fn in_sidebar(self) -> bool {
+        matches!(self, Self::Side | Self::Step)
+    }
 }
 
 /// The sidebars the window has room for beside the main pane
@@ -72,6 +81,10 @@ impl AppState {
             _ if *self.settings.open.peek() || self.settings.busy() => return,
             Command::LeftSidebar => return self.press_panel(Side::Left, on.fits.left),
             Command::RightSidebar => return self.press_panel(Side::Right, on.fits.right),
+            // These show in the sidebar, so its drawer stays open.
+            Command::Waiting => return self.show_shelf(Shelf::Waiting, on.fits.left),
+            Command::Snoozed => return self.show_shelf(Shelf::Snoozed, on.fits.left),
+            Command::Settled => return self.show_shelf(Shelf::Settled, on.fits.left),
             _ => self.close_drawer(),
         }
         match command {
@@ -83,9 +96,6 @@ impl AppState {
             Command::Unread => self.show(Section::Unread),
             Command::Reviews => self.show(Section::Reviews),
             Command::MyPrs => self.show(Section::MyPrs),
-            Command::Waiting => self.press_shelf(Shelf::Waiting),
-            Command::Snoozed => self.press_shelf(Shelf::Snoozed),
-            Command::Settled => self.press_shelf(Shelf::Settled),
             Command::Search => {
                 let panels = self.panels.peek().unwrap_or_default();
                 if on.fits.left && panels.left {
@@ -126,6 +136,9 @@ impl AppState {
             // The match above has already run these.
             Command::LeftSidebar
             | Command::RightSidebar
+            | Command::Waiting
+            | Command::Snoozed
+            | Command::Settled
             | Command::Settings
             | Command::Keybindings => {}
         }
@@ -148,7 +161,7 @@ impl AppState {
     }
 
     fn step_item(self, on: &Focused, forward: bool) {
-        if on.place == Place::Side || self.attends() {
+        if on.place.in_sidebar() || self.attends() {
             self.step_side(on, forward);
             return;
         }
@@ -162,7 +175,7 @@ impl AppState {
     fn run_on_item(mut self, command: Command, on: &Focused) {
         // The sidebar's own row shows in the main pane before a key acts on
         // it, so what the key opens has a place there.
-        if on.place == Place::Side
+        if on.place.in_sidebar()
             && let Some(id) = &on.item
         {
             self.select_item(id);
@@ -250,7 +263,7 @@ impl AppState {
     /// Whether all of item `id` is on show
     fn is_expanded(self, id: &ThreadId) -> bool {
         if self.attends_now() {
-            return self.attention.opened.peek().as_ref() == Some(id);
+            return self.opened_thread().is_some_and(|thread| thread.id == *id);
         }
         self.expanded.peek().contains(id)
     }

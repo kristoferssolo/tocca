@@ -64,6 +64,10 @@ impl AppState {
     /// Runs `command` on `request`, or returns `false` when it is for the
     /// whole work item.
     pub fn run_on_request(self, command: Command, request: &Request, on: &Focused) -> bool {
+        // An item's row marks the whole item, as its menu does.
+        if command == Command::ToggleRead && on.place == Place::Side {
+            return false;
+        }
         let Some(source) = request.source() else {
             return true;
         };
@@ -135,12 +139,18 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{
-        attention::tests::{ELZA, HOLDS},
-        tests::{Screen, fixture_threads},
-        view::{Section, Shelf},
+    use crate::{
+        domain::Context,
+        ui::{
+            attention::tests::{ELZA, HOLDS},
+            navigator::Side,
+            shortcuts::run::Fits,
+            tests::{Screen, fixture_threads},
+            view::{HandUnread, Section, Shelf},
+        },
     };
     use claims::{assert_none, assert_some, assert_some_eq};
+    use jiff::Timestamp;
     use std::collections::HashSet;
 
     #[test]
@@ -166,7 +176,34 @@ mod tests {
         let last = assert_some!(rows.last());
         assert_eq!(screen.active(), Some(screen.id(last)));
 
+        // The key brings the narrow window's sidebar up with the shelf
         screen.press(Command::Snoozed, &nowhere);
+        assert_some_eq!(*screen.state.drawer.peek(), Side::Left);
+        assert!(screen.state.shelf_open(Shelf::Snoozed));
+        screen.press(Command::Snoozed, &nowhere);
+        assert_some_eq!(*screen.state.drawer.peek(), Side::Left);
+        assert!(!screen.state.shelf_open(Shelf::Snoozed));
+        screen.after(|state| {
+            state.press_shelf(Shelf::Snoozed);
+            state.close_drawer();
+        });
+        screen.press(Command::Snoozed, &nowhere);
+        assert!(screen.state.shelf_open(Shelf::Snoozed), "it was hidden");
+
+        // Beside the pane it only makes way for the shelf
+        let wide = Focused {
+            fits: Fits {
+                left: true,
+                right: false,
+            },
+            ..Focused::default()
+        };
+        screen.after(|state| state.toggle_drawer(Side::Right));
+        screen.press(Command::Snoozed, &wide);
+        assert_none!(*screen.state.drawer.peek());
+        assert!(!screen.state.shelf_open(Shelf::Snoozed));
+        screen.press(Command::Snoozed, &wide);
+        assert!(screen.state.shelf_open(Shelf::Snoozed));
         screen.press(Command::NextItem, &nowhere);
         let snoozed = assert_some!(screen.state.groups.peek().snoozed.first().cloned());
         assert!(screen.state.shelf_open(Shelf::Snoozed));
@@ -199,6 +236,31 @@ mod tests {
         assert_eq!(seen.len(), 4);
         assert_some_eq!(screen.selected(), ELZA);
         assert_eq!(screen.active(), Some(screen.id(HOLDS)));
+    }
+
+    #[test]
+    fn the_read_key_on_an_items_row_is_for_the_whole_item() {
+        let mut threads = fixture_threads();
+        for thread in threads.iter_mut().filter(|thread| thread.title == HOLDS) {
+            for entry in &mut thread.contexts {
+                let unread = matches!(entry.context, Context::Slack(_));
+                entry.unread = unread.then_some(Timestamp::UNIX_EPOCH);
+            }
+        }
+        let screen = Screen::start(threads);
+        let state = screen.state;
+        let mut on = Focused {
+            item: Some(screen.id(HOLDS)),
+            request: Some(screen.request("Reply to Rihards · PR #214 · 2 comments")),
+            place: Place::Side,
+            ..Focused::default()
+        };
+        screen.in_runtime(|| state.run(Command::ToggleRead, &on));
+        assert_eq!(*state.hand_unread.peek(), HandUnread::default());
+
+        on.place = Place::Step;
+        screen.in_runtime(|| state.run(Command::ToggleRead, &on));
+        assert_ne!(*state.hand_unread.peek(), HandUnread::default());
     }
 
     /// Rendering afterwards would send the request to the real backend, so this
