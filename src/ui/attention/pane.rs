@@ -15,6 +15,7 @@ use crate::{
         detail::{ActionButtons, ContextPanel},
         icons::{Glyph, Icon},
         outline::{ItemDetail, PinButton, StartButton, StartFailure, use_read_after_dwell},
+        send_eval,
         shortcuts::{focus, keymap::Command},
         view::{self, ContextIcon, StartKind},
     },
@@ -25,6 +26,19 @@ use std::{borrow::Cow, iter, sync::Arc};
 
 pub const PANE_ID: &str = "attention-pane";
 const SOURCE_ID: &str = "attention-source";
+
+/// Scrolls the pane to its top, unless something in it already took the
+/// focus, such as the note field a key opened.
+const FROM_TOP_SCRIPT: &str = "const pane = document.getElementById(await dioxus.recv()); \
+    const active = document.activeElement; \
+    if (pane !== null && (active === pane || !pane.contains(active))) \
+    pane.closest('main')?.scrollTo({ top: 0 }); return true;";
+
+/// Starts each step or item at its top, as the scroll area outlives them. A
+/// sync leaves the one on show mounted, and so its place.
+fn use_from_top() {
+    use_effect(|| send_eval(FROM_TOP_SCRIPT, PANE_ID));
+}
 
 #[component]
 pub fn WorkPane() -> Element {
@@ -77,6 +91,7 @@ pub fn WorkPane() -> Element {
 /// A work item with all its sources, and where it stands.
 #[component]
 fn WholeItem(thread: Arc<Thread>) -> Element {
+    use_from_top();
     let next = view::next_step(&thread, Timestamp::now(), &TimeZone::system());
     let key = view::key(&thread);
     rsx! {
@@ -95,6 +110,7 @@ fn WholeItem(thread: Arc<Thread>) -> Element {
 
 #[component]
 fn Step(request: Request) -> Element {
+    use_from_top();
     let state = use_context::<AppState>();
     let thread = &request.thread;
     let sources = [request.context];
