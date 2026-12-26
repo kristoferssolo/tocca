@@ -11,7 +11,7 @@ use crate::{
             requests::{self, Request},
         },
         navigator::RailView,
-        view::{self, Section},
+        view::{self, Section, Shelf},
     },
 };
 use dioxus::prelude::*;
@@ -64,8 +64,10 @@ pub fn use_attention_state(
         let items = items::items(&threads.read(), &requests.read());
         let (choice, opened) = (choice.read(), opened.read());
         items::listed(items, unread_only(), |item| {
-            opened.as_ref() == Some(&item.thread.id)
-                || item.steps.iter().any(|step| choice.is(&step.id))
+            opened.as_ref().map_or_else(
+                || item.steps.iter().any(|step| choice.is(&step.id)),
+                |opened| *opened == item.thread.id,
+            )
         })
     });
     let selected = use_memo(move || choice.read().resolve_or_first(&items.read()));
@@ -157,9 +159,16 @@ impl AppState {
         *self.section.read() == Section::Attention && self.active_query.read().is_none()
     }
 
-    /// The item on show as a whole, while the user's moves are on screen
+    /// The item on show as a whole, while the user's moves are on screen: the
+    /// one the user opened, or the first one when none of them has a step
     pub fn opened_thread(self) -> Option<Arc<Thread>> {
-        let opened = self.attention.opened.read().clone()?;
+        let Some(opened) = self.attention.opened.read().clone() else {
+            if self.attention.selected.read().is_some() {
+                return None;
+            }
+            let items = self.attention.items.read();
+            return items.first().map(|item| Arc::clone(&item.thread));
+        };
         let threads = self.threads.read();
         threads.iter().find(|thread| thread.id == opened).cloned()
     }
@@ -254,13 +263,19 @@ impl AppState {
     /// Lets the item on show keep its place when the unread filter changes,
     /// unless the filter is there to hide it.
     pub fn refilter_requests(self) {
-        let read = self
-            .attention
-            .selected_request()
-            .is_some_and(|request| !view::is_unread(&request.thread));
-        let mut choice = self.attention.choice;
-        if read && !*self.unread_only.peek() {
+        let shown = self
+            .opened_thread()
+            .or_else(|| Some(self.attention.selected_request()?.thread));
+        let hides = shown
+            .is_some_and(|thread| Shelf::of(thread.state).is_none() && !view::is_unread(&thread));
+        let AttentionState {
+            mut choice,
+            mut opened,
+            ..
+        } = self.attention;
+        if hides && !*self.unread_only.peek() {
             choice.set(Choice::default());
+            opened.set(None);
         } else {
             self.attention.keep_choice();
         }
@@ -280,11 +295,14 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{
-        attention::tests::{ELZA, HOLDS},
-        tests::{Screen, fixture_threads},
+    use crate::{
+        domain::Context,
+        ui::{
+            attention::tests::{ELZA, HOLDS},
+            tests::{Screen, fixture_threads},
+        },
     };
-    use claims::assert_some_eq;
+    use claims::{assert_none, assert_some_eq};
     use jiff::Timestamp;
 
     #[test]
@@ -307,5 +325,46 @@ mod tests {
         }
         screen.sync(threads);
         assert_eq!(screen.rows(), [HOLDS], "read while on show");
+
+        let waiting = screen.state.groups.peek().waiting[0].id.clone();
+        screen.after(|state| state.select_item(&waiting));
+        assert_eq!(screen.rows(), Vec::<String>::new(), "the user left it");
+
+        // Turning the filter on hides a read item that shows as a whole
+        let holds = screen.id(HOLDS);
+        screen.after(AppState::toggle_unread_only);
+        screen.after(|state| state.open_whole(&holds));
+        screen.after(AppState::toggle_unread_only);
+        assert_eq!(screen.rows(), Vec::<String>::new());
+        assert_none!(screen.active());
+    }
+
+    #[test]
+    fn an_item_without_a_step_shows_as_a_whole_when_no_other_has_one() {
+        let mut threads = fixture_threads();
+        threads.retain(|thread| thread.title == HOLDS);
+        for thread in &mut threads {
+            thread.actions.clear();
+            thread
+                .contexts
+                .retain(|entry| matches!(entry.context, Context::Note(_)));
+        }
+        let mut screen = Screen::start(threads.clone());
+        let holds = screen.id(HOLDS);
+        assert_none!(screen.selected());
+        assert_eq!(screen.active(), Some(holds.clone()));
+
+        // It stays while the user reads it, though the filter would hide it
+        for entry in threads.iter_mut().flat_map(|thread| &mut thread.contexts) {
+            entry.unread = Some(Timestamp::UNIX_EPOCH);
+        }
+        screen.sync(threads.clone());
+        screen.after(AppState::toggle_unread_only);
+        for entry in threads.iter_mut().flat_map(|thread| &mut thread.contexts) {
+            entry.unread = None;
+        }
+        screen.sync(threads);
+        assert_eq!(screen.rows(), [HOLDS]);
+        assert_eq!(screen.active(), Some(holds));
     }
 }
