@@ -11,56 +11,6 @@ use tokio::{
     time::{self, Instant},
 };
 
-/// Schedule and backoff configuration for background polling
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PollConfig {
-    /// Normal wait between refreshes when a source succeeded
-    pub interval: Duration,
-    /// First retry delay after an error when the source provides no retry hint
-    pub initial_backoff: Duration,
-    /// Upper cap on exponential backoff (explicit `retry_after` hints still apply)
-    pub max_backoff: Duration,
-    /// Whether to run an initial refresh immediately when polling starts
-    pub refresh_immediately: bool,
-}
-
-impl PollConfig {
-    /// Build a polling configuration from the healthy refresh `interval`
-    ///
-    /// Defaults `initial_backoff` to `2 * interval`, `max_backoff` to
-    /// `16 * interval`, and `refresh_immediately` to `true`.
-    #[must_use]
-    pub const fn new(interval: Duration) -> Self {
-        Self {
-            interval,
-            initial_backoff: interval.saturating_mul(2),
-            max_backoff: interval.saturating_mul(16),
-            refresh_immediately: true,
-        }
-    }
-
-    /// Override the initial backoff delay used after the first error
-    #[must_use]
-    pub const fn with_initial_backoff(mut self, initial_backoff: Duration) -> Self {
-        self.initial_backoff = initial_backoff;
-        self
-    }
-
-    /// Override the exponential backoff cap
-    #[must_use]
-    pub const fn with_max_backoff(mut self, max_backoff: Duration) -> Self {
-        self.max_backoff = max_backoff;
-        self
-    }
-
-    /// Control whether the loop refreshes immediately or waits one interval first
-    #[must_use]
-    pub const fn with_refresh_immediately(mut self, refresh_immediately: bool) -> Self {
-        self.refresh_immediately = refresh_immediately;
-        self
-    }
-}
-
 /// Handle controlling a running background polling task
 ///
 /// Dropping the handle signals the poller to exit. Call [`PollHandle::stop`]
@@ -95,7 +45,7 @@ struct SourceSchedule {
 impl SourceSchedule {
     /// Schedules the next poll one interval after `finished_at`, logging a
     /// recovery when `source` had been failing
-    fn succeeded(&mut self, source: Source, config: PollConfig, finished_at: Instant) {
+    fn succeeded(&mut self, source: Source, interval: Duration, finished_at: Instant) {
         if self.consecutive_failures > 0 {
             info!(
                 source = %source,
@@ -104,35 +54,35 @@ impl SourceSchedule {
             );
         }
         self.consecutive_failures = 0;
-        self.next_due = add_duration(finished_at, config.interval);
+        self.next_due = add_duration(finished_at, interval);
     }
 
     /// Schedules a retry after one more failure and returns how long it waits
     fn failed(
         &mut self,
-        config: PollConfig,
+        interval: Duration,
         retry_after: Option<Duration>,
         finished_at: Instant,
     ) -> Duration {
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-        let delay = next_error_delay(config, self.consecutive_failures, retry_after);
+        let delay = next_error_delay(interval, self.consecutive_failures, retry_after);
         self.next_due = add_duration(finished_at, delay);
         delay
     }
 }
 
 impl SyncService {
-    /// Spawn a background polling loop that refreshes sources on `config.interval`
+    /// Spawn a background polling loop that refreshes sources every `interval`
     ///
     /// Each source backs off exponentially after errors and honors any
     /// `retry_after` hint carried by [`crate::sync::SourceError`], so one
     /// rate-limited source does not delay healthy sources. Stop the loop with
     /// [`PollHandle::stop`].
     #[must_use]
-    pub fn start_polling(&self, config: PollConfig) -> PollHandle {
+    pub fn start_polling(&self, interval: Duration) -> PollHandle {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let service = self.clone();
-        let task = spawn(run_poll_loop(service, config, shutdown_rx));
+        let task = spawn(run_poll_loop(service, interval, shutdown_rx));
         PollHandle {
             shutdown: shutdown_tx,
             task: Some(task),
@@ -142,16 +92,10 @@ impl SyncService {
 
 async fn run_poll_loop(
     service: SyncService,
-    config: PollConfig,
+    interval: Duration,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let now = Instant::now();
-    let initial_due = if config.refresh_immediately {
-        now
-    } else {
-        add_duration(now, config.interval)
-    };
-
+    let started = Instant::now();
     let mut schedules = service
         .configured_sources()
         .into_iter()
@@ -160,7 +104,7 @@ async fn run_poll_loop(
                 source,
                 SourceSchedule {
                     consecutive_failures: 0,
-                    next_due: initial_due,
+                    next_due: started,
                 },
             )
         })
@@ -177,7 +121,7 @@ async fn run_poll_loop(
     }
     info!(
         sources = ?schedules.keys().collect::<Vec<_>>(),
-        interval_s = config.interval.as_secs(),
+        interval_s = interval.as_secs(),
         "Polling started"
     );
 
@@ -215,7 +159,7 @@ async fn run_poll_loop(
             service.refresh_sources(&due).await
         };
 
-        reschedule(&mut schedules, &due, result, config, Instant::now());
+        reschedule(&mut schedules, &due, result, interval, Instant::now());
     }
     debug!("Polling stopped");
 }
@@ -226,7 +170,7 @@ fn reschedule(
     schedules: &mut BTreeMap<Source, SourceSchedule>,
     due: &[Source],
     result: Result<RefreshReport, SyncError>,
-    config: PollConfig,
+    interval: Duration,
     finished_at: Instant,
 ) {
     let report = match result {
@@ -234,7 +178,7 @@ fn reschedule(
         Err(error) => {
             for source in due {
                 if let Some(schedule) = schedules.get_mut(source) {
-                    let delay = schedule.failed(config, None, finished_at);
+                    let delay = schedule.failed(interval, None, finished_at);
                     warn!(
                         source = %source,
                         failure = %error.failure_kind(),
@@ -252,9 +196,9 @@ fn reschedule(
             continue;
         };
         match outcome {
-            SourceOutcome::Succeeded { .. } => schedule.succeeded(source, config, finished_at),
+            SourceOutcome::Succeeded { .. } => schedule.succeeded(source, interval, finished_at),
             SourceOutcome::Failed { retry_after, .. } => {
-                let delay = schedule.failed(config, retry_after, finished_at);
+                let delay = schedule.failed(interval, retry_after, finished_at);
                 info!(
                     source = %source,
                     failures = schedule.consecutive_failures,
@@ -266,15 +210,14 @@ fn reschedule(
     }
 }
 
+/// Doubles the wait with each failure, up to 16 intervals, unless `retry_after`
+/// asks for longer
 fn next_error_delay(
-    config: PollConfig,
+    interval: Duration,
     consecutive_failures: u32,
     retry_after: Option<Duration>,
 ) -> Duration {
-    let shift = consecutive_failures.saturating_sub(1).min(30);
-    let multiplier = 1_u32.checked_shl(shift).unwrap_or(u32::MAX);
-    let max = config.max_backoff.max(config.initial_backoff);
-    let backoff = config.initial_backoff.saturating_mul(multiplier).min(max);
+    let backoff = interval.saturating_mul(2_u32.saturating_pow(consecutive_failures.min(4)));
     retry_after.map_or(backoff, |hint| backoff.max(hint))
 }
 
@@ -344,7 +287,8 @@ mod tests {
 
     #[rstest]
     #[case::second_failure(2, None, Duration::from_secs(240))]
-    #[case::fourth_failure_stays_capped(4, None, Duration::from_secs(480))]
+    #[case::fourth_failure_reaches_the_cap(4, None, Duration::from_mins(16))]
+    #[case::fifth_failure_stays_capped(5, None, Duration::from_mins(16))]
     #[case::retry_after_honored_above_cap(
         1,
         Some(Duration::from_secs(600)),
@@ -360,10 +304,8 @@ mod tests {
         #[case] retry_after: Option<Duration>,
         #[case] expected: Duration,
     ) {
-        let config = PollConfig::new(Duration::from_secs(60))
-            .with_initial_backoff(Duration::from_secs(120))
-            .with_max_backoff(Duration::from_secs(480));
-        assert_eq!(next_error_delay(config, failures, retry_after), expected);
+        let interval = Duration::from_secs(60);
+        assert_eq!(next_error_delay(interval, failures, retry_after), expected);
     }
 
     #[tokio::test]
@@ -398,11 +340,7 @@ mod tests {
 
         time::pause();
 
-        let config = PollConfig::new(Duration::from_secs(60))
-            .with_initial_backoff(Duration::from_secs(120))
-            .with_max_backoff(Duration::from_secs(480))
-            .with_refresh_immediately(true);
-        let handle = service.start_polling(config);
+        let handle = service.start_polling(Duration::from_secs(60));
 
         // Immediate first refresh fails -> backoff is 120s.
         assert_some!(without_auto_advance(sub.next_change()).await);
@@ -518,11 +456,7 @@ mod tests {
 
         time::pause();
 
-        let handle = service.start_polling(
-            PollConfig::new(Duration::from_secs(60))
-                .with_initial_backoff(Duration::from_secs(120))
-                .with_refresh_immediately(true),
-        );
+        let handle = service.start_polling(Duration::from_secs(60));
 
         assert_some!(without_auto_advance(sub.next_change()).await);
         park_poller().await;

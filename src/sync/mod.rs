@@ -29,7 +29,7 @@ pub use crate::sync::{
     adapters::{GitHubSource, JiraSource},
     builder::SyncServiceBuilder,
     error::{Result, SourceError, SyncError},
-    polling::{PollConfig, PollHandle},
+    polling::PollHandle,
     source::{
         ContextSource, PullRequestEditor, PullRequestRef, ReviewSharer, SharePullRequest,
         SourceFetch, SourceFuture, TicketFetcher, TicketLinker, TicketTransitioner,

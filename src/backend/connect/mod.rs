@@ -11,7 +11,7 @@ use crate::{
     domain::Source,
     sources::http_client,
     store::Store,
-    sync::{PollConfig, SyncService},
+    sync::SyncService,
     text::capitalize,
 };
 use dioxus::logger::tracing::{error, info, warn};
@@ -33,11 +33,11 @@ pub async fn start(generation: u64) -> Backend {
         Ok(config) => config,
         Err(error) => return needs_config(&error, generation),
     };
-    let poll = PollConfig::new(config.poll_interval);
+    let interval = config.poll_interval;
     let (tokens, opened) = join!(read_tokens(), Store::open(&config.database_path));
     connect_with_store(config, tokens, opened, generation)
         .await
-        .start_polling(poll)
+        .start_polling(interval)
 }
 
 /// Builds backend `generation` to replace `old` from the config file and
@@ -95,12 +95,12 @@ async fn rebuild(
         }
         Backend::Unavailable { .. } | Backend::Fixtures => Store::open(&config.database_path).await,
     };
-    let poll = PollConfig::new(config.poll_interval);
+    let interval = config.poll_interval;
     let mut backend = connect_with_store(config, tokens, store, generation).await;
     if let (Backend::Live(live), Some(moved)) = (&mut backend, moved) {
         live.setup.push(moved);
     }
-    Ok(backend.start_polling(poll))
+    Ok(backend.start_polling(interval))
 }
 
 fn fixtures() -> bool {
@@ -570,7 +570,7 @@ mod tests {
         let database = temp.path().join("tocca.sqlite3");
         let old = connect(config(&database), Tokens::default())
             .await
-            .start_polling(PollConfig::new(Duration::from_secs(3600)));
+            .start_polling(Duration::from_secs(3600));
         let note = assert_ok!(old.add_note(None, "Kept across the restart").await);
         let mut changed = config(&temp.path().join("moved.sqlite3"));
         changed.mention_names = vec!["Renamed".to_owned()];

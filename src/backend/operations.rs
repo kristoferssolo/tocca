@@ -3,12 +3,13 @@ use crate::{
     backend::{ApiError, Backend, Live},
     domain::{Action, LinkType, NewRelation, NoteId, ReviewerOptions, Source, ThreadId, TicketKey},
     fixtures,
-    sync::{self, InboxSnapshot, PollConfig, SyncService},
+    sync::{self, InboxSnapshot, SyncService},
 };
 use jiff::Timestamp;
 use std::{
     path::Path,
     sync::{Arc, PoisonError},
+    time::Duration,
 };
 use strum::IntoEnumIterator;
 
@@ -38,12 +39,12 @@ impl Backend {
         }
     }
 
-    pub(super) fn start_polling(self, config: PollConfig) -> Self {
+    pub(super) fn start_polling(self, interval: Duration) -> Self {
         let Self::Live(live) = self else {
             return self;
         };
         *live.polling.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(live.service.start_polling(config));
+            Some(live.service.start_polling(interval));
         Self::Live(live)
     }
 
