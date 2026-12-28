@@ -4,8 +4,6 @@
 // The browser and mobile clients compile the shared types without the server
 // code that uses all of them.
 #![cfg_attr(not(feature = "server"), allow(dead_code, unused_imports))]
-// TODO(audit): dead code surfaced by the private modules, removed next
-#![allow(dead_code, unused_imports)]
 
 mod api;
 #[cfg(feature = "server")]
