@@ -6,10 +6,11 @@ mod panel;
 mod period;
 mod saving;
 
-use crate::api::{
-    DraftedStandup, SavedStandup, StandupDraft, StandupId, StandupPeriod, StandupPlan,
-};
 pub use crate::ui::standup::panel::StandupPanel;
+use crate::{
+    api::{DraftedStandup, SavedStandup, StandupDraft, StandupId, StandupPeriod, StandupPlan},
+    ui::count_up,
+};
 use dioxus::prelude::*;
 use std::collections::VecDeque;
 
@@ -76,9 +77,8 @@ impl StandupState {
     }
 
     /// Makes the fields show the period again.
-    fn show_in_fields(mut self) {
-        let changes = self.period_changes.peek().wrapping_add(1);
-        self.period_changes.set(changes);
+    fn show_in_fields(self) {
+        count_up(self.period_changes);
     }
 }
 

@@ -2,11 +2,9 @@
 //! validating, saving, reverting, and managing per-service tokens.
 
 use crate::{
-    settings::{
-        self as api, Field, FieldError, Saved, Section, Service, SettingsForm, SettingsView,
-    },
+    settings::{self as api, Field, FieldError, Saved, Service, SettingsForm, SettingsView},
     ui::{
-        AppState, TOAST_TIMER_SCRIPT, error_message, send_eval,
+        AppState, TOAST_TIMER_SCRIPT, count_up, error_message, send_eval,
         settings::{SCREEN_ID, pages::Page},
     },
 };
@@ -133,22 +131,10 @@ impl SettingsState {
         }
     }
 
-    fn next_serial(mut self) -> u64 {
-        let serial = self.serial.peek().wrapping_add(1);
-        self.serial.set(serial);
-        serial
-    }
-
-    fn next_read(mut self) -> u64 {
-        let read = self.reads.peek().wrapping_add(1);
-        self.reads.set(read);
-        read
-    }
-
     /// Reads config.toml and the token states, replacing the draft apart
     /// from edits typed while it reads
     pub(super) fn load(mut self) {
-        let read = self.next_read();
+        let read = count_up(self.reads);
         let since = self.draft.peek().clone();
         spawn_forever(async move {
             let result = api::settings().await;
@@ -184,8 +170,7 @@ impl SettingsState {
             }
         }
         if previous.get(Field::StandupPrompt) != draft.get(Field::StandupPrompt) {
-            let replaced = self.prompts.peek().wrapping_add(1);
-            self.prompts.set(replaced);
+            count_up(self.prompts);
         }
         self.draft.set(draft);
         self.errors.set(view.problems.clone());
@@ -247,7 +232,7 @@ impl SettingsState {
     /// Marks `field` changed and checks the draft
     pub(super) fn commit(mut self, field: Field) {
         self.touched.write().insert(field);
-        let serial = self.next_serial();
+        let serial = count_up(self.serial);
         let draft = self.draft.peek().clone();
         spawn_forever(async move {
             let result = api::check_settings(draft).await;
@@ -293,9 +278,9 @@ impl SettingsState {
         };
         self.attempted.set(true);
         self.save.set(SaveState::Saving);
-        let serial = self.next_serial();
+        let serial = count_up(self.serial);
         // A read still running started before this save, so it is older.
-        self.next_read();
+        count_up(self.reads);
         let draft = self.draft.peek().clone();
         let sent = draft.clone();
         spawn_forever(async move {
@@ -416,7 +401,5 @@ pub(super) fn changed(edited: &str, original: &str) -> bool {
 
 /// The settings `service` connects with
 fn service_fields(service: Service) -> impl Iterator<Item = Field> {
-    Section::iter()
-        .filter(move |section| section.service() == Some(service))
-        .flat_map(Section::fields)
+    Field::iter().filter(move |field| field.section().service() == Some(service))
 }

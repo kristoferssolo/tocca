@@ -3,7 +3,7 @@
 use crate::{
     api::{self, DraftedStandup, StandupPeriod, StandupPlan},
     ui::{
-        AppState,
+        AppState, count_up,
         shortcuts::focus,
         standup::{Standup, StandupEdit, TEXT_ID},
     },
@@ -77,8 +77,7 @@ impl AppState {
     /// Shows that a draft is being written; returns the number of its
     /// request and what was shown before
     fn start_drafting(mut self) -> (u64, Standup) {
-        let request = self.standup.request.peek().wrapping_add(1);
-        self.standup.request.set(request);
+        let request = count_up(self.standup.request);
         (request, self.standup.shown.replace(Standup::Drafting))
     }
 

@@ -144,6 +144,13 @@ fn reveal(id: String) {
     send_eval(REVEAL_AFTER_RENDER_SCRIPT, id);
 }
 
+/// Adds one to `counter` without subscribing to it, and returns the new count.
+fn count_up(mut counter: Signal<u64>) -> u64 {
+    let next = counter.peek().wrapping_add(1);
+    counter.set(next);
+    next
+}
+
 /// Which of two identical animation classes to show so that a change in
 /// `value` replays the animation. See [`Phase`].
 fn use_replay<T: PartialEq + Clone + 'static>(value: T) -> Phase {
@@ -544,7 +551,7 @@ mod tests {
         let raw_state = handle.borrow().expect("state initialized");
         let first_id = threads[0].id.clone();
         vdom.in_runtime(|| {
-            raw_state.toggle_shelf(Shelf::Snoozed);
+            raw_state.press_shelf(Shelf::Snoozed);
             raw_state.toggle_pin(&first_id);
             raw_state.toggle_panel(Side::Left);
         });
