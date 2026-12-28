@@ -22,6 +22,8 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use tokio::{join, try_join};
 
+const QUERY: &str = include_str!("pull_requests.graphql");
+
 /// Reusable client for one GitHub account and organization
 pub struct GitHubClient {
     graphql: GraphQlClient,
@@ -265,6 +267,7 @@ impl GitHubClient {
             let data: SearchData = self
                 .graphql
                 .post(
+                    QUERY,
                     "SearchPullRequests",
                     SearchVariables {
                         query: &query,
@@ -331,7 +334,11 @@ impl GitHubClient {
             };
             let data: ThreadData = self
                 .graphql
-                .post("MoreReviewThreads", ThreadVariables { id, cursor: &next })
+                .post(
+                    QUERY,
+                    "MoreReviewThreads",
+                    ThreadVariables { id, cursor: &next },
+                )
                 .await?;
             page = data
                 .node
@@ -472,7 +479,7 @@ mod tests {
             .and(path("/api/graphql"))
             .and(header("Authorization", "Bearer fixture-token"))
             .and(body_json(json!({
-                "query": include_str!("pull_requests.graphql"),
+                "query": QUERY,
                 "operationName": operation,
                 "variables": variables,
             })))

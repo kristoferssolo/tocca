@@ -139,7 +139,7 @@ impl GitHubClient {
         loop {
             let history: History = self
                 .graphql
-                .post_document(
+                .post(
                     DOCUMENT,
                     "ReviewersAsked",
                     AskedVariables {
@@ -177,7 +177,7 @@ impl GitHubClient {
         loop {
             let users: Users = self
                 .graphql
-                .post_document(
+                .post(
                     DOCUMENT,
                     "AssignableUsers",
                     UserVariables {

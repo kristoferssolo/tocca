@@ -70,7 +70,7 @@ impl GitHubClient {
             .ok_or(GitHubError::MissingData("repository"))?;
         let found: Found = self
             .graphql
-            .post_document(
+            .post(
                 DOCUMENT,
                 "FindDraft",
                 FindVariables {
@@ -92,7 +92,7 @@ impl GitHubClient {
         }
         let marked: Marked = self
             .graphql
-            .post_document(DOCUMENT, "MarkReady", MarkVariables { id: &pr.id })
+            .post(DOCUMENT, "MarkReady", MarkVariables { id: &pr.id })
             .await?;
         let still_draft = marked
             .mark_pull_request_ready_for_review
