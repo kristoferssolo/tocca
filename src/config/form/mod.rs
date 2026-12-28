@@ -240,7 +240,8 @@ fn capitalize(text: &str) -> String {
 }
 
 /// Writes `text` to a new temporary file beside `path`, to rename over it,
-/// creating the folder first when needed
+/// creating the folder first when needed and keeping the permissions of the
+/// file it replaces
 fn write_temporary(path: &Path, text: &str) -> io::Result<PathBuf> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let folder = path.parent().unwrap_or_else(|| Path::new("."));
@@ -258,6 +259,11 @@ fn write_temporary(path: &Path, text: &str) -> io::Result<PathBuf> {
         .open(&temporary)?;
     let written = file
         .write_all(text.as_bytes())
+        .and_then(|()| match fs::metadata(path) {
+            Ok(replaced) => file.set_permissions(replaced.permissions()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        })
         .and_then(|()| file.sync_all());
     match written {
         Ok(()) => Ok(temporary),
@@ -273,6 +279,8 @@ mod tests {
     use super::*;
     use claims::{assert_err, assert_none, assert_ok, assert_some};
     use rstest::{fixture, rstest};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     use std::{assert_matches, time::Duration};
     use tempfile::TempDir;
 
@@ -672,8 +680,12 @@ review_channel_id = \"C0123456789\"
 
     #[cfg(unix)]
     #[rstest]
-    fn a_symlinked_file_is_written_through(dir: TempDir) {
+    fn a_symlinked_file_is_written_through_with_its_permissions(dir: TempDir) {
         let target = write(&dir, MINIMAL);
+        assert_ok!(fs::set_permissions(
+            &target,
+            fs::Permissions::from_mode(0o600)
+        ));
         let link = dir.path().join("link.toml");
         assert_ok!(std::os::unix::fs::symlink(&target, &link));
         let file = read(&link);
@@ -688,6 +700,8 @@ review_channel_id = \"C0123456789\"
                 .is_symlink()
         );
         assert!(assert_ok!(fs::read_to_string(&target)).contains("poll_interval_seconds = 90"));
+        let mode = assert_ok!(fs::metadata(&target)).permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[rstest]
