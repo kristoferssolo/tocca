@@ -152,38 +152,16 @@ fn initial_expanded(inbox: &Inbox) -> HashSet<ThreadId> {
 /// Creates the shared state with the most recent inbox item expanded.
 pub(super) fn use_app_state(inbox: Inbox) -> AppState {
     let settings = use_settings_state(inbox.needs_config);
-    let shortcuts = use_shortcuts_state();
     let expanded = use_signal(|| initial_expanded(&inbox));
-    let focus = use_signal(|| Focus::new(expanded.peek().iter().cloned()));
-    let held = use_signal(HashSet::new);
-    let pins = use_signal(|| None);
-    let panels = use_signal(|| None);
-    let review_rail = use_signal(|| false);
-    let drawer = use_signal(|| None);
     let inbox = use_signal(|| inbox);
-    let mention_names = use_memo(move || inbox.read().mention_names.clone());
     // Two-stage memo: a refresh that only updates sync_states reuses the same
     // Arc<[Arc<Thread>]> pointer, skipping Groups::of and the re-render.
     let threads = use_memo(move || Arc::clone(&inbox.read().threads));
     let groups = use_memo(move || Groups::of(&threads.read()));
-    let tabs = use_signal(HashMap::new);
-    let tab_orders = use_signal(HashMap::new);
-    let starting = use_signal(HashMap::new);
-    let pending_status = use_signal(|| None);
-    let unfolded = use_signal(HashSet::new);
+    let held = use_signal(HashSet::new);
     let section = use_signal(Section::default);
-    let shelves = use_signal(|| None::<HashSet<Shelf>>);
-    let settled_shown = use_signal(|| navigator::SETTLED_FIRST);
     let query = use_signal(|| None::<String>);
-    let composing = use_signal(|| false);
-    let notice = use_signal(|| None);
-    let syncing = use_signal(|| false);
-    let pending_action = use_signal(|| None);
-    let reviewers = use_reviewers_state();
-    let standup = use_standup_state();
-    let toast = use_signal(Toast::default);
     let unread_only = use_signal(|| false);
-    let attention = use_attention_state(threads, unread_only);
     let active_query = use_memo(move || query.read().as_deref().and_then(SearchQuery::new));
     let outline_threads = use_memo(move || {
         let active_query = active_query.read();
@@ -196,54 +174,49 @@ pub(super) fn use_app_state(inbox: Inbox) -> AppState {
             &held.read(),
         )
     });
-    let listed = use_memo(move || {
-        let items = outline_threads.read();
-        items.iter().map(|thread| thread.id.clone()).collect()
-    });
-    let menu = use_signal(|| None);
-    let hand_unread = use_signal(HandUnread::default);
-    let snooze_presets = use_signal(|| snooze::presets::DEFAULT_PRESETS.to_vec());
-    let snooze_menu = use_signal(|| None);
-    let custom_snooze = use_signal(|| None);
-    use_context_provider(|| AppState {
+    let state = AppState {
         inbox,
-        mention_names,
+        mention_names: use_memo(move || inbox.read().mention_names.clone()),
         threads,
         groups,
         active_query,
         outline_threads,
-        listed,
+        listed: use_memo(move || {
+            let items = outline_threads.read();
+            items.iter().map(|thread| thread.id.clone()).collect()
+        }),
         expanded,
-        focus,
+        focus: use_signal(|| Focus::new(expanded.peek().iter().cloned())),
         held,
-        pins,
-        panels,
-        review_rail,
-        drawer,
-        tabs,
-        tab_orders,
-        starting,
-        pending_status,
-        unfolded,
+        pins: use_signal(|| None),
+        panels: use_signal(|| None),
+        review_rail: use_signal(|| false),
+        drawer: use_signal(|| None),
+        tabs: use_signal(HashMap::new),
+        tab_orders: use_signal(HashMap::new),
+        starting: use_signal(HashMap::new),
+        pending_status: use_signal(|| None),
+        unfolded: use_signal(HashSet::new),
         section,
-        attention,
-        shelves,
-        settled_shown,
+        attention: use_attention_state(threads, unread_only),
+        shelves: use_signal(|| None),
+        settled_shown: use_signal(|| navigator::SETTLED_FIRST),
         query,
-        composing,
-        notice,
-        syncing,
-        pending_action,
-        reviewers,
-        standup,
-        toast,
+        composing: use_signal(|| false),
+        notice: use_signal(|| None),
+        syncing: use_signal(|| false),
+        pending_action: use_signal(|| None),
+        reviewers: use_reviewers_state(),
+        standup: use_standup_state(),
+        toast: use_signal(Toast::default),
         unread_only,
-        menu,
-        hand_unread,
-        snooze_presets,
-        snooze_menu,
-        custom_snooze,
+        menu: use_signal(|| None),
+        hand_unread: use_signal(HandUnread::default),
+        snooze_presets: use_signal(|| snooze::presets::DEFAULT_PRESETS.to_vec()),
+        snooze_menu: use_signal(|| None),
+        custom_snooze: use_signal(|| None),
         settings,
-        shortcuts,
-    })
+        shortcuts: use_shortcuts_state(),
+    };
+    use_context_provider(|| state)
 }
