@@ -6,6 +6,7 @@ use crate::{
     sync::{
         ActionOutcome, SyncService,
         error::{Result, SyncError},
+        reviewers::AskAgain,
         source::ErasedDraftFinisher,
     },
 };
@@ -37,7 +38,9 @@ impl SyncService {
             .ok_or(SyncError::SourceNotConfigured(Source::GitHub))?;
         let mut result = self.mark_ready(finisher, repo, numbers).await;
         if result.is_ok() {
-            result = self.change_reviewers(repo, numbers, reviewers).await;
+            result = self
+                .change_reviewers(repo, numbers, reviewers, AskAgain::Drafts)
+                .await;
         }
         if share && result.is_ok() {
             result = self.post_for_review(repo, numbers).await;
@@ -103,6 +106,8 @@ mod tests {
         ready: Vec<u64>,
         posts: Vec<Vec<u64>>,
         changes: Vec<(u64, ReviewerChange)>,
+        /// Whether the bottom one is open, with a review by Dace
+        reviewed: bool,
         refuses_ready: Option<u64>,
         refuses_changes: bool,
         refuses_posts: bool,
@@ -116,25 +121,30 @@ mod tests {
         /// Two stacked pull requests, drafts until marked ready. Elza is asked
         /// to review the bottom one already.
         fn pull_requests(&self) -> Vec<Context> {
-            let ready = self.with(|world| world.ready.clone());
+            let (ready, reviewed) = self.with(|world| (world.ready.clone(), world.reviewed));
             [(10, "bottom", "main"), (11, "top", "bottom")]
                 .map(|(number, head, base)| {
                     Context::PullRequest(PullRequest {
                         repo: REPO.to_owned(),
-                        state: if ready.contains(&number) {
+                        state: if ready.contains(&number) || (reviewed && number == 10) {
                             PrState::Open
                         } else {
                             PrState::Draft
                         },
                         head_branch: head.to_owned(),
                         base_branch: base.to_owned(),
-                        reviewers: (number == 10)
-                            .then(|| Reviewer {
-                                person: builders::elza(),
-                                state: ReviewState::Waiting,
-                            })
-                            .into_iter()
-                            .collect(),
+                        reviewers: [
+                            (true, builders::elza(), ReviewState::Waiting),
+                            (
+                                reviewed,
+                                builders::person("dace", "Dace"),
+                                ReviewState::Approved,
+                            ),
+                        ]
+                        .into_iter()
+                        .filter(|(listed, ..)| *listed && number == 10)
+                        .map(|(_, person, state)| Reviewer { person, state })
+                        .collect(),
                         ..builders::pull_request(
                             ("api", number),
                             &format!("PR #{number}"),
@@ -385,6 +395,30 @@ mod tests {
 
         assert_eq!(world.with(|world| world.ready.clone()), [10]);
         assert!(world.with(|world| world.posts.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_stack_asks_nobody_again_who_reviewed_an_open_member() {
+        let world = World::default();
+        world.with(|world| world.reviewed = true);
+        let (_dir, service) = service(&world, true).await;
+
+        assert_ok!(service.perform_action(&mark_ready_and_ask(&[10, 11])).await);
+        assert_eq!(
+            world.with(|world| world.changes.clone()),
+            [(11, change(&["dace", "elza"], &[]))]
+        );
+
+        let again = Action::ChangeReviewers {
+            repo: REPO.to_owned(),
+            number: 10,
+            change: change(&["dace"], &[]),
+        };
+        assert_ok!(service.perform_action(&again).await);
+        assert_eq!(
+            world.with(|world| world.changes.last().cloned()),
+            Some((10, change(&["dace"], &[])))
+        );
     }
 
     #[tokio::test]

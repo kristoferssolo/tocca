@@ -52,52 +52,79 @@ fn ReviewerActions(pr: PullRequest, actions: Vec<Action>) -> Element {
             ActionButtons { actions }
         };
     };
-    let change = choice.change();
     if pr.state == PrState::Open {
+        let change = choice.change();
+        let primary = actions.is_empty();
         return rsx! {
-            ActionButtons { actions: actions.clone() }
+            for (index, action) in actions.into_iter().enumerate() {
+                FixButton {
+                    pr: pr.clone(),
+                    choice: choice.clone(),
+                    action,
+                    primary: index == 0,
+                }
+            }
             OpenReviewers {
                 pr,
                 choice,
                 change,
-                primary: actions.is_empty(),
+                primary,
             }
         };
     }
     let loading = state.reviewers.awaits_usual(&pr);
-    let actions = actions
-        .into_iter()
-        .map(|action| choice.with_reviewers(action));
-    let tip = choice.describe(&change);
-    let from = (pr.repo.clone(), pr.number);
     rsx! {
-        for (index, action) in actions.enumerate() {
+        for (index, action) in actions.into_iter().enumerate() {
             if index == 0 {
                 ReviewerMenu { pr: pr.clone(), choice: choice.clone(), primary: true,
-                    if loading {
-                        button {
-                            r#type: "button",
-                            class: "btn btn-small btn-primary",
-                            disabled: true,
-                            "Finding reviewers…"
-                        }
-                    } else {
-                        ActionButton {
-                            action,
-                            primary: true,
-                            tip: tip.clone(),
-                            from: from.clone(),
-                        }
+                    FixButton {
+                        pr: pr.clone(),
+                        choice: choice.clone(),
+                        action,
+                        primary: true,
                     }
                 }
             } else if !loading {
-                ActionButton {
+                FixButton {
+                    pr: pr.clone(),
+                    choice: choice.clone(),
                     action,
                     primary: false,
-                    tip: tip.clone(),
-                    from: from.clone(),
                 }
             }
+        }
+    }
+}
+
+/// A fix offered on `pr`. One that marks pull requests ready asks the people
+/// picked on `pr`, so it waits until they are known.
+#[component]
+fn FixButton(pr: PullRequest, choice: ReviewerChoice, action: Action, primary: bool) -> Element {
+    let state = use_context::<AppState>();
+    let action = choice.with_reviewers(action);
+    let Action::MarkReady { reviewers, .. } = &action else {
+        return rsx! {
+            ActionButton { action, primary }
+        };
+    };
+    if state.reviewers.awaits_usual(&pr) {
+        return rsx! {
+            button {
+                r#type: "button",
+                class: "btn btn-small",
+                class: if primary { "btn-primary" },
+                disabled: true,
+                "Finding reviewers…"
+            }
+        };
+    }
+    let tip = choice.describe(reviewers);
+    rsx! {
+        ActionButton {
+            action,
+            primary,
+            tip,
+            from: (pr.repo, pr.number),
         }
     }
 }

@@ -123,12 +123,12 @@ mod tests {
     use super::*;
     use crate::{
         api::Inbox,
-        domain::Context,
+        domain::{Action, Context, ReviewerChange},
         fixtures::{self, builders},
         ui::{AppState, detail::ContextActions, state::use_app_state},
     };
     use claims::{assert_some, assert_some_eq};
-    use dioxus::core::NoOpMutations;
+    use dioxus::core::{Mutation, NoOpMutations};
     use jiff::Timestamp;
     use std::{cell::Cell, rc::Rc};
 
@@ -144,18 +144,18 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct HarnessProps(Rc<Cell<Option<AppState>>>);
+    struct HarnessProps(Rc<Cell<Option<AppState>>>, Vec<Action>);
 
     impl PartialEq for HarnessProps {
         fn eq(&self, other: &Self) -> bool {
-            Rc::ptr_eq(&self.0, &other.0)
+            Rc::ptr_eq(&self.0, &other.0) && self.1 == other.1
         }
     }
 
-    /// The actions of an open pull request nobody was asked to review
+    /// An open pull request nobody was asked to review, with its fixes
     #[allow(non_snake_case)]
     fn Harness(props: HarnessProps) -> Element {
-        let HarnessProps(handle) = props;
+        let HarnessProps(handle, actions) = props;
         let mut state = use_app_state(Inbox::default());
         use_hook(|| {
             let people = People::Loaded(Arc::new(fixtures::reviewer_options()));
@@ -168,24 +168,31 @@ mod tests {
         });
         handle.set(Some(state));
         rsx! {
-            ContextActions {
-                context: Context::PullRequest(pull_request()),
-                actions: Vec::new(),
-            }
+            ContextActions { context: Context::PullRequest(pull_request()), actions }
         }
     }
 
-    fn start() -> (VirtualDom, AppState) {
+    /// The harness with the text it shows
+    fn start(actions: Vec<Action>) -> (VirtualDom, AppState, Vec<String>) {
         let handle = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(Harness, HarnessProps(Rc::clone(&handle)));
-        dom.rebuild_in_place();
+        let mut dom =
+            VirtualDom::new_with_props(Harness, HarnessProps(Rc::clone(&handle), actions));
+        let texts = dom
+            .rebuild_to_vec()
+            .edits
+            .into_iter()
+            .filter_map(|edit| match edit {
+                Mutation::CreateTextNode { value, .. } => Some(value),
+                _ => None,
+            })
+            .collect();
         let state = assert_some!(handle.get());
-        (dom, state)
+        (dom, state, texts)
     }
 
     #[test]
     fn the_list_stays_open_while_the_button_changes() {
-        let (mut dom, state) = start();
+        let (mut dom, state, _) = start(Vec::new());
         // Unpicking everyone turns the button into a plain one, and picking
         // someone turns it back
         for (login, on) in [
@@ -203,8 +210,21 @@ mod tests {
     }
 
     #[test]
+    fn an_open_pull_request_asks_as_its_stack_is_marked_ready() {
+        let pr = pull_request();
+        let (_dom, _, texts) = start(vec![Action::MarkReady {
+            repo: pr.repo,
+            numbers: vec![pr.number, 215],
+            share: true,
+            reviewers: ReviewerChange::default(),
+        }]);
+        let label = "Mark stack ready, ask 3, and share (2)";
+        assert!(texts.iter().any(|text| text == label), "{texts:?}");
+    }
+
+    #[test]
     fn picks_made_while_a_change_goes_out_stay() {
-        let (dom, state) = start();
+        let (dom, state, _) = start(Vec::new());
         let pr = pull_request();
         dom.in_runtime(|| {
             let reviewers = state.reviewers;
