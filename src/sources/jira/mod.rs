@@ -239,7 +239,11 @@ impl JiraClient {
             let page: SearchPage = self
                 .send_for_json(self.http.post(self.url(SEARCH_PATH)).json(&request))
                 .await?;
-            next_page_token = page.next_page_token().map(str::to_owned);
+            let following = page.next_page_token().map(str::to_owned);
+            if following.is_some() && following == next_page_token {
+                return Err(JiraError::RepeatedPage);
+            }
+            next_page_token = following;
             tickets.reserve(page.issue_count());
             for issue in page.into_issues() {
                 tickets.extend(self.ticket(issue, me).await);
@@ -456,7 +460,7 @@ impl fmt::Debug for JiraClient {
 mod tests {
     use super::*;
     use crate::domain::StatusCategory;
-    use claims::{assert_ok, assert_some};
+    use claims::{assert_err, assert_ok, assert_some};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
     use std::{assert_matches, fs};
@@ -543,6 +547,24 @@ mod tests {
         assert_eq!(tickets[0].url, format!("{}/browse/DEMO-42", server.uri()));
         assert_eq!(tickets[2].status, "Done");
         assert_eq!(tickets[2].category, StatusCategory::Done);
+    }
+
+    #[tokio::test]
+    async fn a_search_page_that_leads_to_itself_ends_the_search() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/search/jql"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "issues": [], "nextPageToken": "again" })),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let error = assert_err!(client(&server).assigned_tickets(14).await);
+
+        assert_matches!(error, JiraError::RepeatedPage);
     }
 
     /// An issue shaped like a real one: a screenshot that `alt` names, and a

@@ -36,6 +36,9 @@ pub enum JiraError {
     /// A successful response whose body does not have the documented shape.
     #[error("Jira sent a response that does not have the expected shape")]
     Decode(#[source] serde_json::Error),
+    /// A search page whose next page is itself, which would never end
+    #[error("Jira returned the same search page twice")]
+    RepeatedPage,
     /// An issue key that [`TicketKey::parse`] rejects, such as one whose
     /// project prefix contains an underscore.
     #[error("Jira returned the issue key {0:?}, which is not a valid ticket key")]
@@ -109,6 +112,7 @@ impl JiraError {
             Self::RateLimited { .. } => FailureKind::RateLimited,
             Self::Status { status, .. } => FailureKind::Status(status.as_u16()),
             Self::Decode(_)
+            | Self::RepeatedPage
             | Self::InvalidTicketKey(_)
             | Self::UnknownStatusCategory { .. }
             | Self::BadRedirect => FailureKind::UnexpectedResponse,

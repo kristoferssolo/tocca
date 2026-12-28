@@ -60,6 +60,9 @@ pub enum SlackError {
         #[source]
         source: serde_json::Error,
     },
+    /// A page whose next page is itself, which would never end
+    #[error("Slack returned the same page of {method} twice")]
+    RepeatedPage { method: &'static str },
     /// A message `ts` that is not `<seconds>.<microseconds>`.
     #[error("Slack sent the message timestamp {0:?}, which tocca cannot read")]
     InvalidTimestamp(String),
@@ -84,7 +87,9 @@ impl SlackError {
             Self::RateLimited { .. } => FailureKind::RateLimited,
             Self::Api { .. } | Self::AlreadyShared { .. } => FailureKind::Rejected,
             Self::Status { status, .. } => FailureKind::Status(status.as_u16()),
-            Self::Decode { .. } | Self::InvalidTimestamp(_) => FailureKind::UnexpectedResponse,
+            Self::Decode { .. } | Self::RepeatedPage { .. } | Self::InvalidTimestamp(_) => {
+                FailureKind::UnexpectedResponse
+            }
         }
     }
 }
