@@ -62,7 +62,7 @@ pub struct Fits {
 }
 
 /// Where the user was when they pressed the key
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Focused {
     /// The item with the keyboard focus, on its row or inside it
     pub item: Option<ThreadId>,
