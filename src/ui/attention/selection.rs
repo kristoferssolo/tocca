@@ -280,16 +280,6 @@ impl AppState {
             self.attention.keep_choice();
         }
     }
-
-    /// Whether the user's moves are on screen right now, without subscribing
-    pub fn attends_now(self) -> bool {
-        *self.section.peek() == Section::Attention
-            && self
-                .query
-                .peek()
-                .as_deref()
-                .is_none_or(|query| query.trim().is_empty())
-    }
 }
 
 #[cfg(test)]

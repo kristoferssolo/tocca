@@ -32,7 +32,7 @@ impl AppState {
     /// A step or item that is over hands over to what comes next, with the
     /// keyboard focus if it was there.
     pub fn on_inbox_update(self, apply: impl FnOnce()) {
-        if !self.attends_now() {
+        if !self.attends() {
             apply();
             self.forget_removed_item();
             return;

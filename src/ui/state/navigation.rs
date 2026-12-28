@@ -35,7 +35,7 @@ impl AppState {
     /// Shows item `id` with all its sources and makes it the one the user
     /// works in: in the main pane, or expanded in the list on show there.
     pub(in crate::ui) fn open(mut self, id: ThreadId) {
-        if self.attends_now() {
+        if self.attends() {
             self.open_whole(&id);
             return;
         }
@@ -48,7 +48,7 @@ impl AppState {
     /// Makes the expanded item `id` the one the user works in, which turns
     /// the right sidebar to its details when it was another one.
     pub(in crate::ui) fn activate(mut self, id: ThreadId) {
-        if self.attends_now() || !self.expanded.peek().contains(&id) {
+        if self.attends() || !self.expanded.peek().contains(&id) {
             return;
         }
         let listed = self.listed.peek();
