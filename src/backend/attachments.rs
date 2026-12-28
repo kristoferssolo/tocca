@@ -12,12 +12,11 @@ use crate::{
     domain::{Attachment, Context},
     sources::jira::{JiraClient, JiraError},
 };
-use base64::{Engine, encoded_len, engine::general_purpose::STANDARD};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use dioxus::logger::tracing::warn;
 use std::{
     cmp::Reverse,
     ffi::OsStr,
-    fmt::Write as _,
     io,
     path::{Path, PathBuf},
     process,
@@ -116,14 +115,7 @@ impl AttachmentImages {
 }
 
 fn data_url(attachment: &Attachment, bytes: &[u8]) -> String {
-    let encoded = encoded_len(bytes.len(), true).unwrap_or(0);
-    let mut out = String::with_capacity(
-        "data:;base64,"
-            .len()
-            .saturating_add(attachment.mime_type.len())
-            .saturating_add(encoded),
-    );
-    let _ = write!(out, "data:{};base64,", attachment.mime_type);
+    let mut out = format!("data:{};base64,", attachment.mime_type);
     STANDARD.encode_string(bytes, &mut out);
     out
 }
