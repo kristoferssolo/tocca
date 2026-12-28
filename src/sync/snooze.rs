@@ -139,7 +139,14 @@ mod tests {
         clock_calls: Arc<AtomicUsize>,
     }
 
+    /// A service whose clock has stood still since before it was built, so a
+    /// slow start does not bring an expiry closer
     async fn setup(keys: &[&str], marks: &[(&str, Mark)]) -> Setup {
+        time::pause();
+        without_auto_advance(build(keys, marks)).await
+    }
+
+    async fn build(keys: &[&str], marks: &[(&str, Mark)]) -> Setup {
         let (dir, store) = open_store().await;
         let start = ts(START);
         let tickets = keys
@@ -177,7 +184,6 @@ mod tests {
         let mut s = setup(&["OPS-1"], &[]).await;
         assert_eq!(s.service.configured_sources(), []);
 
-        time::pause();
         let snoozed = assert_ok!(without_auto_advance(s.service.snooze(&id, until)).await);
         assert_eq!(snoozed.threads[0].state, ThreadState::Snoozed { until });
         assert_eq!(assert_some!(s.sub.next_change().await).revision, 1);
@@ -216,7 +222,6 @@ mod tests {
         let id = thread_id("OPS-1");
         let mut s = setup(&["OPS-1"], &[]).await;
 
-        time::pause();
         let waited = assert_ok!(without_auto_advance(s.service.wait(&id, Some(remind_at))).await);
         assert_eq!(waited.threads[0].state, ThreadState::Waiting);
         assert_eq!(assert_some!(s.sub.next_change().await).revision, 1);
@@ -243,7 +248,6 @@ mod tests {
         let (id_a, id_b) = (thread_id("OPS-20"), thread_id("OPS-21"));
         let mut s = setup(&["OPS-20", "OPS-21"], &[]).await;
 
-        time::pause();
         let initial_until = ts("2026-12-11T10:05:00Z");
         let extended_until = ts("2026-12-11T10:15:00Z");
 
@@ -281,7 +285,6 @@ mod tests {
         );
         let mut s = setup(&["OPS-10", "OPS-11", "OPS-12"], &[]).await;
 
-        time::pause();
         let until_a = ts("2026-12-11T10:10:00Z");
         let until_b = ts("2026-12-11T10:03:00Z");
         let until_c = ts("2026-12-11T10:20:00Z");
@@ -340,7 +343,6 @@ mod tests {
             ThreadState::Snoozed { until }
         );
 
-        time::pause();
         settle_tasks().await;
 
         time::advance(Duration::from_hours(24)).await;
@@ -357,7 +359,6 @@ mod tests {
     async fn dropping_service_terminates_expiry_task() {
         let until = ts("2026-12-11T11:00:00Z");
         let s = setup(&["OPS-5"], &[("OPS-5", Mark::Snoozed { until })]).await;
-        time::pause();
         settle_tasks().await;
         let calls_before_drop = s.clock_calls.load(Ordering::SeqCst);
 
