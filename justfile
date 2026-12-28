@@ -175,7 +175,8 @@ package: licenses
 
 install_dir := env("TOCCA_INSTALL_DIR", "/Applications")
 
-# Bundle the release app and install it, replacing an earlier copy
+# The `local` profile in Cargo.toml trades some optimization for build time.
+# Bundle the app and install it, replacing an earlier copy
 [macos]
 [group("build")]
 install: licenses
@@ -183,7 +184,7 @@ install: licenses
     set -euo pipefail
     out_dir=target/install
     rm -rf "$out_dir"
-    dx bundle --release --package-types macos --out-dir "$out_dir"
+    dx bundle --profile local --package-types macos --out-dir "$out_dir"
     app="$(find "$out_dir" -name '*.app' -prune -print -quit)"
     if [[ -z "$app" ]]; then
         echo "dx bundle produced no .app in $out_dir" >&2
@@ -197,9 +198,10 @@ install: licenses
 # Install the binary and the assets Dioxus loads relative to it
 [linux]
 [group("build")]
-install: build
+install:
     #!/usr/bin/env bash
     set -euo pipefail
+    dx build --profile local
     app="${CARGO_TARGET_DIR:-target}/dx/tocca/release/linux/app"
     prefix="${TOCCA_INSTALL_DIR:-$HOME/.local}"
     # Match the case of Dioxus's compiled product name.

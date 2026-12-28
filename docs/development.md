@@ -8,9 +8,13 @@
 | `just check`   | Formatting, lint, CSS, Clippy, tests, docs              |
 | `just bundle`  | Bundle the release app for the native platform          |
 | `just package` | Build the native packages that a release publishes      |
-| `just install` | Install the release app (`/Applications` or `~/.local`) |
+| `just install` | Install a quicker build (`/Applications` or `~/.local`) |
 
 Run `just --list` to see all recipes.
+
+On macOS and Linux, `just install` uses the `local` profile, which skips
+link-time optimization to rebuild quickly. `just bundle` and `just package` use
+the `release` profile.
 
 - [Install from source](../README.md#install) for prerequisites and install paths.
 - **Tailwind CSS:** `dx` compiles `tailwind.css` into `assets/tailwind.css` on

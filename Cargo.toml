@@ -151,3 +151,11 @@ wiremock = "0.6"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# For `just install`: the release build without its slow cross-crate
+# optimization, so reinstalling after an edit takes seconds.
+[profile.local]
+inherits = "release"
+lto = "off"
+codegen-units = 256
+incremental = true
