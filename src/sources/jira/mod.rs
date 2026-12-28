@@ -34,12 +34,11 @@ use crate::{
         transitions::{IssueStatus, Transition, TransitionRequest, Transitions},
     },
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dioxus::logger::tracing::warn;
 use jiff::Timestamp;
 use reqwest::{
     Client, RequestBuilder, Response, StatusCode, Url,
-    header::{ACCEPT, AUTHORIZATION, HeaderValue, RETRY_AFTER},
+    header::{ACCEPT, RETRY_AFTER},
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -62,7 +61,6 @@ pub struct JiraClient {
     site_url: Url,
     email: String,
     api_token: String,
-    authorization: Option<HeaderValue>,
     /// The signed-in account's id, read once from `/myself`
     account_id: OnceLock<String>,
     /// Media Services file id by attachment id, or `None` when Jira did not
@@ -82,30 +80,12 @@ impl JiraClient {
         email: impl Into<String>,
         api_token: impl Into<String>,
     ) -> Self {
-        let email = email.into();
-        let api_token = api_token.into();
-        let mut raw = String::with_capacity(
-            email
-                .len()
-                .saturating_add(1)
-                .saturating_add(api_token.len()),
-        );
-        raw.push_str(&email);
-        raw.push(':');
-        raw.push_str(&api_token);
-        let mut header = String::from("Basic ");
-        STANDARD.encode_string(&raw, &mut header);
-        let authorization = HeaderValue::from_str(&header).ok().map(|mut value| {
-            value.set_sensitive(true);
-            value
-        });
         Self {
             http,
             site: site.as_str().trim_end_matches('/').to_owned(),
             site_url: site.clone(),
-            email,
-            api_token,
-            authorization,
+            email: email.into(),
+            api_token: api_token.into(),
             account_id: OnceLock::new(),
             media_ids: Mutex::default(),
         }
@@ -399,10 +379,7 @@ impl JiraClient {
     }
 
     fn sign(&self, request: RequestBuilder) -> RequestBuilder {
-        match &self.authorization {
-            Some(header) => request.header(AUTHORIZATION, header.clone()),
-            None => request.basic_auth(&self.email, Some(&self.api_token)),
-        }
+        request.basic_auth(&self.email, Some(&self.api_token))
     }
 }
 

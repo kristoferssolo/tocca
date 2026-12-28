@@ -36,7 +36,7 @@ use crate::sources::slack::{messages::SlackMessage, users::UserInfo};
 use jiff::Timestamp;
 use reqwest::{
     Client, RequestBuilder, Url,
-    header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, RETRY_AFTER},
+    header::{CONTENT_TYPE, RETRY_AFTER},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -66,7 +66,6 @@ pub struct SlackClient {
     /// Base URL without a trailing slash, such as `https://slack.com/api`.
     api_base: String,
     token: String,
-    authorization: Option<HeaderValue>,
     /// The user's Slack id, such as `U024BE7LH`.
     user_id: String,
     /// Jira project prefixes for [`crate::domain::TicketKey::find_in`].
@@ -96,19 +95,10 @@ impl SlackClient {
         projects: Vec<String>,
         lookback: Duration,
     ) -> Self {
-        let token = token.into();
-        let authorization =
-            HeaderValue::from_str(&format!("Bearer {token}"))
-                .ok()
-                .map(|mut value| {
-                    value.set_sensitive(true);
-                    value
-                });
         Self {
             http,
             api_base: api_base.as_str().trim_end_matches('/').to_owned(),
-            token,
-            authorization,
+            token: token.into(),
             user_id: user_id.into(),
             projects,
             lookback,
@@ -355,11 +345,7 @@ impl SlackClient {
         method: &'static str,
         request: RequestBuilder,
     ) -> Result<T, SlackError> {
-        let request = match &self.authorization {
-            Some(header) => request.header(AUTHORIZATION, header.clone()),
-            None => request.bearer_auth(&self.token),
-        };
-        let response = request.send().await?;
+        let response = request.bearer_auth(&self.token).send().await?;
         let status = response.status();
         if !status.is_success() {
             let retry_after = response
