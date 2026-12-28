@@ -114,7 +114,9 @@ pub fn parse(text: &str) -> Vec<Block> {
 /// The message as one line of plain text, for titles.
 #[must_use]
 pub fn plain(text: &str) -> String {
-    if !text.contains(['\n', '`', '<', '*', '_', '~', '&']) && !has_list_prefix(text.trim_start()) {
+    if !text.contains(['\n', '`', '<', '*', '_', '~', '&'])
+        && list_item(text.trim_start(), false).is_none()
+    {
         return text.trim().to_owned();
     }
     let mut out = String::with_capacity(text.len());
@@ -214,15 +216,9 @@ fn suggestion(lines: &str) -> Block {
     let mut removed = Vec::new();
     let mut added = Vec::new();
     for raw in lines.split('\n') {
-        let decode = |line: &str| {
-            // Other escapes start `&amp;`, `&lt;`, or `&gt;`, so this finds
-            // only escaped backticks.
-            if line.contains("&#96;") {
-                unescape(&line.replace("&#96;", "`"))
-            } else {
-                unescape(line)
-            }
-        };
+        // Other escapes start `&amp;`, `&lt;`, or `&gt;`, so this finds only
+        // escaped backticks.
+        let decode = |line: &str| unescape(&line.replace("&#96;", "`"));
         if let Some(line) = raw.strip_prefix('-') {
             removed.push(decode(line));
         } else if let Some(line) = raw.strip_prefix('+') {
@@ -287,26 +283,6 @@ fn line_block(line: &str) -> Block {
     Block::Line(spans(line))
 }
 
-/// Zero-allocation check matching [`list_item`] for the [`plain`] fast path
-fn has_list_prefix(line: &str) -> bool {
-    if ["• ", "- ", "* ", "◦ ", "▪ "]
-        .iter()
-        .any(|bullet| line.starts_with(bullet))
-    {
-        return true;
-    }
-    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-    let prefix = if digits > 0 {
-        digits
-    } else if line.starts_with(|c: char| c.is_ascii_lowercase()) {
-        1
-    } else {
-        return false;
-    };
-    line.get(prefix..)
-        .is_some_and(|rest| rest.starts_with(". ") || rest.starts_with(") "))
-}
-
 /// `• item`, `- item`, `3. item`, or `b. item`: the marker, the text, and
 /// whether the item is nested. Slack draws nested bullets as `◦` and `▪`, and
 /// lettered items answer the numbered one above. Bullets come back as `•`
@@ -368,45 +344,18 @@ pub fn join_lines(lines: &[String]) -> String {
 /// Escapes text shared by the Jira, GitHub and Slack converters
 #[cfg(feature = "server")]
 pub fn push_escaped(out: &mut String, text: &str) {
-    let mut rest = text;
-    while let Some(index) = rest.find(['&', '<', '>']) {
-        let (prefix, tail) = rest.split_at(index);
-        out.push_str(prefix);
-        out.push_str(match tail.as_bytes().first() {
-            Some(b'&') => "&amp;",
-            Some(b'<') => "&lt;",
-            _ => "&gt;",
-        });
-        rest = tail.get(1..).unwrap_or_default();
-    }
-    out.push_str(rest);
+    let escaped = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    out.push_str(&escaped);
 }
 
 pub fn unescape(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_owned();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(rest.get(..amp).unwrap_or_default());
-        let after = rest.get(amp..).unwrap_or_default();
-        if let Some(tail) = after.strip_prefix("&lt;") {
-            out.push('<');
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix("&gt;") {
-            out.push('>');
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix("&amp;") {
-            out.push('&');
-            rest = tail;
-        } else {
-            out.push('&');
-            rest = after.get(1..).unwrap_or_default();
-        }
-    }
-    out.push_str(rest);
-    out
+    // `&amp;` last, so that `&amp;lt;` reads as `&lt;`
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 #[cfg(test)]
@@ -446,6 +395,10 @@ mod tests {
     #[case::snake_case("keep snake_case_names as is", "keep snake_case_names as is")]
     #[case::unpaired_marker("5 * 3 = 15", "5 * 3 = 15")]
     #[case::lines_join("first\n\nsecond", "first second")]
+    #[case::list_marker("- first", "• first")]
+    #[case::numbered("2) second", "2. second")]
+    #[case::deletion("```\n<suggestion>\n-old\n```", "Suggested change")]
+    #[case::suggestion("Use:\n```\n<suggestion>\n-old\n+new  value\n```", "Use: new value")]
     fn flattens_to_plain_text(#[case] input: &str, #[case] expected: &str) {
         assert_eq!(plain(input), expected);
     }
@@ -720,18 +673,5 @@ mod tests {
         #[case] expected: Vec<Block>,
     ) {
         assert_eq!(parse(message), expected);
-    }
-
-    #[test]
-    fn a_deletion_flattens_to_its_heading() {
-        assert_eq!(plain("```\n<suggestion>\n-old\n```"), "Suggested change");
-    }
-
-    #[test]
-    fn a_suggestion_flattens_to_its_new_lines() {
-        assert_eq!(
-            plain("Use:\n```\n<suggestion>\n-old\n+new  value\n```"),
-            "Use: new value"
-        );
     }
 }
