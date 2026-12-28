@@ -17,6 +17,8 @@ use crate::{
     settings::{Field, FieldError, SettingsForm},
     text::capitalize,
 };
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs::{self, OpenOptions},
     hash::{DefaultHasher, Hash, Hasher},
@@ -99,7 +101,8 @@ impl ConfigFile {
         check_text(&self.path, self.text.as_deref().unwrap_or(""))
     }
 
-    /// Every setting in the file as the form shows it
+    /// Every setting in the file as the form shows it, valid or not. Fails
+    /// only when the file is not valid TOML.
     pub fn form(&self) -> Result<SettingsForm, ConfigError> {
         let document = self.document()?;
         let mut form = SettingsForm::default();
@@ -226,8 +229,8 @@ pub fn field_error(error: &ConfigError) -> FieldError {
 }
 
 /// Writes `text` to a new temporary file beside `path`, to rename over it,
-/// creating the folder first when needed and keeping the permissions of the
-/// file it replaces
+/// creating the folder first when needed and, on Unix, keeping the permissions
+/// of the file it replaces
 fn write_temporary(path: &Path, text: &str) -> io::Result<PathBuf> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let folder = path.parent().unwrap_or_else(|| Path::new("."));
@@ -239,18 +242,24 @@ fn write_temporary(path: &Path, text: &str) -> io::Result<PathBuf> {
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     let temporary = PathBuf::from(temporary);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| match fs::metadata(path) {
-            Ok(replaced) => file.set_permissions(replaced.permissions()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        })
-        .and_then(|()| file.sync_all());
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    let replaced = match fs::metadata(path) {
+        Ok(replaced) => Some(replaced.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    // Private from the start, so nobody else can open it before it has the
+    // permissions of the file it replaces. A new config.toml stays private.
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temporary)?;
+    let written = file.write_all(text.as_bytes());
+    #[cfg(unix)]
+    let written = written
+        .and_then(|()| replaced.map_or(Ok(()), |permissions| file.set_permissions(permissions)));
+    let written = written.and_then(|()| file.sync_all());
     match written {
         Ok(()) => Ok(temporary),
         Err(error) => {
@@ -642,6 +651,11 @@ review_channel_id = \"C0123456789\"
         let config = assert_ok!(ConfigFile::save(&path, None, &filled));
         assert_eq!(config.github.login, "example-reader");
         assert_eq!(form_of(&path), filled);
+        #[cfg(unix)]
+        {
+            let mode = assert_ok!(fs::metadata(&path)).permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[rstest]
@@ -669,7 +683,7 @@ review_channel_id = \"C0123456789\"
         let target = write(&dir, MINIMAL);
         assert_ok!(fs::set_permissions(
             &target,
-            fs::Permissions::from_mode(0o600)
+            fs::Permissions::from_mode(0o640)
         ));
         let link = dir.path().join("link.toml");
         assert_ok!(std::os::unix::fs::symlink(&target, &link));
@@ -686,7 +700,7 @@ review_channel_id = \"C0123456789\"
         );
         assert!(assert_ok!(fs::read_to_string(&target)).contains("poll_interval_seconds = 90"));
         let mode = assert_ok!(fs::metadata(&target)).permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(mode & 0o777, 0o640);
     }
 
     #[rstest]
