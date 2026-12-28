@@ -264,11 +264,11 @@ mod meta {
     pub const SLACK_EXCLUDED_CHANNELS: FieldMeta = FieldMeta::text(
         "slack.excluded_channels",
         Slack,
-        "Excluded channels",
+        "Excluded conversations",
         "None",
     )
     .kind(List)
-    .hint("Comma-separated names or IDs to leave out of tocca");
+    .hint("Comma-separated channel names, DM names, or IDs to leave out of tocca");
     pub const REVIEW_STATUS: FieldMeta = FieldMeta::text(
         "workflow.review_status",
         Workflow,

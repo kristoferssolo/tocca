@@ -84,8 +84,8 @@ pub struct SlackClient {
     /// Jira project prefixes for [`crate::domain::TicketKey::find_in`].
     projects: Vec<String>,
     lookback: Duration,
-    /// Names or ids of channels whose threads are not read.
-    excluded_channels: Vec<String>,
+    /// Lowercased names or ids of channels and DMs left out of synced threads.
+    excluded: Vec<String>,
     /// Display names by user id.
     names: Mutex<HashMap<String, String>>,
     /// Permalinks by channel id and message `ts`, which never change.
@@ -143,19 +143,20 @@ impl SlackClient {
             user_id: user_id.into(),
             projects,
             lookback,
-            excluded_channels: Vec::new(),
+            excluded: Vec::new(),
             names: Mutex::default(),
             permalinks: Mutex::default(),
         }
     }
 
-    /// Leaves the channels with these names or ids out of synced threads,
-    /// in any case. DMs and group DMs cannot be left out.
+    /// Leaves the channels and DMs with these names or ids out of synced
+    /// threads, in any case. A DM's name is the other person's or app's. Group
+    /// DMs cannot be left out.
     #[must_use]
-    pub fn excluding(mut self, channels: Vec<String>) -> Self {
-        self.excluded_channels = channels
+    pub fn excluding(mut self, conversations: Vec<String>) -> Self {
+        self.excluded = conversations
             .into_iter()
-            .map(|channel| channel.to_lowercase())
+            .map(|conversation| conversation.to_lowercase())
             .collect();
         self
     }

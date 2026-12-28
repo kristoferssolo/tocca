@@ -100,7 +100,7 @@ impl SlackClient {
         // caller's fallback for a channel not listed here.
         let included = conversations
             .iter()
-            .filter(|conversation| !conversation.is_listed_in(&self.excluded_channels))
+            .filter(|conversation| !conversation.is_listed_in(&self.excluded))
             .collect::<Vec<_>>();
         let mut histories = Vec::with_capacity(included.len());
         let (chunks, remainder) = included.as_chunks::<4>();
@@ -164,10 +164,15 @@ impl SlackClient {
             _ => None,
         };
         let channel_name = conversation.display_name(other_person);
+        let direct_message = conversation.kind() == ChannelKind::DirectMessage;
+        // Checked only now because a DM's name takes a request to look up,
+        // which quiet DMs never need.
+        if direct_message && conversations::lists(&self.excluded, &channel_name) {
+            return Ok(Vec::new());
+        }
         // The ticket itself shows what the Jira app reports, so its messages
         // never start or join a conversation.
-        let jira_app =
-            conversation.kind() == ChannelKind::DirectMessage && channel_name == JIRA_APP;
+        let jira_app = direct_message && channel_name == JIRA_APP;
         if jira_app {
             history.retain(|message| !message.is_from_bot());
         }
@@ -472,26 +477,37 @@ mod tests {
         json!({ "is_im": true, "user": "U0JIRA" }),
         json!({ "user": "U0JIRA", "bot_id": "B0JIRA" }),
         "Ann mentioned you in a comment on DEMO-42 Export totals",
+        &[],
         false
     )]
     #[case::person_named_jira(
         json!({ "is_im": true, "user": "U0JIRA" }),
         json!({ "user": "U0JIRA" }),
         "Ann mentioned you in a comment on DEMO-42 Export totals",
+        &[],
         true
+    )]
+    #[case::excluded_by_name(
+        json!({ "is_im": true, "user": "U0JIRA" }),
+        json!({ "user": "U0JIRA" }),
+        "Ann mentioned you in a comment on DEMO-42 Export totals",
+        &["jira"],
+        false
     )]
     #[case::group(
         json!({ "is_mpim": true, "name": "mpdm-sam--ada-1" }),
         json!({ "user": "U0JIRA", "bot_id": "B0JIRA" }),
         "Ann mentioned you in a comment on DEMO-42 Export totals",
+        &["D0JIRA", "Jira"],
         true
     )]
     #[tokio::test]
-    async fn direct_messages_from_the_jira_app_are_ignored(
+    async fn jira_app_and_excluded_direct_messages_are_ignored(
         #[future(awt)] server: MockServer,
         #[case] mut conversation: Value,
         #[case] mut notice: Value,
         #[case] fallback: &str,
+        #[case] excluded: &[&str],
         #[case] kept: bool,
     ) {
         let ts = "1796988600.000800";
@@ -516,7 +532,8 @@ mod tests {
         }
 
         let oldest = assert_ok!(Timestamp::from_second(0));
-        let threads = assert_ok!(client(&server).threads_since(oldest).await);
+        let client = client(&server).excluding(excluded.iter().map(ToString::to_string).collect());
+        let threads = assert_ok!(client.threads_since(oldest).await);
 
         let texts = threads
             .iter()
