@@ -136,7 +136,8 @@ pub async fn add_note(thread: Option<ThreadId>, text: String) -> Result<NoteAdde
         .map_err(backend::failed("add_note"))
 }
 
-/// Replaces the text of a note
+/// Replaces the text of a note. Fails when the text is blank or the note is
+/// gone.
 #[post("/api/notes/edit")]
 pub async fn edit_note(id: NoteId, text: String) -> Result<Inbox, ServerFnError> {
     backend::shared()
@@ -146,7 +147,7 @@ pub async fn edit_note(id: NoteId, text: String) -> Result<Inbox, ServerFnError>
         .map_err(backend::failed("edit_note"))
 }
 
-/// Deletes a note
+/// Deletes a note. Fails when it is already gone.
 #[post("/api/notes/delete")]
 pub async fn delete_note(id: NoteId) -> Result<Inbox, ServerFnError> {
     backend::shared()

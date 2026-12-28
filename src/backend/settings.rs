@@ -188,7 +188,8 @@ fn token_state(store: &dyn SecretStore, source: Source) -> TokenState {
     }
 }
 
-/// Every problem `form` would have once saved
+/// Every problem `form` would have once saved. Fails only when config.toml
+/// cannot be read.
 pub fn check(form: &SettingsForm) -> Result<Vec<FieldError>, SettingsError> {
     let file = ConfigFile::read(&Config::default_path()?)?;
     Ok(match file.apply(form) {
@@ -200,6 +201,12 @@ pub fn check(form: &SettingsForm) -> Result<Vec<FieldError>, SettingsError> {
 
 /// Writes `form` into config.toml when it still matches `revision`, then
 /// restarts the backend with it
+///
+/// # Errors
+///
+/// Fails when config.toml cannot be read or written, or when the backend
+/// cannot restart with the file, which stays saved. A form with problems or a
+/// file that changed since is an `Ok` that says so.
 pub async fn save(revision: Option<u64>, form: &SettingsForm) -> Result<Saved, SettingsError> {
     match ConfigFile::save(&Config::default_path()?, revision, form) {
         Ok(_) => {}

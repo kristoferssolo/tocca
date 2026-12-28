@@ -163,7 +163,7 @@ pub async fn save_settings(
 }
 
 /// Stores `token` for `source` in the system credential store and restarts the
-/// sources with it
+/// sources with it. An error message never includes the token.
 #[post("/api/settings/token")]
 pub async fn store_token(source: Source, token: String) -> Result<TokenSaved, ServerFnError> {
     backend::settings::store_token(source, token)
