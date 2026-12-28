@@ -1,14 +1,10 @@
 use crate::{
     domain::{Mark, Note, NoteId, ThreadId, Wait},
     engine::{latest_activity, wait_signals},
-    sync::{
-        SyncService,
-        error::{Result, SyncError},
-        state::InboxSnapshot,
-    },
+    sync::{SyncService, error::Result, state::InboxSnapshot},
 };
 use jiff::Timestamp;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 impl SyncService {
     /// Snooze `thread_id` until `until`, persist the mark, rebuild, and notify
@@ -65,8 +61,8 @@ impl SyncService {
     ///
     /// # Errors
     ///
-    /// [`SyncError::UnknownThread`] when no current thread has `thread_id`,
-    /// or [`SyncError::Store`] when the wait cannot be saved.
+    /// [`crate::sync::SyncError::UnknownThread`] when no current thread has `thread_id`,
+    /// or [`crate::sync::SyncError::Store`] when the wait cannot be saved.
     pub async fn wait(
         &self,
         thread_id: &ThreadId,

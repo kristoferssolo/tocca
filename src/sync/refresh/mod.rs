@@ -319,7 +319,6 @@ mod tests {
         bench,
         domain::{Context, Placement, PullRequest, StatusCategory, ThreadId, Ticket, TicketKey},
         fixtures::builders,
-        store::Store,
         sync::{
             ContextSource, PullRequestRef, SourceError, SourceFetch, SourceFuture, SyncService,
             TicketFetcher,

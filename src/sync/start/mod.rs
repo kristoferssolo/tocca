@@ -20,10 +20,7 @@ use crate::{
     },
 };
 use jiff::Timestamp;
-use std::{
-    collections::HashMap,
-    sync::{Arc, MutexGuard, PoisonError},
-};
+use std::{collections::HashMap, sync::Arc};
 
 impl SyncService {
     /// Sets the status of the context with `context_key` by hand, or with

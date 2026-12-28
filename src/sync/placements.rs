@@ -10,10 +10,7 @@ use crate::{
         state::InboxSnapshot,
     },
 };
-use std::{
-    slice,
-    sync::{Arc, PoisonError},
-};
+use std::{slice, sync::Arc};
 
 impl SyncService {
     /// Adds the ticket `key` to the work item `target`, whoever it is
@@ -182,7 +179,7 @@ mod tests {
     use jiff::Timestamp;
     use rstest::rstest;
     use std::{
-        future::{Future, ready},
+        future::ready,
         sync::{
             Mutex,
             atomic::{AtomicUsize, Ordering},

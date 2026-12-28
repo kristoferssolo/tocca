@@ -124,7 +124,7 @@ mod tests {
     use claims::{assert_err, assert_none, assert_ok, assert_some, assert_some_eq};
     use jiff::Timestamp;
     use std::{
-        future::{Future, ready},
+        future::ready,
         sync::{
             Mutex,
             atomic::{AtomicUsize, Ordering},

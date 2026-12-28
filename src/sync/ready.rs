@@ -78,12 +78,12 @@ mod tests {
             tests::open_store,
         },
     };
-    use claims::{assert_err, assert_none, assert_ok, assert_some};
+    use claims::{assert_err, assert_none, assert_ok};
     use jiff::Timestamp;
     use rstest::rstest;
     use std::{
         assert_matches,
-        future::{Future, ready},
+        future::ready,
         sync::{Mutex, PoisonError},
     };
     use tempfile::TempDir;

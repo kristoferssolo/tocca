@@ -175,7 +175,7 @@ mod tests {
     use claims::{assert_ok, assert_some};
     use std::{
         collections::HashMap,
-        future::{Future, ready},
+        future::ready,
         sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},

@@ -9,7 +9,7 @@ use crate::{
 use jiff::Timestamp;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, PoisonError},
+    sync::Arc,
 };
 
 impl SyncService {

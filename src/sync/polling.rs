@@ -207,7 +207,7 @@ fn add_duration(instant: Instant, duration: Duration) -> Instant {
 mod tests {
     use super::*;
     use crate::{
-        store::{Source, Store},
+        store::Source,
         sync::{
             ContextSource, SourceError, SourceFetch, SourceFuture,
             tests::{open_store, subscribe, without_auto_advance},
@@ -218,7 +218,7 @@ mod tests {
     use rstest::rstest;
     use std::{
         collections::VecDeque,
-        future::{Future, ready},
+        future::ready,
         sync::{
             Arc, Mutex,
             atomic::{AtomicI64, AtomicUsize, Ordering},
