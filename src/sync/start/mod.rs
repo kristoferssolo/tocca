@@ -44,7 +44,7 @@ impl SyncService {
             .threads
             .iter()
             .flat_map(|thread| &thread.contexts)
-            .find(|context| context.context.has_key(context_key))
+            .find(|context| context.context.key() == context_key)
         else {
             return Err(SyncError::UnknownContext(context_key.to_owned()));
         };

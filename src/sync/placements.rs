@@ -120,7 +120,7 @@ impl SyncService {
             thread
                 .contexts
                 .iter()
-                .any(|entry| entry.context.has_key(context_key))
+                .any(|entry| entry.context.key() == context_key)
         }) else {
             return Err(SyncError::UnknownContext(context_key.to_owned()));
         };
@@ -405,7 +405,7 @@ mod tests {
                 .threads
                 .iter()
                 .flat_map(|thread| &thread.contexts)
-                .find(|entry| entry.context.has_key("ticket:OPS-9"))
+                .find(|entry| entry.context.key() == "ticket:OPS-9")
         );
         assert_eq!(added.placed, Some(Placed::Added));
 
