@@ -116,11 +116,7 @@ pub async fn refresh() -> Result<Inbox, ServerFnError> {
 /// Fails when the mark cannot be saved.
 #[post("/api/threads/snooze")]
 pub async fn snooze(thread: ThreadId, until: Timestamp) -> Result<Inbox, ServerFnError> {
-    backend::shared()
-        .await
-        .snooze(&thread, until)
-        .await
-        .map_err(backend::failed("snooze"))
+    backend::change("snooze", async |sync| sync.snooze(&thread, until).await).await
 }
 
 /// Marks `thread` as handled until it changes again
@@ -130,11 +126,7 @@ pub async fn snooze(thread: ThreadId, until: Timestamp) -> Result<Inbox, ServerF
 /// Fails when the mark cannot be saved.
 #[post("/api/threads/settle")]
 pub async fn settle(thread: ThreadId) -> Result<Inbox, ServerFnError> {
-    backend::shared()
-        .await
-        .settle(&thread)
-        .await
-        .map_err(backend::failed("settle"))
+    backend::change("settle", async |sync| sync.settle(&thread).await).await
 }
 
 /// Puts `thread` in Waiting, to come back to My work at `remind_at` unless
@@ -145,11 +137,7 @@ pub async fn settle(thread: ThreadId) -> Result<Inbox, ServerFnError> {
 /// Fails when the thread is gone or the wait cannot be saved.
 #[post("/api/threads/wait")]
 pub async fn wait(thread: ThreadId, remind_at: Option<Timestamp>) -> Result<Inbox, ServerFnError> {
-    backend::shared()
-        .await
-        .wait(&thread, remind_at)
-        .await
-        .map_err(backend::failed("wait"))
+    backend::change("wait", async |sync| sync.wait(&thread, remind_at).await).await
 }
 
 /// Removes a snooze, settle, or waiting mark from `thread`
@@ -159,11 +147,7 @@ pub async fn wait(thread: ThreadId, remind_at: Option<Timestamp>) -> Result<Inbo
 /// Fails when the mark cannot be removed.
 #[post("/api/threads/clear-mark")]
 pub async fn clear_mark(thread: ThreadId) -> Result<Inbox, ServerFnError> {
-    backend::shared()
-        .await
-        .clear_mark(&thread)
-        .await
-        .map_err(backend::failed("clear_mark"))
+    backend::change("clear_mark", async |sync| sync.clear_mark(&thread).await).await
 }
 
 /// Attaches a note to `thread`, or starts a thread of its own for `None`
@@ -248,11 +232,10 @@ pub async fn set_context_status(
     context: String,
     status: Option<ContextStatus>,
 ) -> Result<Inbox, ServerFnError> {
-    backend::shared()
-        .await
-        .set_context_status(&context, status)
-        .await
-        .map_err(backend::failed("set_context_status"))
+    backend::change("set_context_status", async |sync| {
+        sync.set_context_status(&context, status).await
+    })
+    .await
 }
 
 /// Takes up `thread`: moves its tickets that are still to do to the start
@@ -264,11 +247,7 @@ pub async fn set_context_status(
 /// be saved. Nothing changes here when the move fails.
 #[post("/api/threads/start")]
 pub async fn start(thread: ThreadId) -> Result<Inbox, ServerFnError> {
-    backend::shared()
-        .await
-        .start(&thread)
-        .await
-        .map_err(backend::failed("start"))
+    backend::change("start", async |sync| sync.start(&thread).await).await
 }
 
 /// The image attachment `id` of a ticket in the inbox as a `data:` URL, so
@@ -354,11 +333,10 @@ pub async fn move_context(
     context: String,
     thread: Option<ThreadId>,
 ) -> Result<Inbox, ServerFnError> {
-    backend::shared()
-        .await
-        .move_context(&context, thread.as_ref())
-        .await
-        .map_err(backend::failed("move_context"))
+    backend::change("move_context", async |sync| {
+        sync.move_context(&context, thread.as_ref()).await
+    })
+    .await
 }
 
 /// Takes back how the user placed the context `context`: a moved one goes
@@ -369,11 +347,10 @@ pub async fn move_context(
 /// Fails when the change cannot be saved.
 #[post("/api/contexts/placement/clear")]
 pub async fn clear_placement(context: String) -> Result<Inbox, ServerFnError> {
-    backend::shared()
-        .await
-        .clear_placement(&context)
-        .await
-        .map_err(backend::failed("clear_placement"))
+    backend::change("clear_placement", async |sync| {
+        sync.clear_placement(&context).await
+    })
+    .await
 }
 
 /// Marks each context in `seen`, by [`crate::domain::Context::key`], read
@@ -385,11 +362,7 @@ pub async fn clear_placement(context: String) -> Result<Inbox, ServerFnError> {
 /// Fails when the reads cannot be saved.
 #[post("/api/reads/read")]
 pub async fn mark_read(seen: Vec<(String, Option<Timestamp>)>) -> Result<Inbox, ServerFnError> {
-    backend::shared()
-        .await
-        .mark_read(&seen)
-        .await
-        .map_err(backend::failed("mark_read"))
+    backend::change("mark_read", async |sync| sync.mark_read(&seen).await).await
 }
 
 /// Marks the contexts with `contexts`, by [`crate::domain::Context::key`],
@@ -400,9 +373,8 @@ pub async fn mark_read(seen: Vec<(String, Option<Timestamp>)>) -> Result<Inbox, 
 /// Fails when the marks cannot be saved.
 #[post("/api/reads/unread")]
 pub async fn mark_unread(contexts: Vec<String>) -> Result<Inbox, ServerFnError> {
-    backend::shared()
-        .await
-        .mark_unread(&contexts)
-        .await
-        .map_err(backend::failed("mark_unread"))
+    backend::change("mark_unread", async |sync| {
+        sync.mark_unread(&contexts).await
+    })
+    .await
 }

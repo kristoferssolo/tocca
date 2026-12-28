@@ -1,12 +1,10 @@
 use crate::{
     api::{Inbox, NoteAdded, SourceStatus},
     backend::{ApiError, Backend, Live},
-    domain::{
-        Action, ContextStatus, LinkType, NewRelation, NoteId, ReviewerOptions, ThreadId, TicketKey,
-    },
+    domain::{Action, LinkType, NewRelation, NoteId, ReviewerOptions, ThreadId, TicketKey},
     fixtures,
     store::Source,
-    sync::{InboxSnapshot, PollConfig},
+    sync::{self, InboxSnapshot, PollConfig, SyncService},
 };
 use jiff::Timestamp;
 use std::{
@@ -133,52 +131,12 @@ impl Backend {
         Ok(live.inbox(&report.snapshot))
     }
 
-    /// Hides `thread` until `until`
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or when the mark cannot be saved.
-    pub async fn snooze(&self, thread: &ThreadId, until: Timestamp) -> Result<Inbox, ApiError> {
-        let live = self.live()?;
-        let snapshot = live.service.snooze(thread, until).await?;
-        Ok(live.inbox(&snapshot))
-    }
-
-    /// Settles `thread`
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or when the mark cannot be saved.
-    pub async fn settle(&self, thread: &ThreadId) -> Result<Inbox, ApiError> {
-        let live = self.live()?;
-        let snapshot = live.service.settle(thread).await?;
-        Ok(live.inbox(&snapshot))
-    }
-
-    /// Puts `thread` in Waiting until `remind_at`, or without a deadline
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend, when the thread is gone, or when the
-    /// wait cannot be saved.
-    pub async fn wait(
+    pub(super) async fn change(
         &self,
-        thread: &ThreadId,
-        remind_at: Option<Timestamp>,
+        run: impl AsyncFnOnce(&SyncService) -> sync::Result<Arc<InboxSnapshot>>,
     ) -> Result<Inbox, ApiError> {
         let live = self.live()?;
-        let snapshot = live.service.wait(thread, remind_at).await?;
-        Ok(live.inbox(&snapshot))
-    }
-
-    /// Removes the snooze, settle, or waiting mark of `thread`
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or when the mark cannot be removed.
-    pub async fn clear_mark(&self, thread: &ThreadId) -> Result<Inbox, ApiError> {
-        let live = self.live()?;
-        let snapshot = live.service.clear_mark(thread).await?;
+        let snapshot = run(&live.service).await?;
         Ok(live.inbox(&snapshot))
     }
 
@@ -256,34 +214,6 @@ impl Backend {
         Ok(self.live()?.service.reviewer_options(repo).await?)
     }
 
-    /// Sets or clears the hand-set status of the context with `context_key`
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend, for a context that is gone, or when the
-    /// status cannot be saved.
-    pub async fn set_context_status(
-        &self,
-        context_key: &str,
-        status: Option<ContextStatus>,
-    ) -> Result<Inbox, ApiError> {
-        let live = self.live()?;
-        let snapshot = live.service.set_context_status(context_key, status).await?;
-        Ok(live.inbox(&snapshot))
-    }
-
-    /// Takes up `thread`, moving its to-do tickets in Jira first
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend, for a thread that is gone, when Jira
-    /// rejects the move, or when a status cannot be saved.
-    pub async fn start(&self, thread: &ThreadId) -> Result<Inbox, ApiError> {
-        let live = self.live()?;
-        let snapshot = live.service.start(thread).await?;
-        Ok(live.inbox(&snapshot))
-    }
-
     /// The Jira site's issue link types
     ///
     /// # Errors
@@ -313,9 +243,8 @@ impl Backend {
                 return Err(ApiError::InvalidTicketKey(ticket.to_string()));
             }
         }
-        let live = self.live()?;
-        let snapshot = live.service.add_relation(key, relation, other).await?;
-        Ok(live.inbox(&snapshot))
+        self.change(async |sync| sync.add_relation(key, relation, other).await)
+            .await
     }
 
     /// Adds the ticket `key`, as the user typed it, to the work item
@@ -336,59 +265,8 @@ impl Backend {
         let key = key.trim();
         let parsed = TicketKey::parse(&key.to_ascii_uppercase())
             .ok_or_else(|| ApiError::InvalidTicketKey(key.to_owned()))?;
-        let live = self.live()?;
-        let snapshot = live.service.add_ticket(thread, &parsed, link).await?;
-        Ok(live.inbox(&snapshot))
-    }
-
-    /// Moves the context with `context_key` into the work item `thread`, or
-    /// into a work item of its own for `None`
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend, when the context or work item is gone,
-    /// or when the placement cannot be saved.
-    pub async fn move_context(
-        &self,
-        context_key: &str,
-        thread: Option<&ThreadId>,
-    ) -> Result<Inbox, ApiError> {
-        let live = self.live()?;
-        let snapshot = live.service.move_context(context_key, thread).await?;
-        Ok(live.inbox(&snapshot))
-    }
-
-    /// Takes back how the user placed the context with `context_key`
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or when the placement cannot be removed.
-    pub async fn clear_placement(&self, context_key: &str) -> Result<Inbox, ApiError> {
-        let live = self.live()?;
-        let snapshot = live.service.clear_placement(context_key).await?;
-        Ok(live.inbox(&snapshot))
-    }
-
-    /// Marks each context in `seen` read through the activity the user saw
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or when the reads cannot be saved.
-    pub async fn mark_read(&self, seen: &[(String, Option<Timestamp>)]) -> Result<Inbox, ApiError> {
-        let live = self.live()?;
-        let snapshot = live.service.mark_read(seen).await?;
-        Ok(live.inbox(&snapshot))
-    }
-
-    /// Marks the contexts with `context_keys` unread
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or when the marks cannot be saved.
-    pub async fn mark_unread(&self, context_keys: &[String]) -> Result<Inbox, ApiError> {
-        let live = self.live()?;
-        let snapshot = live.service.mark_unread(context_keys).await?;
-        Ok(live.inbox(&snapshot))
+        self.change(async |sync| sync.add_ticket(thread, &parsed, link).await)
+            .await
     }
 }
 

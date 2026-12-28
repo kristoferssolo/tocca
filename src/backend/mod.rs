@@ -29,14 +29,17 @@ use crate::{
     failure::FailureKind,
     sources::jira::JiraError,
     store::Store,
-    sync::{PollHandle, SyncError, SyncService},
+    sync::{self, InboxSnapshot, PollHandle, SyncError, SyncService},
 };
 use dioxus::{
     logger::tracing::{debug, error, warn},
     prelude::ServerFnError,
 };
 use jiff::Timestamp;
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 use thiserror::Error;
 use tokio::{spawn, sync::OnceCell, task};
 
@@ -195,6 +198,13 @@ pub async fn shared() -> Operation<'static> {
     backends().await.operate().await
 }
 
+pub async fn change(
+    operation: &'static str,
+    run: impl AsyncFnOnce(&SyncService) -> sync::Result<Arc<InboxSnapshot>>,
+) -> Result<Inbox, ServerFnError> {
+    shared().await.change(run).await.map_err(failed(operation))
+}
+
 /// Rebuilds the backend from the config file and the stored tokens, keeping
 /// the open store, and swaps it in. Returns the new backend's inbox.
 ///
@@ -229,7 +239,6 @@ mod tests {
         assert_matches,
         hint::black_box,
         path::Path,
-        sync::Arc,
         time::{Duration, Instant},
     };
     use tempfile::{TempDir, tempdir};
@@ -480,7 +489,12 @@ mod tests {
         let inbox = backend.inbox();
         assert_eq!(inbox.setup, ["No config file", "No token"]);
         assert!(inbox.needs_config);
-        let error = assert_err!(backend.settle(&ThreadId::from_stored("x".to_owned())).await);
+        let thread = ThreadId::from_stored("x".to_owned());
+        let error = assert_err!(
+            backend
+                .change(async |sync| sync.settle(&thread).await)
+                .await
+        );
         assert_eq!(
             error.to_string(),
             "tocca is not set up: No config file; No token"
