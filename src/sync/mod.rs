@@ -35,7 +35,7 @@ pub use crate::sync::{
         ContextSource, PullRequestEditor, PullRequestRef, ReviewSharer, SharePullRequest,
         SourceFetch, SourceFuture, TicketFetcher, TicketLinker, TicketTransitioner,
     },
-    state::{InboxSnapshot, InboxSubscription},
+    state::InboxSnapshot,
 };
 use crate::{
     store::{Source, Store},
@@ -83,6 +83,7 @@ pub struct RefreshReport {
     pub snapshot: Arc<InboxSnapshot>,
 }
 
+#[cfg(test)]
 impl RefreshReport {
     /// Return true when every attempted source succeeded
     #[must_use]
@@ -90,24 +91,6 @@ impl RefreshReport {
         self.outcomes
             .values()
             .all(|outcome| matches!(outcome, SourceOutcome::Succeeded { .. }))
-    }
-
-    /// Return true when at least one attempted source failed
-    #[must_use]
-    pub fn has_errors(&self) -> bool {
-        !self.all_succeeded()
-    }
-
-    /// Longest rate-limit retry hint across failed sources, if any
-    #[must_use]
-    pub fn max_retry_after(&self) -> Option<Duration> {
-        self.outcomes
-            .values()
-            .filter_map(|outcome| match outcome {
-                SourceOutcome::Failed { retry_after, .. } => *retry_after,
-                SourceOutcome::Succeeded { .. } => None,
-            })
-            .max()
     }
 }
 
@@ -168,12 +151,6 @@ impl SyncService {
         self.inner.current_snapshot()
     }
 
-    /// Subscribe to snapshot revisions for streaming or change-driven UI updates
-    #[must_use]
-    pub fn subscribe(&self) -> InboxSubscription {
-        InboxSubscription::new(self.inner.watch_tx.subscribe())
-    }
-
     /// Wait until a snapshot newer than `since_revision` is published
     ///
     /// Returns immediately if the current snapshot already has
@@ -203,21 +180,6 @@ impl SyncService {
     /// is recorded as a Jira error in `sync_state`.
     pub async fn refresh(&self) -> Result<RefreshReport> {
         let report = self.inner.refresh_all_coalesced().await?;
-        self.apply_automatic_after(report).await
-    }
-
-    /// Refresh a single configured `source` without fetching other sources,
-    /// then apply automatic ticket transitions as [`Self::refresh`] does
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SyncError::SourceNotConfigured`] if `source` was not
-    /// registered, or [`SyncError::Store`] if `SQLite` persistence fails.
-    pub async fn refresh_source(&self, source: Source) -> Result<RefreshReport> {
-        if !self.inner.sources.contains_key(&source) {
-            return Err(SyncError::SourceNotConfigured(source));
-        }
-        let report = self.inner.refresh_selected(&[source]).await?;
         self.apply_automatic_after(report).await
     }
 
@@ -299,6 +261,24 @@ mod tests {
                 output = &mut future => return output,
                 () = task::yield_now() => {}
             }
+        }
+    }
+
+    /// Reads the snapshots `service` publishes from now on
+    pub(super) struct Subscription(watch::Receiver<Arc<InboxSnapshot>>);
+
+    pub(super) fn subscribe(service: &SyncService) -> Subscription {
+        Subscription(service.inner.watch_tx.subscribe())
+    }
+
+    impl Subscription {
+        pub(super) async fn next_change(&mut self) -> Option<Arc<InboxSnapshot>> {
+            self.0.changed().await.ok()?;
+            Some(Arc::clone(&self.0.borrow_and_update()))
+        }
+
+        pub(super) fn has_changed(&self) -> bool {
+            assert_ok!(self.0.has_changed())
         }
     }
 

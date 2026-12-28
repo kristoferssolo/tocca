@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Context, LinkType, ReviewerChange, ReviewerOptions, ThreadId, Ticket, TicketKey},
+    domain::{Context, LinkType, ReviewerChange, ReviewerOptions, Ticket, TicketKey},
     store::Source,
     sync::error::SourceError,
 };
@@ -21,27 +21,6 @@ impl PullRequestRef {
             number,
         }
     }
-
-    /// Parse a [`ThreadId`] produced by [`ThreadId::for_pull_request`]
-    #[must_use]
-    pub fn from_thread_id(id: &ThreadId) -> Option<Self> {
-        let rest = id.as_str().strip_prefix("pr:")?;
-        let (repo, number) = rest.rsplit_once('#')?;
-        if repo.is_empty() {
-            return None;
-        }
-        let number = number.parse::<u64>().ok()?;
-        Some(Self {
-            repo: repo.to_owned(),
-            number,
-        })
-    }
-
-    /// Convert to the [`ThreadId`] key expected by [`crate::engine::Input::shared_for_review`]
-    #[must_use]
-    pub fn to_thread_id(&self) -> ThreadId {
-        ThreadId::for_shared_pull_request(&self.repo, self.number)
-    }
 }
 
 /// Snapshot returned by a single [`ContextSource::fetch`] call
@@ -60,15 +39,6 @@ impl SourceFetch {
         Self {
             contexts,
             shared_prs: Vec::new(),
-        }
-    }
-
-    /// Create a fetch result with contexts and already-shared pull requests
-    #[must_use]
-    pub const fn with_shared_prs(contexts: Vec<Context>, shared_prs: Vec<PullRequestRef>) -> Self {
-        Self {
-            contexts,
-            shared_prs,
         }
     }
 }
@@ -159,29 +129,4 @@ pub trait PullRequestEditor: Send + Sync {
         number: u64,
         change: &'a ReviewerChange,
     ) -> SourceFuture<'a, ()>;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use claims::{assert_none, assert_some_eq};
-    use rstest::rstest;
-
-    #[test]
-    fn round_trips_pull_request_ref_with_thread_id() {
-        let pr_ref = PullRequestRef::new("acme/backend", 42);
-        let thread_id = pr_ref.to_thread_id();
-        assert_eq!(thread_id, ThreadId::for_pull_request("acme/backend", 42));
-        assert_some_eq!(PullRequestRef::from_thread_id(&thread_id), pr_ref);
-    }
-
-    #[rstest]
-    #[case::ticket("ticket:OPS-1")]
-    #[case::missing_repo("pr:#42")]
-    #[case::non_numeric("pr:acme/api#abc")]
-    #[case::no_hash("pr:acme/api")]
-    fn rejects_non_pr_thread_ids(#[case] raw: &str) {
-        let id = ThreadId::from_stored(raw.to_owned());
-        assert_none!(PullRequestRef::from_thread_id(&id));
-    }
 }

@@ -105,8 +105,8 @@ mod tests {
         fixtures::builders,
         store::Source,
         sync::{
-            InboxSubscription, SyncService,
-            tests::{open_store, ts, without_auto_advance},
+            SyncService,
+            tests::{Subscription, open_store, subscribe, ts, without_auto_advance},
         },
     };
     use claims::{assert_ok, assert_some};
@@ -153,7 +153,7 @@ mod tests {
     struct Setup {
         _dir: TempDir,
         service: SyncService,
-        sub: InboxSubscription,
+        sub: Subscription,
         clock_calls: Arc<AtomicUsize>,
     }
 
@@ -179,7 +179,7 @@ mod tests {
                 .build()
                 .await
         );
-        let sub = service.subscribe();
+        let sub = subscribe(&service);
         Setup {
             _dir: dir,
             service,
@@ -354,7 +354,7 @@ mod tests {
         let until = ts("2026-12-13T10:00:00Z"); // 48h away (crosses MAX_SNOOZE_SLEEP)
         let mut s = setup(&["OPS-99"], &[("OPS-99", Mark::Snoozed { until })]).await;
         assert_eq!(
-            s.sub.current().threads[0].state,
+            s.service.snapshot().threads[0].state,
             ThreadState::Snoozed { until }
         );
 

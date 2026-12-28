@@ -43,7 +43,10 @@ impl ContextSource for SlackSource {
                 .iter()
                 .map(|pr| PullRequestRef::new(&pr.repo, pr.number))
                 .collect();
-            Ok(SourceFetch::with_shared_prs(contexts, shared_prs))
+            Ok(SourceFetch {
+                contexts,
+                shared_prs,
+            })
         })
     }
 }
@@ -173,7 +176,7 @@ mod tests {
                 .build()
                 .await
         );
-        let report = assert_ok!(service.refresh_source(Source::Slack).await);
+        let report = assert_ok!(service.refresh().await);
         let id = ThreadId::for_slack_thread("D0ADA", "1796988600.000800");
         let ids = report
             .snapshot

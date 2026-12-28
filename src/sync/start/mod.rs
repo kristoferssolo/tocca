@@ -688,7 +688,7 @@ mod tests {
         );
 
         "In Progress".clone_into(&mut setup.jira_status.lock().expect("lock"));
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(setup.transitions.load(Ordering::SeqCst), 0);
         assert_eq!(thread.state, ThreadState::Inbox);
@@ -700,7 +700,7 @@ mod tests {
         assert_eq!(marks.len(), 1);
 
         // The next refresh sees no move and marks nothing again
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         assert_eq!(statuses(&only_thread(&report.snapshot)), statuses(&thread));
         assert_eq!(setup.store.saved().await.context_marks, marks);
     }
@@ -710,7 +710,7 @@ mod tests {
         let asked_at = ts("2026-12-14T09:30:00Z");
         let setup = setup("To Do", slack(&[(false, asked_at)])).await;
         "In Progress".clone_into(&mut setup.jira_status.lock().expect("lock"));
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         assert_eq!(
             slack_status(&only_thread(&report.snapshot)),
             (Turn::Mine, Some(ContextStatus::NeedsReply), false)
@@ -720,7 +720,7 @@ mod tests {
             (false, asked_at),
             (false, ts("2026-12-14T10:30:00Z")),
         ])];
-        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Slack]).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(slack_status(&thread), (Turn::New, None, true));
         assert!(setup.store.saved().await.context_marks.is_empty());
@@ -738,7 +738,7 @@ mod tests {
             (false, asked_at),
             (false, ts("2026-12-14T10:30:00Z")),
         ])];
-        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Slack]).await);
         assert_eq!(
             slack_status(&only_thread(&report.snapshot)),
             (Turn::New, None, true)
@@ -755,7 +755,7 @@ mod tests {
             to_status: "QA".to_owned(),
         };
         assert_ok!(setup.service.perform_action(&action).await);
-        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Slack]).await);
         assert_eq!(
             slack_status(&only_thread(&report.snapshot)),
             (Turn::New, None, true)
@@ -768,7 +768,7 @@ mod tests {
             (false, asked_at),
             (false, ts("2026-12-14T10:30:00Z")),
         ])];
-        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Slack]).await);
         assert_eq!(
             slack_status(&only_thread(&report.snapshot)),
             (Turn::New, None, true)
@@ -785,13 +785,13 @@ mod tests {
             assert_ok!(setup.service.start(&ThreadId::for_ticket(&key())).await);
         } else {
             "In Progress".clone_into(&mut setup.jira_status.lock().expect("lock"));
-            assert_ok!(setup.service.refresh_source(Source::Jira).await);
+            assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         }
         let started = only_thread(&setup.service.snapshot());
         assert_eq!(started.state, ThreadState::Inbox);
 
         "To Do".clone_into(&mut setup.jira_status.lock().expect("lock"));
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(slack_status(&thread), (Turn::New, None, true));
         assert_eq!(thread.state, ThreadState::Todo);
@@ -811,7 +811,7 @@ mod tests {
         );
 
         "To Do".clone_into(&mut setup.jira_status.lock().expect("lock"));
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         assert_eq!(
             slack_status(&only_thread(&report.snapshot)),
             (Turn::Theirs, Some(ContextStatus::Waiting), false)
@@ -899,7 +899,7 @@ mod tests {
     ) {
         let asked = slack(&[(false, ts("2026-12-14T09:30:00Z"))]);
         let setup = setup_with(cached, "In Progress", not_mine, asked).await;
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(slack_status(&thread), (Turn::New, None, true));
         assert!(setup.store.saved().await.context_marks.is_empty());
@@ -935,7 +935,7 @@ mod tests {
             (true, posted_at),
             (false, ts("2026-12-14T09:45:00Z")),
         ])];
-        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Slack]).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(statuses(&thread).last().copied(), Some((Turn::New, None)));
         assert!(setup.store.saved().await.context_marks.is_empty());
@@ -1073,7 +1073,7 @@ mod tests {
             ),
         ];
         for _ in 0..2 {
-            let report = assert_ok!(service.refresh_source(Source::Slack).await);
+            let report = assert_ok!(service.refresh_sources(&[Source::Slack]).await);
             assert_eq!(statuses(&report.snapshot), expected);
         }
         let marks = store.saved().await.context_marks;

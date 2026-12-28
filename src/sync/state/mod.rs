@@ -30,41 +30,6 @@ pub struct InboxSnapshot {
     pub sync_states: HashMap<Source, SyncState>,
 }
 
-/// Cheap subscription handle that yields new [`InboxSnapshot`] revisions
-///
-/// Backed by [`tokio::sync::watch`], so slow consumers never lag or queue
-/// stale snapshots and reads clone only an [`Arc`].
-#[derive(Debug)]
-pub struct InboxSubscription {
-    rx: watch::Receiver<Arc<InboxSnapshot>>,
-}
-
-impl InboxSubscription {
-    pub(super) const fn new(rx: watch::Receiver<Arc<InboxSnapshot>>) -> Self {
-        Self { rx }
-    }
-
-    /// Read the latest snapshot without waiting, marking it as seen
-    #[must_use]
-    pub fn current(&mut self) -> Arc<InboxSnapshot> {
-        Arc::clone(&self.rx.borrow_and_update())
-    }
-
-    /// Wait until a newer snapshot revision is published and return it
-    ///
-    /// Returns `None` once the owning [`crate::sync::SyncService`] is dropped.
-    pub async fn next_change(&mut self) -> Option<Arc<InboxSnapshot>> {
-        self.rx.changed().await.ok()?;
-        Some(Arc::clone(&self.rx.borrow_and_update()))
-    }
-
-    /// Report whether a newer snapshot is ready to be read
-    #[must_use]
-    pub fn has_changed(&self) -> bool {
-        self.rx.has_changed().unwrap_or(false)
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct RebuildConfig {
     pub jira_projects: Vec<String>,
@@ -412,7 +377,8 @@ impl CachedInputs {
                         self.dirty_threads = true;
                     }
                     for pr in shared_prs {
-                        self.shared_for_review.insert(pr.to_thread_id());
+                        self.shared_for_review
+                            .insert(ThreadId::for_shared_pull_request(&pr.repo, pr.number));
                     }
                     self.sync_states.insert(
                         source,

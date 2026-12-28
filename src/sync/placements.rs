@@ -330,7 +330,7 @@ mod tests {
             reads: Arc::default(),
         };
         let (store, service) = service(&dir, &jira).await;
-        assert_ok!(service.refresh_source(Source::Jira).await);
+        assert_ok!(service.refresh_sources(&[Source::Jira]).await);
         Setup {
             dir,
             store,
@@ -409,7 +409,7 @@ mod tests {
         drop(setup.service);
         let (_, restarted) = service(&setup.dir, &setup.jira).await;
         assert_eq!(items(&restarted.snapshot()), expected);
-        let refreshed = assert_ok!(restarted.refresh_source(Source::Jira).await);
+        let refreshed = assert_ok!(restarted.refresh_sources(&[Source::Jira]).await);
         assert_eq!(items(&refreshed.snapshot), expected);
         assert_eq!(setup.jira.reads.load(Ordering::SeqCst), 2);
     }

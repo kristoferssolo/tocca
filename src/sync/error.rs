@@ -32,6 +32,7 @@ impl SourceError {
     }
 
     /// Create a rate-limit error carrying an optional server retry hint
+    #[cfg(test)]
     #[must_use]
     pub fn rate_limited(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
         Self {
@@ -52,12 +53,6 @@ impl SourceError {
         .with_kind(FailureKind::Timeout)
     }
 
-    /// Wrap an underlying source client error, preserving its error chain
-    #[must_use]
-    pub fn with_source(error: impl StdError + Send + Sync + 'static) -> Self {
-        Self::from_error_with_retry_after(error, None)
-    }
-
     /// Wrap an underlying source client error together with a rate-limit retry hint
     #[must_use]
     pub fn from_error_with_retry_after(
@@ -76,13 +71,6 @@ impl SourceError {
     #[must_use]
     pub const fn with_kind(mut self, kind: FailureKind) -> Self {
         self.kind = kind;
-        self
-    }
-
-    /// Attach a rate-limit retry hint to this error
-    #[must_use]
-    pub const fn with_retry_after(mut self, retry_after: Duration) -> Self {
-        self.retry_after = Some(retry_after);
         self
     }
 
@@ -152,7 +140,7 @@ pub enum SyncError {
     #[error("store error: {0}")]
     Store(#[source] Arc<StoreError>),
 
-    /// Action or single-source refresh targeted a source that was not registered
+    /// Action targeted a source that was not registered
     #[error("source `{0}` is not configured")]
     SourceNotConfigured(Source),
 

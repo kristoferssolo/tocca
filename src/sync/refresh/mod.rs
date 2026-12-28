@@ -329,7 +329,10 @@ mod tests {
         domain::{Context, Placement, PullRequest, StatusCategory, ThreadId, Ticket, TicketKey},
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, PullRequestRef, SourceFuture, SyncService, TicketFetcher},
+        sync::{
+            ContextSource, PullRequestRef, SourceFuture, SyncService, TicketFetcher,
+            tests::subscribe,
+        },
     };
     use claims::{assert_ok, assert_some, assert_some_eq};
     use std::{
@@ -472,7 +475,7 @@ mod tests {
                 .await
         );
 
-        let report = assert_ok!(service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(service.refresh_sources(&[Source::Jira]).await);
         let asked = asked.lock().unwrap_or_else(PoisonError::into_inner).clone();
         (asked, report)
     }
@@ -539,8 +542,8 @@ mod tests {
                 .await
         );
 
-        let mut sub = service.subscribe();
-        assert_eq!(sub.current().revision, 0);
+        let mut sub = subscribe(&service);
+        assert_eq!(service.snapshot().revision, 0);
         let report = assert_ok!(service.refresh().await);
         assert!(report.all_succeeded());
         assert_eq!(report.snapshot.threads.len(), 2);
@@ -560,8 +563,10 @@ mod tests {
         );
 
         let fresh = SourceFetch::contexts(vec![ticket("OPS-9", "Fresh Jira", refresh_at)]);
-        let shared =
-            SourceFetch::with_shared_prs(Vec::new(), vec![PullRequestRef::new("acme/api", 10)]);
+        let shared = SourceFetch {
+            shared_prs: vec![PullRequestRef::new("acme/api", 10)],
+            ..SourceFetch::default()
+        };
         let service = assert_ok!(
             SyncService::builder(store.clone())
                 .with_clock(move || refresh_at)
@@ -576,8 +581,13 @@ mod tests {
         );
 
         let report = assert_ok!(service.refresh().await);
-        assert!(report.has_errors());
-        assert_some_eq!(report.max_retry_after(), Duration::from_secs(90));
+        assert_some_eq!(
+            report.outcomes.get(&Source::GitHub),
+            &SourceOutcome::Failed {
+                error: "GitHub rate limit exceeded".to_owned(),
+                retry_after: Some(Duration::from_secs(90)),
+            }
+        );
         let ids = report
             .snapshot
             .threads
@@ -874,7 +884,10 @@ mod tests {
         let shared_prs = (1_u64..=30)
             .map(|idx| PullRequestRef::new("acme/backend-service", idx))
             .collect();
-        SourceFetch::with_shared_prs(contexts, shared_prs)
+        SourceFetch {
+            contexts,
+            shared_prs,
+        }
     }
 
     #[tokio::test]

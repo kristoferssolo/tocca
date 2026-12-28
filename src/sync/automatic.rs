@@ -387,7 +387,7 @@ mod tests {
             Some("Could not move OPS-42 automatically: transition not available")
         );
 
-        assert_ok!(service.refresh_source(Source::GitHub).await);
+        assert_ok!(service.refresh_sources(&[Source::GitHub]).await);
         assert_eq!(transitions.load(Ordering::SeqCst), 1);
     }
 }

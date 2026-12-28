@@ -288,7 +288,8 @@ mod tests {
     use crate::{
         store::{Source, Store},
         sync::{
-            ContextSource, SourceError, SourceFetch, SourceFuture, tests::without_auto_advance,
+            ContextSource, SourceError, SourceFetch, SourceFuture,
+            tests::{subscribe, without_auto_advance},
         },
     };
     use claims::{assert_ok, assert_some};
@@ -399,8 +400,8 @@ mod tests {
                 .build()
                 .await
         );
-        let mut sub = service.subscribe();
-        assert_eq!(sub.current().revision, 0);
+        let mut sub = subscribe(&service);
+        assert_eq!(service.snapshot().revision, 0);
 
         time::pause();
 
@@ -519,8 +520,8 @@ mod tests {
                 .build()
                 .await
         );
-        let mut sub = service.subscribe();
-        assert_eq!(sub.current().revision, 0);
+        let mut sub = subscribe(&service);
+        assert_eq!(service.snapshot().revision, 0);
 
         time::pause();
 

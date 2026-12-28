@@ -214,7 +214,7 @@ mod tests {
         },
         fixtures::builders,
         store::{Source, Store},
-        sync::{ContextSource, SourceError, SourceFetch, SourceFuture},
+        sync::{ContextSource, SourceError, SourceFetch, SourceFuture, tests::subscribe},
     };
     use claims::{assert_none, assert_ok, assert_some};
     use rstest::rstest;
@@ -259,8 +259,8 @@ mod tests {
                 .build()
                 .await
         );
-        let mut sub = service.subscribe();
-        assert_eq!(sub.current().revision, 0);
+        let mut sub = subscribe(&service);
+        assert_eq!(service.snapshot().revision, 0);
 
         let snoozed = assert_ok!(service.snooze(&thread_id, until).await);
         assert_eq!(snoozed.threads[0].state, ThreadState::Snoozed { until });
