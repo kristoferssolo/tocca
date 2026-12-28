@@ -20,8 +20,8 @@ pub enum SlackError {
     /// `account_inactive`: the token is wrong, revoked, or its user is gone.
     #[error("Slack rejected the token on {method}: {code}")]
     InvalidAuth { method: &'static str, code: String },
-    /// `missing_scope`: the token lacks a scope. `needed` names it and
-    /// `provided` lists the token's scopes, when Slack says.
+    /// `missing_scope`: the token lacks the scope `needed`, when Slack
+    /// names it.
     #[error(
         "{method} needs the {} scope, which the token lacks",
         needed.as_deref().unwrap_or("unnamed")
@@ -29,7 +29,6 @@ pub enum SlackError {
     MissingScope {
         method: &'static str,
         needed: Option<String>,
-        provided: Option<String>,
     },
     /// `not_in_channel`: the user must join the channel first, such as before
     /// posting to the review channel.
@@ -100,7 +99,6 @@ struct Envelope {
     ok: bool,
     error: Option<String>,
     needed: Option<String>,
-    provided: Option<String>,
 }
 
 /// Decodes the body of an HTTP 200 response from `method`, turning
@@ -126,7 +124,6 @@ fn from_envelope(method: &'static str, envelope: Envelope) -> SlackError {
         "missing_scope" => SlackError::MissingScope {
             method,
             needed: envelope.needed,
-            provided: envelope.provided,
         },
         "not_in_channel" => SlackError::NotInChannel { method },
         _ => SlackError::Api { method, code },
@@ -193,8 +190,7 @@ mod tests {
         );
         assert_matches!(
             error,
-            SlackError::MissingScope { needed: Some(needed), provided: Some(provided), .. }
-                if needed == "chat:write" && provided.starts_with("channels:history,")
+            SlackError::MissingScope { needed: Some(needed), .. } if needed == "chat:write"
         );
     }
 
