@@ -112,13 +112,6 @@ impl SyncService {
 
     fn due_transitions(&self) -> Vec<Due> {
         let snapshot = self.snapshot();
-        if !snapshot
-            .threads
-            .iter()
-            .any(|thread| !thread.automatic.is_empty())
-        {
-            return Vec::new();
-        }
         let state = self.inner.lock_state();
         snapshot
             .threads
