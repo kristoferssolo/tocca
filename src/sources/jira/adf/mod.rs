@@ -295,78 +295,37 @@ fn push_marked(node: &Value, out: &mut String) {
         .get("marks")
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
-    if marks.is_empty() {
+    let text = raw.trim();
+    let Some((lead, trail)) = raw.split_once(text).filter(|_| !text.is_empty()) else {
         push_escaped(out, raw);
         return;
-    }
-
-    let mut code = false;
-    let mut strike = false;
-    let mut em = false;
-    let mut strong = false;
-    let mut href: Option<&str> = None;
-    for mark in marks {
-        match kind(mark) {
-            "code" => code = true,
-            "strike" => strike = true,
-            "em" => em = true,
-            "strong" => strong = true,
-            "link" if href.is_none() => href = attr(mark, "href"),
-            _ => {}
-        }
-    }
-    if !code && !strike && !em && !strong && href.is_none() {
-        push_escaped(out, raw);
-        return;
-    }
-
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        push_escaped(out, raw);
-        return;
-    }
-    let lead_len = raw.len().saturating_sub(raw.trim_start().len());
-    let (lead, rest) = raw.split_at_checked(lead_len).unwrap_or(("", raw));
-    let trail = rest.get(trimmed.len()..).unwrap_or_default();
+    };
+    let has = |name| marks.iter().any(|mark| kind(mark) == name);
+    let href = marks
+        .iter()
+        .filter(|mark| kind(mark) == "link")
+        .find_map(|mark| attr(mark, "href"));
+    let code = if has("code") { "`" } else { "" };
+    let styles = [("strong", '*'), ("em", '_'), ("strike", '~')]
+        .into_iter()
+        .filter(|(name, _)| code.is_empty() && has(name))
+        .map(|(_, marker)| marker)
+        .collect::<String>();
 
     out.push_str(lead);
-    if !code {
-        if strong {
-            out.push('*');
-        }
-        if em {
-            out.push('_');
-        }
-        if strike {
-            out.push('~');
-        }
-    }
+    out.push_str(&styles);
     if let Some(href) = href {
         out.push('<');
         push_escaped(out, href);
         out.push('|');
     }
-    if code {
-        out.push('`');
-        push_escaped(out, trimmed);
-        out.push('`');
-    } else {
-        push_escaped(out, trimmed);
-    }
+    out.push_str(code);
+    push_escaped(out, text);
+    out.push_str(code);
     if href.is_some() {
         out.push('>');
     }
-    if !code {
-        if strike {
-            out.push('~');
-        }
-        if em {
-            out.push('_');
-        }
-        if strong {
-            out.push('*');
-        }
-    }
+    out.extend(styles.chars().rev());
     out.push_str(trail);
 }
 
@@ -531,6 +490,15 @@ mod tests {
         marked_text("x", json!([{ "type": "code" }, { "type": "strong" }])),
         "`x`"
     )]
+    #[case::code_in_a_styled_link(
+        marked_text("x", json!([
+            { "type": "link", "attrs": { "href": "https://example.test/a" } },
+            { "type": "code" },
+            { "type": "em" },
+        ])),
+        "<https://example.test/a|`x`>"
+    )]
+    #[case::only_spaces(marked_text("  ", json!([{ "type": "strong" }])), "  ")]
     #[case::hard_break(json!({ "type": "hardBreak" }), "\n")]
     #[case::smart_link(json!({ "type": "inlineCard", "attrs": { "url": "https://example.test/a" } }), "<https://example.test/a>")]
     #[case::date(json!({ "type": "date", "attrs": { "timestamp": "1796860800000" } }), "2026-12-10")]
