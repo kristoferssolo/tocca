@@ -217,7 +217,7 @@ mod tests {
         domain::{ThreadId, TicketKey},
         ui::view::{
             step::asks,
-            tests::{fixture, fixture_threads, ts, with_ask},
+            tests::{fixture, fixture_threads, ts, with_ask, with_unread},
         },
     };
     use claims::assert_some;
@@ -226,11 +226,13 @@ mod tests {
     #[test]
     fn active_work_with_a_new_ask_stays_only_in_my_work() {
         let asked = with_ask(fixture("Payment holds API"), ts("2026-12-10T11:00:00Z"));
+        let asked = with_unread(asked, 0, "2026-12-10T11:00:00Z");
         let calm = fixture("Invoice PDF footer");
         let mut new = fixture("Payment holds API");
         new.id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("ORB-9999")));
         new.title = "Export holds".to_owned();
         new.state = ThreadState::Todo;
+        let new = with_unread(new, 0, "2026-12-10T11:00:00Z");
         let groups = Groups::of(&[Arc::new(asked.clone()), Arc::new(calm), Arc::new(new)]);
         let titles = |group: &[Arc<Thread>]| -> Vec<String> {
             group.iter().map(|thread| thread.title.clone()).collect()
@@ -238,6 +240,14 @@ mod tests {
         assert_eq!(titles(&groups.todo), ["Export holds"]);
         assert!(titles(&groups.inbox).contains(&"Payment holds API".to_owned()));
         assert!(asks(&asked), "it still shows that it asks something");
+        for (section, unread) in [
+            (Section::Inbox, 1),
+            (Section::Todo, 1),
+            (Section::Unread, 2),
+            (Section::Reviews, 0),
+        ] {
+            assert_eq!(groups.section_unread(section), unread, "{section:?}");
+        }
 
         let mut snoozed = asked;
         snoozed.state = ThreadState::Snoozed {
