@@ -10,9 +10,12 @@ mod reviewers;
 pub use crate::sources::github::error::GitHubError;
 use crate::{
     domain::{PrRole, PullRequest, Staging},
-    sources::github::{
-        graphql::{GraphQlClient, SearchData, SearchVariables, ThreadData, ThreadVariables},
-        model::{Page, PullRequestNode, ReviewThread, State, WorkflowRuns},
+    sources::{
+        github::{
+            graphql::{GraphQlClient, SearchData, SearchVariables, ThreadData, ThreadVariables},
+            model::{Page, PullRequestNode, ReviewThread, State, WorkflowRuns},
+        },
+        try_in_fours,
     },
 };
 use dioxus::logger::tracing::debug;
@@ -20,7 +23,7 @@ use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
-use tokio::{join, try_join};
+use tokio::join;
 
 const QUERY: &str = include_str!("pull_requests.graphql");
 
@@ -33,15 +36,9 @@ pub struct GitHubClient {
     staging_workflow: Option<String>,
 }
 
-/// An authored, merged PR into its repository's default branch
-struct StagingCandidate {
-    /// Position in the fetched pull requests
-    index: usize,
-    default_branch: String,
-}
-
 struct FetchedPullRequest {
     id: String,
+    /// The default branch an authored PR merged into
     staging_branch: Option<String>,
     pull_request: PullRequest,
 }
@@ -132,85 +129,49 @@ impl GitHubClient {
         let total = batches.iter().map(Vec::len).sum::<usize>();
         let mut seen = HashSet::with_capacity(total);
         let mut pull_requests = Vec::with_capacity(total);
-        let mut candidates = Vec::new();
+        // Positions in `pull_requests` by repository and default branch
+        let mut merged_into: BTreeMap<_, Vec<usize>> = BTreeMap::new();
         // A PR can match both reviewer searches after a re-request; keep
         // Requested ahead of Reviewed so requested=true wins.
-        for batch in batches {
-            for fetched in batch {
-                if !seen.insert(fetched.id) {
-                    continue;
-                }
-                if let Some(default_branch) = fetched.staging_branch {
-                    candidates.push(StagingCandidate {
-                        index: pull_requests.len(),
-                        default_branch,
-                    });
-                }
-                pull_requests.push(fetched.pull_request);
+        for fetched in batches.into_iter().flatten() {
+            if !seen.insert(fetched.id) {
+                continue;
             }
+            if let Some(branch) = fetched.staging_branch {
+                merged_into
+                    .entry((fetched.pull_request.repo.clone(), branch))
+                    .or_default()
+                    .push(pull_requests.len());
+            }
+            pull_requests.push(fetched.pull_request);
         }
-        if let Some(workflow) = &self.staging_workflow {
-            self.resolve_staging(workflow, candidates, &mut pull_requests)
-                .await?;
+        let Some(workflow) = &self.staging_workflow else {
+            return Ok(pull_requests);
+        };
+        let merged_into = merged_into.into_iter().collect::<Vec<_>>();
+        let latest = try_in_fours(&merged_into, |((repo, branch), _)| {
+            self.staging_runs(repo, branch, workflow)
+        })
+        .await?;
+        for ((_, indices), runs) in merged_into.iter().zip(latest) {
+            let Some(runs) = runs else {
+                continue;
+            };
+            let latest_run = runs.latest_created_at();
+            for &index in indices {
+                if let Some(pr) = pull_requests.get_mut(index) {
+                    let deployed = latest_run
+                        .zip(pr.merged_at)
+                        .is_some_and(|(run, merged)| run >= merged);
+                    pr.staging = if deployed {
+                        Staging::Deployed
+                    } else {
+                        Staging::Pending
+                    };
+                }
+            }
         }
         Ok(pull_requests)
-    }
-
-    /// Sets [`Staging`] on each candidate with one runs request per repository
-    async fn resolve_staging(
-        &self,
-        workflow: &str,
-        candidates: Vec<StagingCandidate>,
-        pull_requests: &mut [PullRequest],
-    ) -> Result<(), GitHubError> {
-        let mut by_repo: BTreeMap<&str, (String, Vec<usize>)> = BTreeMap::new();
-        for candidate in candidates {
-            let Some(pr) = pull_requests.get(candidate.index) else {
-                continue;
-            };
-            by_repo
-                .entry(pr.repo.as_str())
-                .or_insert_with(|| (candidate.default_branch, Vec::new()))
-                .1
-                .push(candidate.index);
-        }
-        let repos = by_repo.into_iter().collect::<Vec<_>>();
-        let mut resolved = Vec::new();
-        let (chunks, remainder) = repos.as_chunks::<4>();
-        for [a, b, c, d] in chunks {
-            let (ra, rb, rc, rd) = try_join!(
-                self.staging_runs(a.0, &(a.1).0, workflow),
-                self.staging_runs(b.0, &(b.1).0, workflow),
-                self.staging_runs(c.0, &(c.1).0, workflow),
-                self.staging_runs(d.0, &(d.1).0, workflow),
-            )?;
-            for (entry, runs) in [(a, ra), (b, rb), (c, rc), (d, rd)] {
-                if let Some(runs) = runs {
-                    let latest_run = runs.latest_created_at();
-                    resolved.extend((entry.1).1.iter().map(|&index| (index, latest_run)));
-                }
-            }
-        }
-        for (repo, (branch, indices)) in remainder {
-            if let Some(runs) = self.staging_runs(repo, branch, workflow).await? {
-                let latest_run = runs.latest_created_at();
-                resolved.extend(indices.iter().map(|&index| (index, latest_run)));
-            }
-        }
-        for (index, latest_run) in resolved {
-            let Some(pr) = pull_requests.get_mut(index) else {
-                continue;
-            };
-            let deployed = latest_run
-                .zip(pr.merged_at)
-                .is_some_and(|(run, merged)| run >= merged);
-            pr.staging = if deployed {
-                Staging::Deployed
-            } else {
-                Staging::Pending
-            };
-        }
-        Ok(())
     }
 
     /// Fetches the latest successful push run of `workflow` on `branch`.
@@ -260,7 +221,6 @@ impl GitHubClient {
         ticket_projects: &[&str],
     ) -> Result<Vec<FetchedPullRequest>, GitHubError> {
         let query = search.query(&self.organization, &self.login);
-        let mut seen = HashSet::new();
         let mut fetched = Vec::new();
         let mut cursor = None;
         loop {
@@ -286,9 +246,6 @@ impl GitHubClient {
                 let Some(role) = search.role_for(&node, &self.login) else {
                     continue;
                 };
-                if !seen.insert(node.id.clone()) {
-                    continue;
-                }
                 let threads = if role == PrRole::Author {
                     let page = node
                         .review_threads
@@ -301,9 +258,8 @@ impl GitHubClient {
                 let staging_branch = (role == PrRole::Author && node.state == State::Merged)
                     .then(|| node.default_branch_base().map(str::to_owned))
                     .flatten();
-                let id = node.id.clone();
                 fetched.push(FetchedPullRequest {
-                    id,
+                    id: node.id.clone(),
                     staging_branch,
                     pull_request: node.into_pull_request(
                         role,
