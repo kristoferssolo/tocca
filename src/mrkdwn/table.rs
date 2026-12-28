@@ -86,7 +86,7 @@ pub(super) fn table_cells(row: &str) -> Vec<String> {
 
 /// `cells`, each one line of mrkdwn, as a pipe row that [`crate::mrkdwn::parse`] reads back
 /// as a table row. A `|` outside a `<...>` reference is escaped as `\|`.
-#[cfg(any(feature = "jira", feature = "github"))]
+#[cfg(feature = "server")]
 pub fn table_row<S: AsRef<str>>(cells: &[S]) -> String {
     let mut row = String::from("|");
     for cell in cells {
@@ -107,7 +107,7 @@ pub fn table_row<S: AsRef<str>>(cells: &[S]) -> String {
 }
 
 /// The `| --- |` rule that marks the row above it as a table's head
-#[cfg(any(feature = "jira", feature = "github"))]
+#[cfg(feature = "server")]
 pub fn table_rule(columns: usize) -> String {
     let mut rule = String::with_capacity(columns.saturating_mul(6).saturating_add(1));
     rule.push('|');

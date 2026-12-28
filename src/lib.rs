@@ -12,9 +12,9 @@ mod api;
 mod backend;
 #[cfg(test)]
 mod bench;
-#[cfg(feature = "config")]
+#[cfg(feature = "server")]
 mod cli;
-#[cfg(feature = "config")]
+#[cfg(feature = "server")]
 mod config;
 mod domain;
 mod engine;
@@ -25,19 +25,21 @@ mod fixtures;
 mod logging;
 mod mrkdwn;
 mod settings;
+#[cfg(feature = "server")]
 mod sources;
-#[cfg(feature = "standup")]
+#[cfg(feature = "server")]
 mod standup;
-#[cfg(feature = "store")]
+#[cfg(feature = "server")]
 mod store;
-#[cfg(feature = "sync")]
+#[cfg(feature = "server")]
 mod sync;
+mod text;
 mod ui;
 
 #[cfg(feature = "server")]
 pub use crate::logging::init as init_logging;
 pub use crate::ui::App;
-#[cfg(feature = "config")]
+#[cfg(feature = "server")]
 pub use crate::{
     cli::{Command, InvalidCommand, parse_command},
     config::{TokenKind, authenticate, open_store},

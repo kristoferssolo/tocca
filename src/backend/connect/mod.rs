@@ -3,7 +3,7 @@ mod sources;
 use crate::{
     api::LoadedDays,
     backend::{
-        AttachmentImages, Backend, FIXTURES_VAR, Live, capitalize,
+        AttachmentImages, Backend, FIXTURES_VAR, Live,
         connect::sources::{github_source, jira_client, jira_source, slack_source},
         operations::source_name,
         with_credentials,
@@ -11,6 +11,7 @@ use crate::{
     config::{Config, ConfigError, SecretError, SecretStore, SecretToken, TokenKind},
     store::{Source, Store},
     sync::{PollConfig, SyncService},
+    text::capitalize,
 };
 use dioxus::logger::tracing::{error, info, warn};
 use reqwest::{Client, redirect::Policy};

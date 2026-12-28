@@ -15,6 +15,7 @@ use crate::{
         form::document::{apply_field, lookup, show},
     },
     settings::{Field, FieldError, SettingsForm},
+    text::capitalize,
 };
 use std::{
     fs::{self, OpenOptions},
@@ -230,13 +231,6 @@ pub fn field_error(error: &ConfigError) -> FieldError {
             message: other.to_string(),
         },
     }
-}
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// Writes `text` to a new temporary file beside `path`, to rename over it,

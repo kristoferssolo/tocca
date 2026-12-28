@@ -5,6 +5,7 @@ use crate::{
         Context, LinkDirection, LinkType, NewRelation, RELATES, RelatedTicket, Relations,
         StatusCategory, Thread, ThreadId, ThreadState, Ticket, TicketKey,
     },
+    text::capitalize,
     ui::view::search::contains_ci,
 };
 use std::sync::Arc;
@@ -20,22 +21,7 @@ pub(super) fn blocked_by<'a>(tickets: impl IntoIterator<Item = &'a Ticket>) -> O
             keys.push(link.other.key.as_str());
         }
     }
-    let wording = wording?;
-    let mut out = String::with_capacity(
-        wording
-            .len()
-            .saturating_add(1)
-            .saturating_add(keys.len().saturating_mul(10)),
-    );
-    push_sentence_case(&mut out, wording);
-    out.push(' ');
-    for (index, key) in keys.iter().enumerate() {
-        if index > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(key);
-    }
-    Some(out)
+    Some(format!("{} {}", capitalize(wording?), keys.join(", ")))
 }
 
 /// The tickets of `thread` that wait on a ticket that is not done
@@ -50,23 +36,6 @@ pub fn thread_blocked_by(thread: &Thread) -> Option<String> {
                 _ => None,
             }),
     )
-}
-
-/// `is blocked by` becomes `Is blocked by`.
-fn sentence_case(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    push_sentence_case(&mut out, text);
-    out
-}
-
-fn push_sentence_case(out: &mut String, text: &str) {
-    let mut chars = text.chars();
-    if let Some(first) = chars.next() {
-        for upper in first.to_uppercase() {
-            out.push(upper);
-        }
-        out.push_str(chars.as_str());
-    }
 }
 
 /// One line of a ticket's relations: how they relate, then the tickets.
@@ -100,7 +69,7 @@ pub fn relation_rows(relations: &Relations) -> Vec<RelationRow> {
     }
     let mut links: Vec<RelationRow> = Vec::new();
     for link in &relations.links {
-        let label = sentence_case(link.label());
+        let label = capitalize(link.label());
         let unresolved = link.blocks_this() && link.other.category != Some(StatusCategory::Done);
         if let Some(row) = links.iter_mut().find(|row| row.label == label) {
             row.blocking |= unresolved;
@@ -139,9 +108,9 @@ pub fn relation_choices(types: &[LinkType]) -> Vec<RelationChoice> {
     for kind in ordered {
         let wording = |side: &str| {
             if side.trim().is_empty() {
-                sentence_case(&kind.name)
+                capitalize(&kind.name)
             } else {
-                sentence_case(side)
+                capitalize(side)
             }
         };
         let (inward, outward) = (wording(&kind.inward), wording(&kind.outward));

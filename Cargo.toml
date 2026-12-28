@@ -51,6 +51,8 @@ tokio = { version = "1.54", default-features = false, features = [
   "io-util",
   "macros",
   "process",
+  "rt",
+  "sync",
   "time",
 ], optional = true }
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"], optional = true }
@@ -93,33 +95,23 @@ server = [
   "dioxus/fullstack",
   "dioxus/server",
   "dep:base64",
-  "dep:tracing-subscriber",
-  "store",
-  "github",
-  "jira",
-  "standup",
-  "config",
-  "slack",
-  "sync",
-]
-# Server-only modules. Each one turns on its own optional dependencies.
-store = ["dep:sqlx", "dep:thiserror", "dep:tokio"]
-github = ["dep:pulldown-cmark", "dep:reqwest", "serde_json/raw_value", "dep:thiserror", "dep:tokio"]
-jira = ["dep:base64", "dep:reqwest", "serde_json/raw_value", "dep:thiserror", "dep:tokio"]
-standup = ["dep:regex", "dep:thiserror", "dep:tokio"]
-config = [
   "dep:keyring-core",
+  "dep:pulldown-cmark",
+  "dep:regex",
+  "dep:reqwest",
   "dep:rpassword",
   "dep:serde_path_to_error",
+  "dep:sqlx",
   "dep:thiserror",
+  "dep:tokio",
   "dep:toml",
   "dep:toml_edit",
+  "dep:tracing-subscriber",
   "dep:url",
   "dep:windows-native-keyring-store",
   "dep:zeroize",
+  "serde_json/raw_value",
 ]
-slack = ["dep:reqwest", "dep:thiserror", "dep:tokio"]
-sync = ["store", "dep:thiserror", "dep:tokio", "tokio/rt", "tokio/sync"]
 
 [lints.clippy]
 # `asset!` expands to a volatile access of a `&[u8]`, which this lint rejects.

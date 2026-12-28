@@ -19,7 +19,7 @@ mod inline;
 mod table;
 
 pub use crate::mrkdwn::table::is_rule;
-#[cfg(any(feature = "jira", feature = "github"))]
+#[cfg(feature = "server")]
 pub use crate::mrkdwn::table::{table_row, table_rule};
 use crate::mrkdwn::{
     inline::spans,
@@ -341,7 +341,7 @@ fn list_item(line: &str, indented: bool) -> Option<(String, &str, bool)> {
 }
 
 /// Joins `lines` with single empty lines between blocks and none at the ends
-#[cfg(any(feature = "jira", feature = "github"))]
+#[cfg(feature = "server")]
 pub fn join_lines(lines: &[String]) -> String {
     let cap: usize = lines.iter().map(|line| line.len().saturating_add(1)).sum();
     let mut out = String::with_capacity(cap);
@@ -366,7 +366,7 @@ pub fn join_lines(lines: &[String]) -> String {
 }
 
 /// Escapes text shared by the Jira, GitHub and Slack converters
-#[cfg(any(feature = "jira", feature = "github", feature = "slack"))]
+#[cfg(feature = "server")]
 pub fn push_escaped(out: &mut String, text: &str) {
     let mut rest = text;
     while let Some(index) = rest.find(['&', '<', '>']) {
@@ -412,7 +412,7 @@ pub fn unescape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(any(feature = "jira", feature = "github"))]
+    #[cfg(feature = "server")]
     use crate::mrkdwn::table::table_cells;
     use rstest::rstest;
 
@@ -663,7 +663,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(feature = "jira", feature = "github"))]
+    #[cfg(feature = "server")]
     #[test]
     fn written_rows_read_back_as_cells() {
         let cells = [

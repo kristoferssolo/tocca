@@ -2,7 +2,7 @@
 //! through the platform credential store. Changes restart the backend.
 
 use crate::{
-    backend::{self, capitalize, connect::shared_http_client, with_credentials},
+    backend::{self, connect::shared_http_client, with_credentials},
     config::{
         Config, ConfigError, ConfigFile, SaveError, SecretError, SecretStore, SecretToken,
         TokenKind, default_database_path, field_error,
@@ -15,6 +15,7 @@ use crate::{
         jira::{JiraClient, JiraError},
         slack::{SlackClient, SlackError},
     },
+    text::capitalize,
 };
 use reqwest::Client;
 use std::{

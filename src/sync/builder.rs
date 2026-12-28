@@ -1,12 +1,9 @@
-#[cfg(feature = "github")]
-use crate::sync::adapters::GitHubSource;
-#[cfg(feature = "jira")]
-use crate::sync::adapters::JiraSource;
 use crate::{
     engine::WorkflowConfig,
     store::{Source, Store},
     sync::{
         ClockFn, DEFAULT_SOURCE_TIMEOUT, SyncService, SyncServiceInner,
+        adapters::{GitHubSource, JiraSource},
         error::Result,
         refresh::RefreshSlot,
         snooze,
@@ -169,7 +166,6 @@ impl SyncServiceBuilder {
 
     /// Register the built-in [`JiraSource`] for fetching, transitions, and
     /// links
-    #[cfg(feature = "jira")]
     #[must_use]
     pub fn with_jira(mut self, jira: JiraSource) -> Self {
         let shared = Arc::new(jira);
@@ -199,7 +195,6 @@ impl SyncServiceBuilder {
 
     /// Register the built-in [`GitHubSource`] for fetching pull requests,
     /// marking drafts ready, and asking for reviews
-    #[cfg(feature = "github")]
     #[must_use]
     pub fn with_github(self, github: GitHubSource) -> Self {
         self.with_github_action_source(github)

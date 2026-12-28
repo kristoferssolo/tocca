@@ -1,13 +1,9 @@
-#[cfg(feature = "github")]
-use crate::sources::github::GitHubError;
-#[cfg(feature = "jira")]
-use crate::sources::jira::JiraError;
 use crate::{
     domain::{ThreadId, TicketKey},
     failure::FailureKind,
+    sources::{github::GitHubError, jira::JiraError},
     store::{Source, StoreError},
 };
-#[cfg(feature = "github")]
 use jiff::Timestamp;
 use std::{error::Error as StdError, sync::Arc, time::Duration};
 use thiserror::Error;
@@ -109,7 +105,6 @@ impl SourceError {
     }
 }
 
-#[cfg(feature = "jira")]
 impl From<JiraError> for SourceError {
     fn from(error: JiraError) -> Self {
         let retry_after = match &error {
@@ -121,7 +116,6 @@ impl From<JiraError> for SourceError {
     }
 }
 
-#[cfg(feature = "github")]
 impl From<GitHubError> for SourceError {
     fn from(error: GitHubError) -> Self {
         let retry_after = match &error {
@@ -136,7 +130,6 @@ impl From<GitHubError> for SourceError {
     }
 }
 
-#[cfg(feature = "github")]
 fn github_retry_after(
     retry_after: Option<Duration>,
     resets_at: Option<Timestamp>,
@@ -234,7 +227,6 @@ mod tests {
     use claims::{assert_none, assert_ok, assert_some_eq};
     use rstest::rstest;
 
-    #[cfg(feature = "jira")]
     #[test]
     fn maps_jira_rate_limit_hint() {
         let err = SourceError::from(JiraError::RateLimited {
@@ -244,7 +236,6 @@ mod tests {
         assert!(err.message().contains("rate limiting"));
     }
 
-    #[cfg(feature = "github")]
     #[rstest]
     #[case::retry_after_only(Some(Duration::from_secs(30)), None, Some(Duration::from_secs(30)))]
     #[case::future_reset_only(None, Some("2026-12-11T10:02:00Z"), Some(Duration::from_secs(120)))]

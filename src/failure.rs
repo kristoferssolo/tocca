@@ -42,7 +42,7 @@ pub enum FailureKind {
 
 impl FailureKind {
     /// The category of a request that did not complete
-    #[cfg(any(feature = "github", feature = "jira", feature = "slack"))]
+    #[cfg(feature = "server")]
     #[must_use]
     pub fn of_request(error: &reqwest::Error) -> Self {
         if error.is_timeout() {

@@ -1,47 +1,35 @@
-#[cfg(any(feature = "jira", feature = "github"))]
-use crate::domain::Context;
-#[cfg(feature = "jira")]
-use crate::domain::{LinkType, Ticket, TicketKey};
-#[cfg(feature = "github")]
-use crate::sources::github::{GitHubClient, GitHubError};
-#[cfg(feature = "jira")]
-use crate::sources::jira::JiraClient;
-#[cfg(any(feature = "jira", feature = "github"))]
-use crate::store::Source;
-#[cfg(any(feature = "jira", feature = "github"))]
-use crate::sync::error::SourceError;
-#[cfg(any(feature = "jira", feature = "github"))]
-use crate::sync::source::{ContextSource, SourceFetch};
-#[cfg(feature = "jira")]
-use crate::sync::source::{TicketFetcher, TicketLinker, TicketTransitioner};
-#[cfg(feature = "github")]
 use crate::{
-    domain::{ReviewerChange, ReviewerOptions},
-    sync::source::{DraftFinisher, ReviewRequester},
+    domain::{Context, LinkType, ReviewerChange, ReviewerOptions, Ticket, TicketKey},
+    sources::{
+        github::{GitHubClient, GitHubError},
+        jira::JiraClient,
+    },
+    store::Source,
+    sync::{
+        error::SourceError,
+        source::{
+            ContextSource, DraftFinisher, ReviewRequester, SourceFetch, TicketFetcher,
+            TicketLinker, TicketTransitioner,
+        },
+    },
 };
-#[cfg(feature = "github")]
 use reqwest::Client;
-#[cfg(feature = "github")]
 use std::fmt;
 
 /// Default lookback window in days for recently completed Jira tickets
-#[cfg(feature = "jira")]
 pub const DEFAULT_JIRA_DONE_WITHIN_DAYS: u32 = 14;
 
 /// Default lookback window in days for recently merged GitHub pull requests
-#[cfg(feature = "github")]
 pub const DEFAULT_GITHUB_MERGED_WITHIN_DAYS: u32 = 7;
 
 /// Adapter bridging [`JiraClient`] into [`ContextSource`], [`TicketTransitioner`],
 /// and [`TicketLinker`]
-#[cfg(feature = "jira")]
 #[derive(Debug)]
 pub struct JiraSource {
     client: JiraClient,
     done_within_days: u32,
 }
 
-#[cfg(feature = "jira")]
 impl JiraSource {
     /// Wrap a [`JiraClient`] with an explicit lookback window for done tickets
     #[must_use]
@@ -59,7 +47,6 @@ impl JiraSource {
     }
 }
 
-#[cfg(feature = "jira")]
 impl ContextSource for JiraSource {
     fn source(&self) -> Source {
         Source::Jira
@@ -72,7 +59,6 @@ impl ContextSource for JiraSource {
     }
 }
 
-#[cfg(feature = "jira")]
 impl TicketTransitioner for JiraSource {
     async fn transition_ticket(&self, key: &TicketKey, to_status: &str) -> Result<(), SourceError> {
         self.client.transition(key, to_status).await?;
@@ -80,14 +66,12 @@ impl TicketTransitioner for JiraSource {
     }
 }
 
-#[cfg(feature = "jira")]
 impl TicketFetcher for JiraSource {
     async fn fetch_tickets(&self, keys: &[TicketKey]) -> Result<Vec<Ticket>, SourceError> {
         Ok(self.client.tickets(keys).await?)
     }
 }
 
-#[cfg(feature = "jira")]
 impl TicketLinker for JiraSource {
     async fn link_types(&self) -> Result<Vec<LinkType>, SourceError> {
         Ok(self.client.link_types().await?)
@@ -110,7 +94,6 @@ impl TicketLinker for JiraSource {
 }
 
 /// Owned configuration for [`GitHubSource`]
-#[cfg(feature = "github")]
 #[derive(Clone)]
 pub struct GitHubSourceConfig {
     /// Bearer token for the GitHub API
@@ -130,7 +113,6 @@ pub struct GitHubSourceConfig {
     pub staging_workflow: Option<String>,
 }
 
-#[cfg(feature = "github")]
 impl fmt::Debug for GitHubSourceConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -145,13 +127,11 @@ impl fmt::Debug for GitHubSourceConfig {
 }
 
 /// Adapter bridging [`GitHubClient`] into [`ContextSource`] and [`DraftFinisher`]
-#[cfg(feature = "github")]
 pub struct GitHubSource {
     client: GitHubClient,
     merged_within_days: u32,
 }
 
-#[cfg(feature = "github")]
 impl GitHubSource {
     /// Validate `config` and build an owned GitHub source adapter
     ///
@@ -200,7 +180,6 @@ impl GitHubSource {
     }
 }
 
-#[cfg(feature = "github")]
 impl fmt::Debug for GitHubSource {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -210,7 +189,6 @@ impl fmt::Debug for GitHubSource {
     }
 }
 
-#[cfg(feature = "github")]
 impl ContextSource for GitHubSource {
     fn source(&self) -> Source {
         Source::GitHub
@@ -229,7 +207,6 @@ impl ContextSource for GitHubSource {
     }
 }
 
-#[cfg(feature = "github")]
 impl DraftFinisher for GitHubSource {
     async fn mark_ready(&self, repo: &str, number: u64) -> Result<(), SourceError> {
         self.client.mark_ready(repo, number).await?;
@@ -237,7 +214,6 @@ impl DraftFinisher for GitHubSource {
     }
 }
 
-#[cfg(feature = "github")]
 impl ReviewRequester for GitHubSource {
     async fn reviewer_options(&self, repo: &str) -> Result<ReviewerOptions, SourceError> {
         Ok(self.client.reviewer_options(repo).await?)
@@ -254,7 +230,7 @@ impl ReviewRequester for GitHubSource {
     }
 }
 
-#[cfg(all(test, feature = "jira", feature = "github"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use claims::{assert_err, assert_ok, assert_some, assert_some_eq};

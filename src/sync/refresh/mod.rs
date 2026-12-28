@@ -708,7 +708,6 @@ mod tests {
         assert!(synced[1].contains("changed=false"), "{}", synced[1]);
     }
 
-    #[cfg(feature = "jira")]
     #[tokio::test]
     async fn failed_sources_log_their_kind_and_none_of_their_text() {
         use crate::sources::jira::{JiraError, JiraErrorBody};

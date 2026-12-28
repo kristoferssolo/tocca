@@ -23,16 +23,14 @@ mod conversations;
 mod error;
 mod messages;
 mod review;
-#[cfg(feature = "sync")]
 mod sync;
 mod threads;
 mod users;
 
-#[cfg(feature = "sync")]
-pub use crate::sources::slack::sync::SlackSource;
 pub use crate::sources::slack::{
     error::SlackError,
     review::{SharedPullRequest, SharedPullRequests},
+    sync::SlackSource,
 };
 use crate::sources::slack::{
     error::SlackPayload,

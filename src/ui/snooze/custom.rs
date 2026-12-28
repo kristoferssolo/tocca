@@ -3,6 +3,7 @@
 
 use crate::{
     domain::ThreadId,
+    text::capitalize,
     ui::{
         AppState,
         settings::Page,
@@ -203,7 +204,7 @@ fn CustomSnoozeDialog(thread: ThreadId, kind: MenuKind) -> Element {
                                     option {
                                         value: choice.key(),
                                         selected: unit() == choice,
-                                        {capitalized(choice.name(2))}
+                                        {capitalize(choice.name(2))}
                                     }
                                 }
                             }
@@ -234,11 +235,4 @@ fn CustomSnoozeDialog(thread: ThreadId, kind: MenuKind) -> Element {
             }
         }
     }
-}
-
-fn capitalized(word: &str) -> String {
-    let mut characters = word.chars();
-    characters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(characters).collect()
-    })
 }

@@ -47,7 +47,6 @@ impl SlackClient {
         Ok(threads)
     }
 
-    #[cfg(feature = "sync")]
     pub(super) async fn threads_and_shared_pull_requests(
         &self,
         review_channel_id: &str,

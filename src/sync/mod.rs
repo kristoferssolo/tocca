@@ -25,14 +25,12 @@ mod source;
 mod start;
 mod state;
 
-#[cfg(feature = "github")]
-pub use crate::sync::adapters::{
-    DEFAULT_GITHUB_MERGED_WITHIN_DAYS, GitHubSource, GitHubSourceConfig,
-};
-#[cfg(feature = "jira")]
-pub use crate::sync::adapters::{DEFAULT_JIRA_DONE_WITHIN_DAYS, JiraSource};
 pub use crate::sync::{
     actions::ActionOutcome,
+    adapters::{
+        DEFAULT_GITHUB_MERGED_WITHIN_DAYS, DEFAULT_JIRA_DONE_WITHIN_DAYS, GitHubSource,
+        GitHubSourceConfig, JiraSource,
+    },
     builder::SyncServiceBuilder,
     error::{Result, SourceError, SyncError},
     polling::{PollConfig, PollHandle},
