@@ -33,6 +33,7 @@ pub use crate::domain::{
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::{borrow::Borrow, fmt, ops::Not};
+use strum::{EnumString, IntoStaticStr};
 
 /// Jira issue key, such as `OPS-4712`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -190,7 +191,10 @@ impl fmt::Display for ThreadId {
 pub struct NoteId(pub String);
 
 /// Whose move it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumString, IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
 pub enum Turn {
     /// The user owes something: a reply, a review, a fix, or a status change.
     Mine,

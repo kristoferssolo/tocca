@@ -1,12 +1,12 @@
 use crate::{
-    domain::{ContextMark, ContextStatus, Turn},
+    domain::ContextMark,
     store::{
         Result, Store, StoreError,
         time::{format_timestamp, parse_timestamp},
     },
 };
 use sqlx::SqliteExecutor;
-use std::collections::HashMap;
+use std::{collections::HashMap, str::FromStr};
 
 impl Store {
     /// Set or overwrite the [`ContextMark`] of the context with `context_key`
@@ -46,8 +46,8 @@ impl Store {
     where
         E: SqliteExecutor<'e>,
     {
-        let status = encode_status(mark.status);
-        let auto_turn = encode_turn(mark.auto);
+        let status: &'static str = mark.status.into();
+        let auto_turn: &'static str = mark.auto.into();
         let marked_at = format_timestamp(mark.at);
         sqlx::query!(
             r#"
@@ -152,8 +152,8 @@ impl Store {
         let mut marks = HashMap::with_capacity(rows.len());
         for row in rows {
             let mark = ContextMark {
-                status: decode_status(&row.status)?,
-                auto: decode_turn(&row.auto_turn)?,
+                status: decode_kind(&row.status)?,
+                auto: decode_kind(&row.auto_turn)?,
                 at: parse_timestamp("context_marks.marked_at", &row.marked_at)?,
             };
             marks.insert(row.context_key, mark);
@@ -162,50 +162,19 @@ impl Store {
     }
 }
 
-const fn encode_status(status: ContextStatus) -> &'static str {
-    match status {
-        ContextStatus::NeedsReply => "needs_reply",
-        ContextStatus::Waiting => "waiting",
-        ContextStatus::Done => "done",
-    }
-}
-
-fn decode_status(raw: &str) -> Result<ContextStatus> {
-    match raw {
-        "needs_reply" => Ok(ContextStatus::NeedsReply),
-        "waiting" => Ok(ContextStatus::Waiting),
-        "done" => Ok(ContextStatus::Done),
-        _ => Err(StoreError::InvalidStoredMarkKind {
-            kind: raw.to_owned(),
-        }),
-    }
-}
-
-const fn encode_turn(turn: Turn) -> &'static str {
-    match turn {
-        Turn::Mine => "mine",
-        Turn::New => "new",
-        Turn::Theirs => "theirs",
-        Turn::Done => "done",
-    }
-}
-
-fn decode_turn(raw: &str) -> Result<Turn> {
-    match raw {
-        "mine" => Ok(Turn::Mine),
-        "new" => Ok(Turn::New),
-        "theirs" => Ok(Turn::Theirs),
-        "done" => Ok(Turn::Done),
-        _ => Err(StoreError::InvalidStoredMarkKind {
-            kind: raw.to_owned(),
-        }),
-    }
+fn decode_kind<T: FromStr>(raw: &str) -> Result<T> {
+    raw.parse().map_err(|_| StoreError::InvalidStoredMarkKind {
+        kind: raw.to_owned(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{TempStore, open_temp_store};
+    use crate::{
+        domain::{ContextStatus, Turn},
+        store::{TempStore, open_temp_store},
+    };
     use claims::{assert_err, assert_ok, assert_ok_eq};
     use jiff::Timestamp;
     use rstest::{fixture, rstest};
@@ -247,9 +216,28 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case::needs_reply("needs_reply", ContextStatus::NeedsReply)]
+    #[case::waiting("waiting", ContextStatus::Waiting)]
+    #[case::done("done", ContextStatus::Done)]
+    fn round_trips_context_status_strings(#[case] raw: &str, #[case] expected: ContextStatus) {
+        assert_eq!(<&'static str>::from(expected), raw);
+        assert_ok_eq!(decode_kind::<ContextStatus>(raw), expected);
+    }
+
+    #[rstest]
+    #[case::mine("mine", Turn::Mine)]
+    #[case::new("new", Turn::New)]
+    #[case::theirs("theirs", Turn::Theirs)]
+    #[case::done("done", Turn::Done)]
+    fn round_trips_turn_strings(#[case] raw: &str, #[case] expected: Turn) {
+        assert_eq!(<&'static str>::from(expected), raw);
+        assert_ok_eq!(decode_kind::<Turn>(raw), expected);
+    }
+
     #[test]
     fn rejects_unknown_stored_values() {
-        assert_err!(decode_status("archived"));
-        assert_err!(decode_turn("someday"));
+        assert_err!(decode_kind::<ContextStatus>("archived"));
+        assert_err!(decode_kind::<Turn>("someday"));
     }
 }
