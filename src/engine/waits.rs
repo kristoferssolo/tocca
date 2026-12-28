@@ -203,8 +203,8 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Mark, Message, PullRequest, SlackThread, Thread, ThreadId, Ticket,
-            TicketKey,
+            ChannelKind, Mark, Message, PullRequest, ReviewerChange, SlackThread, Thread, ThreadId,
+            Ticket, TicketKey,
         },
         engine::{Input, ReadState, WorkflowConfig, build_threads},
         fixtures::builders,
@@ -353,6 +353,81 @@ mod tests {
         let thread = unwaited(&contexts, 30);
         assert_eq!(thread.state, ThreadState::Inbox);
         assert_eq!(thread.asked, Some(at(20)));
+    }
+
+    // Stored waits hold these strings, so a changed one would end them
+    #[rstest]
+    #[case::own_draft(PrRole::Author, PrState::Draft, ReviewDecision::Approved, &["approved", "checks failing", "mine"])]
+    #[case::own_open(PrRole::Author, PrState::Open, ReviewDecision::ChangesRequested, &["changes requested", "checks failing", "mine"])]
+    #[case::own_merged(PrRole::Author, PrState::Merged, ReviewDecision::Approved, &["mine"])]
+    #[case::reviewing(PrRole::Reviewer { requested: true }, PrState::Open, ReviewDecision::Approved, &["mine"])]
+    fn context_signals_keep_their_stored_form(
+        #[case] role: PrRole,
+        #[case] state: PrState,
+        #[case] review: ReviewDecision,
+        #[case] kinds: &[&str],
+    ) {
+        let pr = Context::PullRequest(PullRequest {
+            role,
+            state,
+            review,
+            checks: Checks::Failing,
+            ..draft_pr()
+        });
+        let ticket = Context::Ticket(analysis_ticket(StatusCategory::ToDo));
+        let contexts = [
+            ThreadContext::new(ticket, Turn::New),
+            ThreadContext::new(pr.clone(), Turn::Mine),
+            ThreadContext::new(pr, Turn::Mine),
+            ThreadContext::new(slack(Vec::new()), Turn::Theirs),
+            ThreadContext::new(slack(Vec::new()), Turn::Done),
+        ];
+        let mut expected = kinds
+            .iter()
+            .map(|kind| format!("pr:example/ledger#12 {kind}"))
+            .collect::<Vec<_>>();
+        expected.push("ticket:INV-7 new".to_owned());
+        assert_eq!(wait_signals(&contexts, &[]), expected);
+    }
+
+    #[test]
+    fn action_signals_keep_their_stored_form() {
+        let repo = || "example/ledger".to_owned();
+        let actions = [
+            Action::TransitionTicket {
+                key: key(),
+                to_status: "In review".to_owned(),
+            },
+            Action::ShareForReview {
+                repo: repo(),
+                number: 12,
+            },
+            Action::ShareStack {
+                repo: repo(),
+                numbers: vec![12, 13],
+            },
+            Action::MarkReady {
+                repo: repo(),
+                numbers: vec![12, 13],
+                share: true,
+                reviewers: ReviewerChange::default(),
+            },
+            Action::ChangeReviewers {
+                repo: repo(),
+                number: 12,
+                change: ReviewerChange::default(),
+            },
+        ];
+        assert_eq!(
+            wait_signals(&[], &actions),
+            [
+                "move INV-7 to In review",
+                "ready example/ledger#12,13",
+                "reviewers example/ledger#12",
+                "share example/ledger#12",
+                "share example/ledger#12,13",
+            ]
+        );
     }
 
     #[test]
