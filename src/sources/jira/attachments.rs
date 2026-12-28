@@ -208,6 +208,7 @@ async fn read_limited(mut response: Response, limit: u64) -> Result<Vec<u8>, Jir
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::http_client;
     use claims::assert_ok;
     use rstest::rstest;
     use std::assert_matches;
@@ -222,7 +223,12 @@ mod tests {
 
     fn client(server: &MockServer) -> JiraClient {
         let site = Url::parse(&server.uri()).unwrap();
-        JiraClient::new(&site, "dev@example.com", "test-token").unwrap()
+        JiraClient::new(
+            http_client().unwrap(),
+            &site,
+            "dev@example.com",
+            "test-token",
+        )
     }
 
     fn redirect_to(location: &str) -> ResponseTemplate {

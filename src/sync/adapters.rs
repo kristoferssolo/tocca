@@ -1,9 +1,6 @@
 use crate::{
     domain::{Context, LinkType, ReviewerChange, ReviewerOptions, Ticket, TicketKey},
-    sources::{
-        github::{GitHubClient, GitHubError},
-        jira::JiraClient,
-    },
+    sources::{github::GitHubClient, jira::JiraClient},
     store::Source,
     sync::{
         error::SourceError,
@@ -13,14 +10,7 @@ use crate::{
         },
     },
 };
-use reqwest::Client;
 use std::fmt;
-
-/// Default lookback window in days for recently completed Jira tickets
-pub const DEFAULT_JIRA_DONE_WITHIN_DAYS: u32 = 14;
-
-/// Default lookback window in days for recently merged GitHub pull requests
-pub const DEFAULT_GITHUB_MERGED_WITHIN_DAYS: u32 = 7;
 
 /// Adapter bridging [`JiraClient`] into [`ContextSource`], [`TicketTransitioner`],
 /// and [`TicketLinker`]
@@ -38,12 +28,6 @@ impl JiraSource {
             client,
             done_within_days,
         }
-    }
-
-    /// Wrap a [`JiraClient`] using [`DEFAULT_JIRA_DONE_WITHIN_DAYS`]
-    #[must_use]
-    pub const fn with_default_lookback(client: JiraClient) -> Self {
-        Self::new(client, DEFAULT_JIRA_DONE_WITHIN_DAYS)
     }
 }
 
@@ -93,39 +77,6 @@ impl TicketLinker for JiraSource {
     }
 }
 
-/// Owned configuration for [`GitHubSource`]
-#[derive(Clone)]
-pub struct GitHubSourceConfig {
-    /// Bearer token for the GitHub API
-    pub token: String,
-    /// API base URL to which the client appends `/graphql`
-    pub api_base: String,
-    /// Organization used to scope pull request searches
-    pub organization: String,
-    /// GitHub login used to identify authored and reviewed pull requests
-    pub login: String,
-    /// Jira project prefixes to recognize in pull request branches and titles
-    pub ticket_projects: Vec<String>,
-    /// Lookback window for merged pull requests
-    pub merged_within_days: u32,
-    /// Workflow file whose successful push runs mark merged pull requests as
-    /// on staging, such as `main.yml`
-    pub staging_workflow: Option<String>,
-}
-
-impl fmt::Debug for GitHubSourceConfig {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("GitHubSourceConfig")
-            .field("api_base", &self.api_base)
-            .field("organization", &self.organization)
-            .field("login", &self.login)
-            .field("ticket_projects", &self.ticket_projects)
-            .field("merged_within_days", &self.merged_within_days)
-            .finish_non_exhaustive()
-    }
-}
-
 /// Adapter bridging [`GitHubClient`] into [`ContextSource`] and [`DraftFinisher`]
 pub struct GitHubSource {
     client: GitHubClient,
@@ -133,46 +84,9 @@ pub struct GitHubSource {
 }
 
 impl GitHubSource {
-    /// Validate `config` and build an owned GitHub source adapter
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GitHubError`] if the API base URL, token, organization, or
-    /// login is invalid.
-    pub fn new(config: GitHubSourceConfig) -> Result<Self, GitHubError> {
-        let client = GitHubClient::from_owned_config(
-            &config.token,
-            &config.api_base,
-            config.organization,
-            config.login,
-            config.ticket_projects,
-        )?
-        .with_staging_workflow(config.staging_workflow);
-        Ok(Self::from_client(client, config.merged_within_days))
-    }
-
-    /// Validate `config` and build an owned GitHub source adapter reusing `http`
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GitHubError`] if the API base URL, token, organization, or
-    /// login is invalid.
-    pub fn with_http_client(http: Client, config: GitHubSourceConfig) -> Result<Self, GitHubError> {
-        let client = GitHubClient::from_owned_config_with_http_client(
-            http,
-            &config.token,
-            &config.api_base,
-            config.organization,
-            config.login,
-            config.ticket_projects,
-        )?
-        .with_staging_workflow(config.staging_workflow);
-        Ok(Self::from_client(client, config.merged_within_days))
-    }
-
-    /// Wrap an existing [`GitHubClient`] with a lookback window for merged pull requests
+    /// Wrap a [`GitHubClient`] with a lookback window for merged pull requests
     #[must_use]
-    pub const fn from_client(client: GitHubClient, merged_within_days: u32) -> Self {
+    pub const fn new(client: GitHubClient, merged_within_days: u32) -> Self {
         Self {
             client,
             merged_within_days,
@@ -233,6 +147,7 @@ impl ReviewRequester for GitHubSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::http_client;
     use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
     use reqwest::Url;
     use serde_json::json;
@@ -283,8 +198,9 @@ mod tests {
             .await;
 
         let site = assert_ok!(Url::parse(&server.uri()));
-        let client = assert_ok!(JiraClient::new(&site, "dev@example.com", "secret"));
-        let source = JiraSource::with_default_lookback(client);
+        let http = assert_ok!(http_client());
+        let client = JiraClient::new(http, &site, "dev@example.com", "secret");
+        let source = JiraSource::new(client, 14);
 
         let fetched = assert_ok!(source.fetch().await);
         assert_eq!(fetched.contexts.len(), 1);
@@ -295,7 +211,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn github_source_validates_config_and_propagates_rate_limit_hints() {
+    async fn github_source_propagates_rate_limit_hints() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/graphql"))
@@ -304,15 +220,15 @@ mod tests {
             .mount(&server)
             .await;
 
-        let source = assert_ok!(GitHubSource::new(GitHubSourceConfig {
-            token: "test-token".to_owned(),
-            api_base: server.uri(),
-            organization: "acme".to_owned(),
-            login: "dev".to_owned(),
-            ticket_projects: vec!["OPS".to_owned()],
-            merged_within_days: DEFAULT_GITHUB_MERGED_WITHIN_DAYS,
-            staging_workflow: None,
-        }));
+        let client = assert_ok!(GitHubClient::new(
+            assert_ok!(http_client()),
+            "test-token",
+            &server.uri(),
+            "acme".to_owned(),
+            "dev".to_owned(),
+            vec!["OPS".to_owned()],
+        ));
+        let source = GitHubSource::new(client, 7);
 
         let err = assert_err!(source.fetch().await);
         assert_some_eq!(err.retry_after(), Duration::from_secs(42));

@@ -50,42 +50,8 @@ impl GitHubClient {
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid configuration or HTTP client setup.
+    /// Returns an error for invalid configuration.
     pub fn new(
-        token: &str,
-        api_base: &str,
-        organization: &str,
-        login: &str,
-        ticket_projects: &[&str],
-    ) -> Result<Self, GitHubError> {
-        Self::from_owned_config(
-            token,
-            api_base,
-            organization.to_owned(),
-            login.to_owned(),
-            ticket_projects.iter().copied().map(str::to_owned).collect(),
-        )
-    }
-
-    pub(crate) fn from_owned_config(
-        token: &str,
-        api_base: &str,
-        organization: String,
-        login: String,
-        ticket_projects: Vec<String>,
-    ) -> Result<Self, GitHubError> {
-        validate_search_identities(&organization, &login)?;
-
-        Ok(Self {
-            graphql: GraphQlClient::new(token, api_base)?,
-            organization,
-            login,
-            ticket_projects,
-            staging_workflow: None,
-        })
-    }
-
-    pub(crate) fn from_owned_config_with_http_client(
         http: Client,
         token: &str,
         api_base: &str,
@@ -96,7 +62,7 @@ impl GitHubClient {
         validate_search_identities(&organization, &login)?;
 
         Ok(Self {
-            graphql: GraphQlClient::with_http_client(http, token, api_base)?,
+            graphql: GraphQlClient::new(http, token, api_base)?,
             organization,
             login,
             ticket_projects,
@@ -454,8 +420,11 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{
-        Checks, Message, Person, PrState, ReviewDecision, ReviewState, Staging, TicketKey,
+    use crate::{
+        domain::{
+            Checks, Message, Person, PrState, ReviewDecision, ReviewState, Staging, TicketKey,
+        },
+        sources::http_client,
     };
     use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
     use rstest::{fixture, rstest};
@@ -483,11 +452,12 @@ mod tests {
 
     fn client(api_base: &str) -> GitHubClient {
         assert_ok!(GitHubClient::new(
+            assert_ok!(http_client()),
             "fixture-token",
             api_base,
-            "paper-grove",
-            "fern-owl",
-            &["APP"],
+            "paper-grove".to_owned(),
+            "fern-owl".to_owned(),
+            vec!["APP".to_owned()],
         ))
     }
 

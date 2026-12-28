@@ -2,7 +2,7 @@
 //! through the platform credential store. Changes restart the backend.
 
 use crate::{
-    backend::{self, connect::shared_http_client, with_credentials},
+    backend::{self, with_credentials},
     config::{
         Config, ConfigError, ConfigFile, SaveError, SecretError, SecretStore, SecretToken,
         TokenKind, default_database_path, field_error,
@@ -12,6 +12,7 @@ use crate::{
     },
     sources::{
         github::{GitHubClient, GitHubError},
+        http_client,
         jira::{JiraClient, JiraError},
         slack::{SlackClient, SlackError},
     },
@@ -293,11 +294,11 @@ async fn probe(
     config: &Config,
     token: &SecretToken,
 ) -> Result<String, SettingsError> {
-    let http = shared_http_client()?;
+    let http = http_client()?;
     let signed_in = match service {
         Service::Jira => {
             let jira = &config.jira;
-            JiraClient::with_http_client(
+            JiraClient::new(
                 http,
                 &jira.site_url,
                 &jira.account_email,
@@ -308,7 +309,7 @@ async fn probe(
         }
         Service::GitHub => {
             let github = &config.github;
-            let login = GitHubClient::from_owned_config_with_http_client(
+            let login = GitHubClient::new(
                 http,
                 token.expose_secret(),
                 github.api_base.as_str(),
@@ -329,7 +330,7 @@ async fn probe(
         }
         Service::Slack => {
             let slack = &config.slack;
-            let (user, user_id) = SlackClient::with_http_client(
+            let (user, user_id) = SlackClient::new(
                 http,
                 &slack.api_base,
                 token.expose_secret(),

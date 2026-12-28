@@ -109,6 +109,7 @@ impl GitHubClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::http_client;
     use claims::{assert_err, assert_ok};
     use rstest::rstest;
     use serde_json::{Value, json};
@@ -163,11 +164,12 @@ mod tests {
         )
         .await;
         let client = assert_ok!(GitHubClient::new(
+            assert_ok!(http_client()),
             "fixture-token",
             &server.uri(),
-            "paper-grove",
-            "fern-owl",
-            &[],
+            "paper-grove".to_owned(),
+            "fern-owl".to_owned(),
+            Vec::new(),
         ));
         client.mark_ready("paper-grove/relay", 41).await
     }

@@ -6,7 +6,6 @@ use jiff::Timestamp;
 use reqwest::{
     Client, Method, RequestBuilder, StatusCode, Url,
     header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, RETRY_AFTER},
-    redirect,
 };
 use serde::{
     Deserialize, Serialize,
@@ -26,20 +25,7 @@ pub struct GraphQlClient {
 }
 
 impl GraphQlClient {
-    pub fn new(token: &str, api_base: &str) -> Result<Self, GitHubError> {
-        let http = Client::builder()
-            .user_agent("tocca")
-            .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .build()?;
-        Self::with_http_client(http, token, api_base)
-    }
-
-    pub fn with_http_client(
-        http: Client,
-        token: &str,
-        api_base: &str,
-    ) -> Result<Self, GitHubError> {
+    pub fn new(http: Client, token: &str, api_base: &str) -> Result<Self, GitHubError> {
         let mut api_base = Url::parse(api_base).map_err(|_| GitHubError::InvalidApiBase)?;
         if !matches!(api_base.scheme(), "http" | "https")
             || api_base.query().is_some()

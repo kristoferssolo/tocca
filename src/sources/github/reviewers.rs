@@ -264,6 +264,7 @@ fn split(repo: &str) -> Result<(&str, &str), GitHubError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::http_client;
     use claims::{assert_err, assert_ok};
     use reqwest::StatusCode;
     use rstest::rstest;
@@ -276,11 +277,12 @@ mod tests {
 
     fn client(server: &MockServer) -> GitHubClient {
         assert_ok!(GitHubClient::new(
+            assert_ok!(http_client()),
             "fixture-token",
             &server.uri(),
-            "paper-grove",
-            "fern-owl",
-            &[],
+            "paper-grove".to_owned(),
+            "fern-owl".to_owned(),
+            Vec::new(),
         ))
     }
 

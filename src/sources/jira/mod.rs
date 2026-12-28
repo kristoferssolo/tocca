@@ -40,20 +40,15 @@ use jiff::Timestamp;
 use reqwest::{
     Client, RequestBuilder, Response, StatusCode, Url,
     header::{ACCEPT, AUTHORIZATION, HeaderValue, RETRY_AFTER},
-    redirect::Policy,
 };
 use serde::de::DeserializeOwned;
 use std::{
     collections::HashMap,
     fmt,
     sync::{Mutex, OnceLock},
-    time::Duration,
 };
 
 const MYSELF_PATH: &str = "/rest/api/3/myself";
-
-/// A whole search can take several requests, but no single one should hang.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How many to-do statuses [`JiraClient::transition`] steps through at most
 /// on the way to the requested status.
@@ -77,30 +72,11 @@ pub struct JiraClient {
 
 impl JiraClient {
     /// Creates a client for `site`, such as `https://acme.atlassian.net`,
-    /// that signs in with the account `email` and its API token.
-    ///
-    /// # Errors
-    ///
-    /// [`JiraError::Http`] if the HTTP client cannot be set up, such as when
-    /// the TLS backend fails to load.
-    pub fn new(
-        site: &Url,
-        email: impl Into<String>,
-        api_token: impl Into<String>,
-    ) -> Result<Self, JiraError> {
-        let http = Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(Policy::none())
-            .build()?;
-        Ok(Self::with_http_client(http, site, email, api_token))
-    }
-
-    /// Creates a client reusing a caller-supplied `http` client so connection
-    /// pools and TLS configuration are shared across sources. `http` must not
-    /// follow redirects: the client follows them itself, so that the account's
-    /// credentials go only to the site.
+    /// that signs in with the account `email` and its API token. `http` must
+    /// not follow redirects: the client follows them itself, so that the
+    /// account's credentials go only to the site.
     #[must_use]
-    pub fn with_http_client(
+    pub fn new(
         http: Client,
         site: &Url,
         email: impl Into<String>,
@@ -459,11 +435,11 @@ impl fmt::Debug for JiraClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::StatusCategory;
+    use crate::{domain::StatusCategory, sources::http_client};
     use claims::{assert_err, assert_ok, assert_some};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
-    use std::{assert_matches, fs};
+    use std::{assert_matches, fs, time::Duration};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{body_json, header, method, path, query_param},
@@ -486,7 +462,12 @@ mod tests {
 
     fn client(server: &MockServer) -> JiraClient {
         let site = Url::parse(&server.uri()).unwrap();
-        JiraClient::new(&site, "dev@example.com", "test-token").unwrap()
+        JiraClient::new(
+            http_client().unwrap(),
+            &site,
+            "dev@example.com",
+            "test-token",
+        )
     }
 
     fn key() -> TicketKey {

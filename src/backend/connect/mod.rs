@@ -9,22 +9,18 @@ use crate::{
         with_credentials,
     },
     config::{Config, ConfigError, SecretError, SecretStore, SecretToken, TokenKind},
+    sources::http_client,
     store::{Source, Store},
     sync::{PollConfig, SyncService},
     text::capitalize,
 };
 use dioxus::logger::tracing::{error, info, warn};
-use reqwest::{Client, redirect::Policy};
 use std::{
     env, io,
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 use tokio::join;
-
-/// Per-request timeout shared by every external source client
-const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Loads the config and the stored tokens, connects, and starts polling, as
 /// backend `generation`
@@ -286,7 +282,7 @@ async fn connect_with_store(
         .workflow(config.workflow.clone())
         .auto_settle_on_merge(config.auto_settle_on_merge);
     if jira.is_some() || github.is_some() || slack.is_some() {
-        match shared_http_client() {
+        match http_client() {
             Ok(http) => {
                 if let Some(token) = jira {
                     builder = builder.with_jira(jira_source(http.clone(), &config.jira, &token));
@@ -351,14 +347,6 @@ async fn connect_with_store(
     }
 }
 
-pub(super) fn shared_http_client() -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .user_agent("tocca")
-        .redirect(Policy::none())
-        .timeout(HTTP_TIMEOUT)
-        .build()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,7 +355,10 @@ mod tests {
     use reqwest::Url;
     use rstest::{fixture, rstest};
     use serde_json::json;
-    use std::{assert_matches, fs, time::Instant};
+    use std::{
+        assert_matches, fs,
+        time::{Duration, Instant},
+    };
     use tempfile::{TempDir, tempdir};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
@@ -683,7 +674,7 @@ mod tests {
 
             let tokens = Tokens::read(&secret_store);
             let t = Instant::now();
-            let http = assert_ok!(shared_http_client());
+            let http = assert_ok!(http_client());
             let _j = jira_source(
                 http.clone(),
                 &cfg.jira,

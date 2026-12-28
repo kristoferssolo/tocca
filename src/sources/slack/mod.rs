@@ -51,12 +51,6 @@ use std::{
 };
 use tokio::{time::sleep, try_join};
 
-/// The Web API base URL for [`SlackClient::new`].
-pub const API_BASE: &str = "https://slack.com/api";
-
-/// A whole sync takes many requests, but no single one should hang.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// Slack recommends at most 200 items per page.
 const PAGE_SIZE: &str = "200";
 
@@ -91,33 +85,14 @@ pub struct SlackClient {
 }
 
 impl SlackClient {
-    /// Creates a client for the Web API at `api_base`, usually [`API_BASE`],
-    /// that acts as the user `user_id` with the user token `token`.
+    /// Creates a client for the Web API at `api_base`, usually
+    /// `https://slack.com/api`, that acts as the user `user_id` with the user
+    /// token `token`.
     ///
     /// `projects` are the Jira project prefixes to look for in messages, and
     /// `lookback` is how far back threads and review posts are read.
-    ///
-    /// # Errors
-    ///
-    /// [`SlackError::Http`] if the HTTP client cannot be set up, such as when
-    /// the TLS backend fails to load.
-    pub fn new(
-        api_base: &Url,
-        token: impl Into<String>,
-        user_id: impl Into<String>,
-        projects: Vec<String>,
-        lookback: Duration,
-    ) -> Result<Self, SlackError> {
-        let http = Client::builder().timeout(REQUEST_TIMEOUT).build()?;
-        Ok(Self::with_http_client(
-            http, api_base, token, user_id, projects, lookback,
-        ))
-    }
-
-    /// Creates a client reusing a caller-supplied `http` client so connection
-    /// pools and TLS configuration are shared across sources.
     #[must_use]
-    pub fn with_http_client(
+    pub fn new(
         http: Client,
         api_base: &Url,
         token: impl Into<String>,
@@ -458,6 +433,7 @@ impl SlackPayload for Permalink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::http_client;
     use claims::{assert_err, assert_ok, assert_ok_eq};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
@@ -482,13 +458,13 @@ mod tests {
     pub fn client(server: &MockServer) -> SlackClient {
         let api_base = Url::parse(&format!("{}/api", server.uri())).unwrap();
         SlackClient::new(
+            http_client().unwrap(),
             &api_base,
             TOKEN,
             ME,
             vec!["DEMO".to_owned()],
             Duration::from_hours(24),
         )
-        .unwrap()
     }
 
     #[fixture]
@@ -647,8 +623,15 @@ mod tests {
 
     #[test]
     fn debug_output_leaves_out_the_token() {
-        let api_base = Url::parse(API_BASE).unwrap();
-        let client = SlackClient::new(&api_base, TOKEN, ME, Vec::new(), Duration::ZERO).unwrap();
+        let api_base = Url::parse("https://slack.com/api").unwrap();
+        let client = SlackClient::new(
+            http_client().unwrap(),
+            &api_base,
+            TOKEN,
+            ME,
+            Vec::new(),
+            Duration::ZERO,
+        );
         assert!(!format!("{client:?}").contains(TOKEN));
     }
 }

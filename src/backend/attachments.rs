@@ -218,6 +218,7 @@ async fn remove(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::http_client;
     use claims::{assert_none, assert_ok, assert_some};
     use reqwest::Url;
     use std::fs::File;
@@ -242,7 +243,12 @@ mod tests {
 
     fn images(server: &MockServer, dir: &TempDir) -> AttachmentImages {
         let site = assert_ok!(Url::parse(&server.uri()));
-        let client = assert_ok!(JiraClient::new(&site, "dev@example.com", "test-token"));
+        let client = JiraClient::new(
+            assert_ok!(http_client()),
+            &site,
+            "dev@example.com",
+            "test-token",
+        );
         AttachmentImages::new(client, dir.path().join("attachments"))
     }
 

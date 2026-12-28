@@ -27,10 +27,7 @@ mod state;
 
 pub use crate::sync::{
     actions::ActionOutcome,
-    adapters::{
-        DEFAULT_GITHUB_MERGED_WITHIN_DAYS, DEFAULT_JIRA_DONE_WITHIN_DAYS, GitHubSource,
-        GitHubSourceConfig, JiraSource,
-    },
+    adapters::{GitHubSource, JiraSource},
     builder::SyncServiceBuilder,
     error::{Result, SourceError, SyncError},
     polling::{PollConfig, PollHandle},
