@@ -86,7 +86,7 @@ pub(super) fn vat_rounding(at: Clock, key: &TicketKey) -> Thread {
         }),
         ready: vec![Action::MarkReady {
             repo: format!("{ORG}/ledger-api"),
-            numbers: vec![214],
+            numbers: vec![221],
             share: true,
             reviewers: ReviewerChange::default(),
         }],
@@ -99,7 +99,7 @@ pub(super) fn vat_rounding(at: Clock, key: &TicketKey) -> Thread {
                     state: PrState::Draft,
                     ticket: Some(key.clone()),
                     ..pull_request(
-                        ("ledger-api", 214),
+                        ("ledger-api", 221),
                         "ORB-2120: Round VAT per credit note line",
                         me(),
                         at.hours_ago(3),

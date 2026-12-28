@@ -322,10 +322,14 @@ impl SlackClient {
             };
             let (page_items, next_cursor) = page.into_parts();
             items.extend(page_items);
-            cursor = next_cursor.filter(|cursor| !cursor.is_empty());
-            if cursor.is_none() {
+            let following = next_cursor.filter(|cursor| !cursor.is_empty());
+            if following.is_none() {
                 return Ok(items);
             }
+            if following == cursor {
+                return Err(SlackError::RepeatedPage { method });
+            }
+            cursor = following;
         }
     }
 
@@ -456,7 +460,7 @@ impl SlackPayload for Permalink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claims::{assert_ok, assert_ok_eq};
+    use claims::{assert_err, assert_ok, assert_ok_eq};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
     use std::{assert_matches, fs};
@@ -499,6 +503,25 @@ mod tests {
             "ok": true,
             "user": { "id": "U0ADA", "name": "ada", "profile": { "display_name": display_name } },
         })
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_page_that_leads_to_itself_ends_the_read(#[future(awt)] server: MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/api/conversations.history"))
+            .respond_with(ok_json(&json!({
+                "ok": true,
+                "messages": [],
+                "response_metadata": { "next_cursor": "again" },
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let error = assert_err!(client(&server).history("C1", Timestamp::UNIX_EPOCH).await);
+
+        assert_matches!(error, SlackError::RepeatedPage { method: HISTORY });
     }
 
     #[rstest]

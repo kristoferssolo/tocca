@@ -446,7 +446,7 @@ mod tests {
                 row("Parent", false, &["ORB-2000"]),
                 row("Sub-tasks", false, &["ORB-2109"]),
                 row("Is blocked by", true, &["ORB-2111"]),
-                row("Blocks", false, &["ORB-2120"]),
+                row("Blocks", false, &["ORB-2121"]),
             ]
         );
     }

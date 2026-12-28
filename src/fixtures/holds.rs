@@ -75,7 +75,7 @@ pub(super) fn holds_ticket(key: &TicketKey, at: Clock) -> Option<Context> {
                     "30002",
                     LinkDirection::Outward,
                     related(
-                        "ORB-2120",
+                        "ORB-2121",
                         "Show holds in the portal",
                         ("To do", StatusCategory::ToDo),
                     )?,

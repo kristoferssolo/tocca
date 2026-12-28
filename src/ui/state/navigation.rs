@@ -9,7 +9,7 @@ use crate::{
         reveal, save_storage, shortcuts,
         sidebars::LISTS_ID,
         state::{AppState, Menu},
-        view::{SearchQuery, Section, Shelf},
+        view::{SearchQuery, Section, Shelf, tab_key},
     },
 };
 use dioxus::prelude::*;
@@ -89,11 +89,11 @@ impl AppState {
         self.listed.peek().contains(&thread.id)
     }
 
-    /// Shows item `id` open on tab `tab`, or the tab it shows, and makes it
-    /// the one the user works in. A list in the main pane keeps its section
-    /// and search while it has the item, so drafts in it stay; otherwise the
-    /// item takes the whole pane, and its shelf opens in the sidebar. Nothing
-    /// is sent anywhere.
+    /// Shows item `id` open on the tab of the context with key `tab`, or the
+    /// tab it shows, and makes it the one the user works in. A list in the
+    /// main pane keeps its section and search while it has the item, so drafts
+    /// in it stay; otherwise the item takes the whole pane, and its shelf opens
+    /// in the sidebar. Nothing is sent anywhere.
     pub(in crate::ui) fn go_to(mut self, id: &ThreadId, tab: Option<String>) {
         let thread = self
             .inbox
@@ -106,7 +106,7 @@ impl AppState {
             return;
         };
         if let Some(tab) = tab {
-            self.choose_tab(id.clone(), tab);
+            self.choose_tab(id.clone(), tab_key(&thread, tab));
         }
         self.close_drawer();
         if self.lists(&thread) {

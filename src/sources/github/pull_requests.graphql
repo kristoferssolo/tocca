@@ -34,7 +34,7 @@ query SearchPullRequests($query: String!, $cursor: String, $login: String!, $inc
         reviewThreads(first: 20) @include(if: $includeThreads) {
           ...ReviewThreadPage
         }
-        latestReviews(first: 20) @include(if: $includeThreads) {
+        latestReviews(first: 100) @include(if: $includeThreads) {
           nodes {
             author {
               __typename
@@ -43,7 +43,7 @@ query SearchPullRequests($query: String!, $cursor: String, $login: String!, $inc
             submittedAt
           }
         }
-        latestOpinionatedReviews(first: 20) @include(if: $includeThreads) {
+        latestOpinionatedReviews(first: 100) @include(if: $includeThreads) {
           nodes {
             state
             author {
@@ -51,7 +51,7 @@ query SearchPullRequests($query: String!, $cursor: String, $login: String!, $inc
             }
           }
         }
-        reviewRequests(first: 20) @include(if: $includeThreads) {
+        reviewRequests(first: 100) @include(if: $includeThreads) {
           nodes {
             requestedReviewer {
               ... on User {

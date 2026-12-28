@@ -419,7 +419,7 @@ pub mod tests {
 
         assert_eq!(
             summaries(&found),
-            ["Follow up · No reply yet", "Finish draft #214"]
+            ["Follow up · No reply yet", "Finish draft #221"]
         );
         let follow_up = assert_some!(found.first());
         assert_some_eq!(waiting.remind_at, follow_up.at);

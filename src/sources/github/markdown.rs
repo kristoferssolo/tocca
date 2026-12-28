@@ -271,10 +271,10 @@ impl Writer<'_> {
         self.lines.push(String::new());
     }
 
-    /// Ends the line, or inside a table cell, which must stay on one line,
-    /// leaves a space.
+    /// Ends the line, or leaves a space inside a table cell or a link label,
+    /// which must stay on one line
     fn line_break(&mut self) {
-        if self.cells.is_some() {
+        if self.cells.is_some() || !self.links.is_empty() {
             self.line.push(' ');
         } else {
             self.flush();
@@ -286,12 +286,6 @@ impl Writer<'_> {
     fn close_link(&mut self, fallback: &str) {
         let Some((start, url)) = self.links.pop() else {
             return;
-        };
-        // A line break inside the label has already written its start.
-        let start = if self.line.is_char_boundary(start) {
-            start
-        } else {
-            self.line.len()
         };
         let label = self.line.split_off(start);
         let label = if label.trim().is_empty() {
@@ -395,6 +389,10 @@ mod tests {
         "Marker\n```\n```"
     )]
     #[case::quote_and_break("> Careful<br>here", "&gt; Careful\n&gt; here")]
+    #[case::wrapped_link_label(
+        "See [the holds\nmigration](https://example.test/a) first",
+        "See <https://example.test/a|the holds migration> first"
+    )]
     #[case::empty("", "")]
     fn markdown_becomes_mrkdwn(#[case] markdown: &str, #[case] expected: &str) {
         assert_eq!(to_mrkdwn(markdown), expected);
