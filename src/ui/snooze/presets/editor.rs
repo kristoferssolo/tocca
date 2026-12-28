@@ -113,42 +113,15 @@ pub fn sort_rows<K>(rows: &mut [(K, SnoozePreset)], now: &ZonedDateTime) {
     });
 }
 
-const fn preset_sort_key(preset: SnoozePreset) -> (u8, u32, i8, i8) {
-    match preset {
-        SnoozePreset::After { minutes } => (0, minutes, 0, 0),
-        SnoozePreset::At { day, time } => {
-            let day = match day {
-                PresetDay::Today => 0,
-                PresetDay::Tomorrow => 1,
-                PresetDay::Monday => 2,
-                PresetDay::Tuesday => 3,
-                PresetDay::Wednesday => 4,
-                PresetDay::Thursday => 5,
-                PresetDay::Friday => 6,
-                PresetDay::Saturday => 7,
-                PresetDay::Sunday => 8,
-            };
-            (1, day, time.hour, time.minute)
-        }
-    }
-}
-
 /// Whether two lists offer the same presets. Order is only display order.
 #[must_use]
 pub fn same_presets(left: &[SnoozePreset], right: &[SnoozePreset]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let keys = |presets: &[SnoozePreset]| {
-        let mut keys = presets
-            .iter()
-            .copied()
-            .map(preset_sort_key)
-            .collect::<Vec<_>>();
-        keys.sort_unstable();
-        keys
+    let sorted = |presets: &[SnoozePreset]| {
+        let mut presets = presets.to_vec();
+        presets.sort_unstable();
+        presets
     };
-    keys(left) == keys(right)
+    sorted(left) == sorted(right)
 }
 
 /// The preset an added row starts as: the first suggestion not yet listed.

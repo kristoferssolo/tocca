@@ -202,7 +202,7 @@ fn CustomSnoozeDialog(thread: ThreadId, kind: MenuKind) -> Element {
                                 },
                                 for choice in DurationUnit::ALL {
                                     option {
-                                        value: choice.key(),
+                                        value: choice.name(2),
                                         selected: unit() == choice,
                                         {capitalize(choice.name(2))}
                                     }
