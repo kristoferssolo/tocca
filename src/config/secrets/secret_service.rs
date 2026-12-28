@@ -62,17 +62,6 @@ impl SecretService {
         }
     }
 
-    fn attributes(&self, kind: TokenKind) -> [&str; 6] {
-        [
-            "application",
-            APPLICATION,
-            "service",
-            &self.service,
-            "account",
-            kind.account(),
-        ]
-    }
-
     /// Runs `secret-tool` with `args`, writing `input` to its stdin, unless
     /// the service already failed
     fn run(
@@ -91,7 +80,17 @@ impl SecretService {
         }
         let mut command = Command::new(&self.program);
         // Untranslated messages, so failures can be told apart
-        command.args(args).env("LC_ALL", "C");
+        command
+            .args(args)
+            .args([
+                "application",
+                APPLICATION,
+                "service",
+                &self.service,
+                "account",
+                kind.account(),
+            ])
+            .env("LC_ALL", "C");
         tool::run(&mut command, input, self.timeout).map_err(|error| match error {
             ToolError::Io(source) => SecretError::SecretTool { kind, source },
             ToolError::TimedOut => self.fail(operation, kind, ServiceProblem::TimedOut),
@@ -130,9 +129,7 @@ impl SecretService {
     /// missing item. Search without --unlock to see if the item still exists.
     /// Neither output stream is safe to show, even for a successful search.
     fn missing_or_locked(&self, kind: TokenKind) -> SecretError {
-        let [k1, v1, k2, v2, k3, v3] = self.attributes(kind);
-        let args = ["search", k1, v1, k2, v2, k3, v3];
-        match self.run("read", kind, &args, None) {
+        match self.run("read", kind, &["search"], None) {
             Err(error) => error,
             Ok(run) if !run.status.success() => self.failure("read", kind, &run),
             Ok(run) if run.stdout.is_empty() && run.stderr.is_empty() => {
@@ -159,9 +156,7 @@ impl SecretService {
 
 impl SecretStore for SecretService {
     fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
-        let [k1, v1, k2, v2, k3, v3] = self.attributes(kind);
-        let args = ["lookup", k1, v1, k2, v2, k3, v3];
-        let mut run = self.run("read", kind, &args, None)?;
+        let mut run = self.run("read", kind, &["lookup"], None)?;
         if !run.status.success() {
             if run.status.code() == Some(1) && run.stdout.is_empty() && run.stderr.is_empty() {
                 return Err(self.missing_or_locked(kind));
@@ -185,10 +180,8 @@ impl SecretStore for SecretService {
     fn write(&self, token: &SecretToken) -> Result<(), SecretError> {
         let kind = token.kind();
         let label = format!("--label={} {} token", self.service, kind.account());
-        let [k1, v1, k2, v2, k3, v3] = self.attributes(kind);
-        let args = ["store", label.as_str(), k1, v1, k2, v2, k3, v3];
         let input = Zeroizing::new(token.expose_secret().as_bytes().to_vec());
-        let run = self.run("store", kind, &args, Some(input))?;
+        let run = self.run("store", kind, &["store", &label], Some(input))?;
         if !run.status.success() {
             return Err(self.failure("store", kind, &run));
         }
