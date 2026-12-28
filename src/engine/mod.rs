@@ -347,7 +347,6 @@ fn build_thread(
         &actions,
         latest_others,
         now,
-        key_buf,
     );
     let asked = if waiting.is_none() && state == ThreadState::Inbox && actions.is_empty() {
         unanswered_question(&thread_contexts, latest_others)

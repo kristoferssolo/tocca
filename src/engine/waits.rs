@@ -6,75 +6,6 @@ use crate::domain::{
     ThreadState, Turn, Wait, Waiting,
 };
 use jiff::Timestamp;
-use std::fmt::Write;
-
-/// Visits each wait signal of `(contexts, actions)` in `buf`, stopping early
-/// and returning `false` as soon as `visit` returns `false`.
-fn for_each_signal(
-    contexts: &[ThreadContext],
-    actions: &[Action],
-    buf: &mut String,
-    mut visit: impl FnMut(&str) -> bool,
-) -> bool {
-    for entry in contexts {
-        let mut key_len = None;
-        let mut check = |kind: &str| {
-            let prefix_len = *key_len.get_or_insert_with(|| {
-                entry.context.write_key(buf);
-                buf.len()
-            });
-            buf.truncate(prefix_len);
-            buf.push(' ');
-            buf.push_str(kind);
-            visit(buf.as_str())
-        };
-        let keep = match entry.turn {
-            Turn::Mine => check("mine"),
-            Turn::New => check("new"),
-            Turn::Theirs | Turn::Done => true,
-        };
-        if !keep {
-            return false;
-        }
-        let Context::PullRequest(pr) = &entry.context else {
-            continue;
-        };
-        if pr.role != PrRole::Author || !matches!(pr.state, PrState::Draft | PrState::Open) {
-            continue;
-        }
-        if pr.checks == Checks::Failing && !check("checks failing") {
-            return false;
-        }
-        let keep = match pr.review {
-            ReviewDecision::Approved => check("approved"),
-            ReviewDecision::ChangesRequested => check("changes requested"),
-            ReviewDecision::Pending => true,
-        };
-        if !keep {
-            return false;
-        }
-    }
-    for action in actions {
-        buf.clear();
-        match action {
-            Action::TransitionTicket { key, to_status } => {
-                let _ = write!(buf, "move {key} to {to_status}");
-            }
-            Action::ShareForReview { repo, number } => {
-                let _ = write!(buf, "share {repo}#{number}");
-            }
-            Action::ShareStack { repo, numbers } => write_numbered(buf, "share", repo, numbers),
-            Action::MarkReady { repo, numbers, .. } => write_numbered(buf, "ready", repo, numbers),
-            Action::ChangeReviewers { repo, number, .. } => {
-                let _ = write!(buf, "reviewers {repo}#{number}");
-            }
-        }
-        if !visit(buf.as_str()) {
-            return false;
-        }
-    }
-    true
-}
 
 /// What asks the user in a work item, sorted, for [`Wait::baseline`].
 ///
@@ -85,25 +16,44 @@ fn for_each_signal(
 #[must_use]
 pub fn wait_signals(contexts: &[ThreadContext], actions: &[Action]) -> Vec<String> {
     let mut signals = Vec::new();
-    let mut buf = String::new();
-    for_each_signal(contexts, actions, &mut buf, |signal| {
-        signals.push(signal.to_owned());
-        true
-    });
+    for entry in contexts {
+        let key = entry.context.key();
+        let mut push = |kind| signals.push(format!("{key} {kind}"));
+        match entry.turn {
+            Turn::Mine => push("mine"),
+            Turn::New => push("new"),
+            Turn::Theirs | Turn::Done => {}
+        }
+        let Context::PullRequest(pr) = &entry.context else {
+            continue;
+        };
+        if pr.role != PrRole::Author || !matches!(pr.state, PrState::Draft | PrState::Open) {
+            continue;
+        }
+        if pr.checks == Checks::Failing {
+            push("checks failing");
+        }
+        match pr.review {
+            ReviewDecision::Approved => push("approved"),
+            ReviewDecision::ChangesRequested => push("changes requested"),
+            ReviewDecision::Pending => {}
+        }
+    }
+    signals.extend(actions.iter().map(|action| match action {
+        Action::TransitionTicket { key, to_status } => format!("move {key} to {to_status}"),
+        Action::ShareForReview { repo, number } => format!("share {repo}#{number}"),
+        Action::ShareStack { repo, numbers } => format!("share {repo}#{}", joined(numbers)),
+        Action::MarkReady { repo, numbers, .. } => format!("ready {repo}#{}", joined(numbers)),
+        Action::ChangeReviewers { repo, number, .. } => format!("reviewers {repo}#{number}"),
+    }));
     signals.sort_unstable();
     signals.dedup();
     signals
 }
 
-/// Writes `verb owner/name#1,2` into `out`
-fn write_numbered(out: &mut String, verb: &str, repo: &str, numbers: &[u64]) {
-    let _ = write!(out, "{verb} {repo}#");
-    for (index, number) in numbers.iter().enumerate() {
-        if index > 0 {
-            out.push(',');
-        }
-        let _ = write!(out, "{number}");
-    }
+fn joined(numbers: &[u64]) -> String {
+    let numbers = numbers.iter().map(u64::to_string).collect::<Vec<_>>();
+    numbers.join(",")
 }
 
 /// The state of a thread whose derived state is `derived`, given the wait the
@@ -116,12 +66,11 @@ pub(super) fn with_wait(
     actions: &[Action],
     latest_others: Option<Timestamp>,
     now: Timestamp,
-    buf: &mut String,
 ) -> (ThreadState, Option<Waiting>) {
     let waiting = wait
         .filter(|wait| {
             !matches!(derived, ThreadState::Settled { .. })
-                && wait_holds(wait, contexts, actions, latest_others, buf)
+                && wait_holds(wait, contexts, actions, latest_others)
         })
         .map(|wait| Waiting {
             at: wait.at,
@@ -145,13 +94,12 @@ fn wait_holds(
     contexts: &[ThreadContext],
     actions: &[Action],
     latest_others: Option<Timestamp>,
-    buf: &mut String,
 ) -> bool {
     let answered = latest_others.is_some_and(|activity| activity > wait.at);
     !answered
-        && for_each_signal(contexts, actions, buf, |signal| {
-            wait.baseline.iter().any(|known| known == signal)
-        })
+        && wait_signals(contexts, actions)
+            .iter()
+            .all(|signal| wait.baseline.contains(signal))
 }
 
 /// When the user asked the question that suggests Waiting, if one does: the
