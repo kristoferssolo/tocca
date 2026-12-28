@@ -235,6 +235,7 @@ fn evaluate_contexts(
         latest_call: None,
         has_unmoved_ticket: false,
     };
+    let has_open_pr = authored.has_open_pr();
     for &context in contexts {
         let own_step = match context {
             Context::Ticket(this) if ticket.is_some_and(|ticket| ticket.key == this.key) => step,
@@ -250,7 +251,7 @@ fn evaluate_contexts(
         {
             evaluated.has_unmoved_ticket = true;
         }
-        let auto = context_turn(context, id, authored.has_open_pr(), own_step);
+        let auto = context_turn(context, id, has_open_pr, own_step);
         let (mark, placement, read) = lookup_context_state(context, input, key_buf);
         let mut activity = MessageActivity::of(context);
         evaluated.latest_others = evaluated.latest_others.max(activity.others);
