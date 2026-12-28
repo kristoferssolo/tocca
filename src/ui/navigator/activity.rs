@@ -1,9 +1,7 @@
 //! Recent activity and upcoming wake-ups for the right sidebar.
 
 use crate::{
-    domain::{
-        ChannelKind, Context, Message, PullRequest, ReviewDecision, Thread, ThreadId, ThreadState,
-    },
+    domain::{Context, Message, PullRequest, ReviewDecision, Thread, ThreadId, ThreadState},
     ui::{
         snooze::presets,
         time,
@@ -11,7 +9,7 @@ use crate::{
     },
 };
 use jiff::{Timestamp, tz::TimeZone};
-use std::{fmt, sync::Arc};
+use std::{cmp::Reverse, sync::Arc};
 
 /// One line in the right sidebar that opens a tab of an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,51 +34,29 @@ enum ActivityEvent<'a> {
     Merge(u64),
 }
 
-/// The sidebar shows only a few rows. Keep those in order, preserving
-/// source order for ties, and format their text after selection.
-pub(super) fn keep_latest<T>(
-    rows: &mut Vec<(Timestamp, T)>,
-    limit: usize,
-    at: Timestamp,
-    value: T,
-) {
-    if rows.len() == limit {
-        if rows.last().is_none_or(|(last, _)| at <= *last) {
-            return;
-        }
-        rows.pop();
-    }
-    let position = rows.partition_point(|(other, _)| *other >= at);
-    rows.insert(position, (at, value));
-}
-
 /// The latest activity in each context of `threads`, newest first: a
 /// message from someone else, a review of the user's pull request with or
 /// without comments, or a merge, at the time its source gives.
 #[must_use]
 pub fn recent_activity(threads: &[Arc<Thread>]) -> Vec<Entry> {
-    let mut candidates = Vec::with_capacity(ACTIVITY_LIMIT);
-    for thread in threads {
-        for context in &thread.contexts {
-            let Some((at, event)) = latest_event(&context.context) else {
-                continue;
-            };
-            keep_latest(
-                &mut candidates,
-                ACTIVITY_LIMIT,
-                at,
-                (thread, context, event),
-            );
-        }
-    }
-    candidates
+    let mut latest = threads
+        .iter()
+        .flat_map(|thread| thread.contexts.iter().map(move |context| (thread, context)))
+        .filter_map(|(thread, context)| {
+            let (at, event) = latest_event(&context.context)?;
+            Some((at, thread, context, event))
+        })
+        .collect::<Vec<_>>();
+    latest.sort_by_key(|(at, ..)| Reverse(*at));
+    latest.truncate(ACTIVITY_LIMIT);
+    latest
         .into_iter()
-        .map(|(at, (thread, context, event))| Entry {
+        .map(|(at, thread, context, event)| Entry {
             thread: thread.id.clone(),
             tab: context.context.key(),
             icon: ContextIcon::for_context(&context.context),
             title: event_title(&context.context, event),
-            detail: format!("{} · {}", thread.title, ShortPlace(&context.context)),
+            detail: format!("{} · {}", thread.title, view::long_label(&context.context)),
             at: Some(at),
             unread: context.unread.is_some(),
         })
@@ -140,29 +116,6 @@ fn activity_title(context: &Context, message: &Message) -> String {
         Context::Slack(_) => format!("{name} replied"),
         _ => format!("{name} commented"),
     }
-}
-
-/// Zero-allocation formatter for [`short_place`].
-pub(super) struct ShortPlace<'a>(pub(super) &'a Context);
-
-impl fmt::Display for ShortPlace<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Context::Ticket(ticket) => f.write_str(ticket.key.as_str()),
-            Context::PullRequest(pr) => write!(f, "{}#{}", view::repo_name(&pr.repo), pr.number),
-            Context::Slack(slack) => match slack.kind {
-                ChannelKind::Channel => write!(f, "#{}", slack.channel_name),
-                ChannelKind::DirectMessage | ChannelKind::Group => f.write_str(&slack.channel_name),
-            },
-            Context::Note(_) => f.write_str("Note"),
-        }
-    }
-}
-
-/// Where a context lives, in a few words: a ticket key, `repo#12`, or a
-/// channel.
-pub(super) fn short_place(context: &Context) -> String {
-    ShortPlace(context).to_string()
 }
 
 /// Wake-ups the activity page lists at most.

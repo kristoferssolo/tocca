@@ -291,15 +291,11 @@ fn Sources(thread: Arc<Thread>, current: usize) -> Element {
         .filter(|(index, _)| *index != current)
         .map(|(_, entry)| {
             let context = &entry.context;
-            let status = entry.manual.map_or_else(
-                || view::status(context),
-                |manual| Cow::Borrowed(view::status_label(manual)),
-            );
             (
                 context.key(),
                 ContextIcon::for_context(context),
                 view::place(context),
-                status.into_owned(),
+                view::context_status(entry).into_owned(),
             )
         })
         .collect::<Vec<_>>();

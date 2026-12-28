@@ -123,7 +123,7 @@ fn row_icon(context: &ThreadContext, mine: bool) -> RowIcon {
 
 /// A context's status: the one the user set, else [`status`].
 #[must_use]
-pub(super) fn context_status(context: &ThreadContext) -> Cow<'static, str> {
+pub fn context_status(context: &ThreadContext) -> Cow<'static, str> {
     context.manual.map_or_else(
         || status(&context.context),
         |manual| Cow::Borrowed(status_label(manual)),

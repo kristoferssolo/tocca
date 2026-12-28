@@ -335,7 +335,9 @@ pub fn step_tab(shown: &[String], saved: Option<&[String]>, key: &str, back: boo
     order
 }
 
-fn long_label(context: &Context) -> String {
+/// Where a context lives, in a few words: a ticket key, `repo#12`, or a
+/// channel.
+pub fn long_label(context: &Context) -> String {
     match context {
         Context::Ticket(ticket) => ticket.key.to_string(),
         Context::PullRequest(pr) => format!("{}#{}", repo_name(&pr.repo), pr.number),

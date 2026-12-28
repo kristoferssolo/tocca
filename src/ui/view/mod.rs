@@ -13,8 +13,8 @@ mod tabs;
 
 pub use crate::ui::view::{
     context::{
-        ContextIcon, QuickDone, action_label, context_action, context_url, key, place,
-        ready_actions, repo_name, row_icons, status, status_label,
+        ContextIcon, QuickDone, action_label, context_action, context_status, context_url, key,
+        place, ready_actions, repo_name, row_icons, status, status_label,
     },
     feedback::{
         ITEM_RETURNS, Phase, Replay, SNOOZE_RETURNS, Toast, Undo, WAIT_RETURNS, source_returns,
@@ -33,7 +33,10 @@ pub use crate::ui::view::{
     reviewers::{Picks, ReviewerChoice, ReviewerRow, takes_usual},
     search::SearchQuery,
     step::{StartKind, next_step, start_kind},
-    tabs::{Tab, active_tab, move_tab, order_tabs, step_tab, tab_key, tab_readable_keys, tabs},
+    tabs::{
+        Tab, active_tab, long_label, move_tab, order_tabs, step_tab, tab_key, tab_readable_keys,
+        tabs,
+    },
 };
 
 #[cfg(test)]

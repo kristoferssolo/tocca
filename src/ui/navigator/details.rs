@@ -3,17 +3,18 @@
 
 use crate::{
     domain::{
-        Awaited, AwaitedKind, Checks, Context, PrRole, PrState, ReviewDecision, Thread, ThreadId,
-        ThreadState, Ticket,
+        Awaited, AwaitedKind, Checks, Context, PrRole, PrState, PullRequest, ReviewDecision,
+        Thread, ThreadId, ThreadState, Ticket,
     },
     mrkdwn,
     ui::{
-        navigator::activity::{Entry, ShortPlace, keep_latest, messages, short_place},
+        navigator::activity::{Entry, messages},
         time,
         view::{self, ContextIcon},
     },
 };
 use jiff::{Timestamp, tz::TimeZone};
+use std::cmp::Reverse;
 
 /// How a detail reads: ordinary, good news, or a problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,7 +196,7 @@ fn awaited_blocker(
     };
     Blocker {
         icon: Some(ContextIcon::for_context(context)),
-        title: short_place(context),
+        title: view::long_label(context),
         detail: match awaited.kind {
             AwaitedKind::Review => "Waiting for review".to_owned(),
             AwaitedKind::Reply => "Waiting for a reply".to_owned(),
@@ -223,12 +224,12 @@ fn linked(thread: &Thread, tab: &view::Tab, current: bool) -> Option<Linked> {
             (ticket.key.to_string(), detail, Vec::new())
         }
         Context::PullRequest(pr) => (
-            short_place(context),
+            view::long_label(context),
             pr.title.clone(),
-            pull_request_facts(pr.state, pr.role, pr.review, pr.checks),
+            pull_request_facts(pr),
         ),
         Context::Slack(_) => (
-            short_place(context),
+            view::long_label(context),
             view::status(context).into_owned(),
             Vec::new(),
         ),
@@ -257,14 +258,9 @@ fn linked(thread: &Thread, tab: &view::Tab, current: bool) -> Option<Linked> {
     })
 }
 
-fn pull_request_facts(
-    state: PrState,
-    role: PrRole,
-    review: ReviewDecision,
-    checks: Checks,
-) -> Vec<Fact> {
-    if matches!(state, PrState::Merged | PrState::Closed) {
-        let value = if state == PrState::Merged {
+fn pull_request_facts(pr: &PullRequest) -> Vec<Fact> {
+    if matches!(pr.state, PrState::Merged | PrState::Closed) {
+        let value = if pr.state == PrState::Merged {
             "Merged"
         } else {
             "Closed"
@@ -275,7 +271,7 @@ fn pull_request_facts(
             tone: Tone::Plain,
         }];
     }
-    let (value, tone) = match (role, review) {
+    let (value, tone) = match (pr.role, pr.review) {
         (PrRole::Reviewer { requested: true }, _) => ("Requested from you", Tone::Mine),
         (_, ReviewDecision::Approved) => ("Approved", Tone::Ok),
         (_, ReviewDecision::ChangesRequested) => ("Changes requested", Tone::Problem),
@@ -286,7 +282,7 @@ fn pull_request_facts(
         value: value.to_owned(),
         tone,
     }];
-    let checks = match checks {
+    let checks = match pr.checks {
         Checks::None => None,
         Checks::Pending => Some(("Running", Tone::Plain)),
         Checks::Passing => Some(("Passing", Tone::Ok)),
@@ -304,24 +300,32 @@ fn pull_request_facts(
 
 /// The latest messages from others in `thread`, newest first.
 fn replies(thread: &Thread) -> Vec<Entry> {
-    let mut candidates = Vec::with_capacity(REPLY_LIMIT);
-    for context in &thread.contexts {
-        for message in messages(&context.context) {
-            if !message.from_me {
-                keep_latest(&mut candidates, REPLY_LIMIT, message.at, (context, message));
-            }
-        }
-    }
-    candidates
+    let mut latest = thread
+        .contexts
+        .iter()
+        .flat_map(|context| {
+            messages(&context.context)
+                .iter()
+                .map(move |message| (context, message))
+        })
+        .filter(|(_, message)| !message.from_me)
+        .collect::<Vec<_>>();
+    latest.sort_by_key(|(_, message)| Reverse(message.at));
+    latest.truncate(REPLY_LIMIT);
+    latest
         .into_iter()
-        .map(|(at, (context, message))| Entry {
+        .map(|(context, message)| Entry {
             thread: thread.id.clone(),
             tab: context.context.key(),
             icon: ContextIcon::for_context(&context.context),
-            title: format!("{} · {}", message.author.name, ShortPlace(&context.context)),
+            title: format!(
+                "{} · {}",
+                message.author.name,
+                view::long_label(&context.context)
+            ),
             detail: mrkdwn::plain(&message.text),
-            at: Some(at),
-            unread: context.unread.is_some_and(|since| at > since),
+            at: Some(message.at),
+            unread: context.unread.is_some_and(|since| message.at > since),
         })
         .collect()
 }
