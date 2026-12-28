@@ -1,7 +1,7 @@
 use crate::{
     domain::{
-        Awaited, AwaitedKind, Context, PrRole, PrState, PullRequest, SlackThread, StatusCategory,
-        Thread, ThreadState, TicketKey, TicketLink,
+        Awaited, AwaitedKind, Context, PrRole, PrState, PullRequest, ReviewDecision, SlackThread,
+        StatusCategory, Thread, ThreadState, TicketKey, TicketLink,
     },
     standup::{reported::Reported, window::MeetingWindow},
 };
@@ -264,10 +264,14 @@ pub fn my_work(context: &Context) -> Option<MyWork> {
         },
         Context::PullRequest(pr) if matches!(pr.state, PrState::Draft | PrState::Open) => {
             match pr.role {
-                PrRole::Author => Some(MyWork::InProgress(format!(
-                    "My open pull request: {}",
-                    pr.title
-                ))),
+                PrRole::Author => {
+                    let what = if pr.review == ReviewDecision::Approved {
+                        "My pull request is approved but not merged yet"
+                    } else {
+                        "My open pull request"
+                    };
+                    Some(MyWork::InProgress(format!("{what}: {}", pr.title)))
+                }
                 PrRole::Reviewer { requested: true } => Some(MyWork::UpNext(format!(
                     "Review requested on someone else's pull request: {}",
                     pr.title,
@@ -279,7 +283,16 @@ pub fn my_work(context: &Context) -> Option<MyWork> {
     }
 }
 
-pub fn awaited_detail(awaited: &Awaited<'_>, now: Timestamp) -> String {
+/// What the user waits for in `awaited`, or `None` when it does not block them.
+///
+/// Someone else having the next step, such as testing a finished ticket or
+/// answering the user's review, is not a blocker: the user asked for nothing
+/// there and can carry on.
+pub fn blocker_detail(awaited: &Awaited<'_>, now: Timestamp) -> Option<String> {
+    (awaited.kind != AwaitedKind::Move).then(|| awaited_detail(awaited, now))
+}
+
+fn awaited_detail(awaited: &Awaited<'_>, now: Timestamp) -> String {
     let Some(context) = awaited.context else {
         return "Waiting on someone else's next move".to_owned();
     };
@@ -287,22 +300,10 @@ pub fn awaited_detail(awaited: &Awaited<'_>, now: Timestamp) -> String {
         (Context::PullRequest(pr), AwaitedKind::Review) => {
             format!("My pull request is pending review: {}", pr.title)
         }
-        (Context::PullRequest(pr), AwaitedKind::Move)
-            if pr.role == (PrRole::Reviewer { requested: false }) =>
-        {
-            format!(
-                "Waiting on the author of a pull request I reviewed: {}",
-                pr.title
-            )
-        }
         (Context::PullRequest(pr), _) => format!("Waiting on a pull request: {}", pr.title),
-        (Context::Ticket(ticket), AwaitedKind::Reply) => {
+        (Context::Ticket(ticket), _) => {
             format!("Waiting for a reply on a ticket: {}", ticket.summary)
         }
-        (Context::Ticket(ticket), _) => format!(
-            "Someone else has the next step on a ticket with status {}: {}",
-            ticket.status, ticket.summary,
-        ),
         (Context::Slack(slack), _) => slack
             .messages
             .iter()

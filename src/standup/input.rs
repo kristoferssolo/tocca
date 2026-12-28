@@ -1,7 +1,7 @@
 use crate::{
     domain::{Context, Thread, ThreadState, Turn},
     standup::{
-        context::{MyWork, Scope, awaited_detail, blocking_detail, my_work},
+        context::{MyWork, Scope, blocker_detail, blocking_detail, my_work},
         references::{Redactor, ThreadReference, ticket_projects},
         reported::Reported,
         window::MeetingWindow,
@@ -28,8 +28,8 @@ pub struct StandupFacts {
     pub in_progress: Vec<Fact>,
     #[serde(rename = "Up next")]
     pub up_next: Vec<Fact>,
-    /// Everything that waits on someone else, not only tickets Jira calls
-    /// blocked
+    /// Reviews, answers, and items the user waits for, and tickets Jira calls
+    /// blocked, but not work that is merely someone else's move
     #[serde(rename = "Blockers")]
     pub blockers: Vec<Fact>,
 }
@@ -144,7 +144,7 @@ fn add_open_work(
     let mut blockers = thread
         .awaited()
         .iter()
-        .map(|awaited| awaited_detail(awaited, now))
+        .filter_map(|awaited| blocker_detail(awaited, now))
         .collect::<Vec<_>>();
     for context in &thread.contexts {
         // Nobody reviews a pull request before the user shares it.
@@ -240,8 +240,8 @@ mod tests {
     use crate::{
         api::StandupPeriod,
         domain::{
-            Action, ChannelKind, LinkDirection, Note, NoteId, PrState, StatusCategory,
-            ThreadContext, ThreadId, TicketKey, Waiting,
+            Action, ChannelKind, LinkDirection, Note, NoteId, PrState, ReviewDecision,
+            StatusCategory, ThreadContext, ThreadId, TicketKey, Waiting,
         },
         fixtures::builders,
         standup::{RULES, SourceReference, render_prompt},
@@ -290,9 +290,9 @@ mod tests {
     #[rstest]
     #[case::own_work(StatusCategory::InProgress, Turn::Mine, ThreadState::Inbox, [0, 1, 0, 0])]
     #[case::backlog(StatusCategory::ToDo, Turn::Mine, ThreadState::Inbox, [0, 0, 1, 0])]
-    #[case::waiting(StatusCategory::InProgress, Turn::Theirs, ThreadState::Waiting, [0, 0, 0, 1])]
+    #[case::waiting(StatusCategory::InProgress, Turn::Theirs, ThreadState::Waiting, [0, 0, 0, 0])]
     #[case::marked_done_before_jira(
-        StatusCategory::InProgress, Turn::Done, ThreadState::Waiting, [0, 0, 0, 1],
+        StatusCategory::InProgress, Turn::Done, ThreadState::Waiting, [0, 0, 0, 0],
     )]
     #[case::snoozed(
         StatusCategory::InProgress, Turn::Mine,
@@ -430,21 +430,32 @@ mod tests {
     }
 
     #[rstest]
-    fn a_pull_request_not_shared_for_review_is_still_my_work(
+    #[case::not_shared_for_review(
+        ReviewDecision::Pending,
+        "My open pull request: Avoid retrying after validation errors"
+    )]
+    #[case::approved(
+        ReviewDecision::Approved,
+        "My pull request is approved but not merged yet: Avoid retrying after validation errors"
+    )]
+    fn a_pull_request_nobody_else_holds_up_is_still_my_work(
         mut thread: Thread,
         window: MeetingWindow,
+        #[case] review: ReviewDecision,
+        #[case] expected: &str,
     ) {
-        thread.contexts = vec![pull_request(&thread, PrState::Open, Turn::Theirs)];
+        let mut entry = pull_request(&thread, PrState::Open, Turn::Theirs);
+        if let Context::PullRequest(pr) = &mut entry.context {
+            pr.review = review;
+        }
+        thread.contexts = vec![entry];
         thread.actions = vec![Action::ShareForReview {
             repo: "studio/app".to_owned(),
             number: 42,
         }];
         let input = build_input(&[thread], &window, &Reported::default());
         let facts = input.facts();
-        assert_eq!(
-            assert_some!(facts.in_progress.first()).details,
-            ["My open pull request: Avoid retrying after validation errors"],
-        );
+        assert_eq!(assert_some!(facts.in_progress.first()).details, [expected]);
         assert_eq!(facts.blockers, []);
     }
 
