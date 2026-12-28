@@ -272,12 +272,11 @@ impl Live {
     pub(super) fn inbox(&self, snapshot: &InboxSnapshot) -> Inbox {
         let sources = SOURCES
             .into_iter()
-            .zip(self.configured)
-            .map(|(source, configured)| {
+            .map(|source| {
                 let state = snapshot.sync_states.get(&source);
                 SourceStatus {
                     name: source_name(source).to_owned(),
-                    configured,
+                    configured: self.service.is_source_configured(source),
                     last_synced_at: state.and_then(|state| state.last_synced_at),
                     last_error: state.and_then(|state| state.last_error.clone()),
                 }

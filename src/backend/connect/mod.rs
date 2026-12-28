@@ -95,12 +95,12 @@ async fn rebuild(
                 ));
                 config.database_path.clone_from(&live.database_path);
             }
-            Some(live.store.clone())
+            Ok(live.store.clone())
         }
-        Backend::Unavailable { .. } | Backend::Fixtures => None,
+        Backend::Unavailable { .. } | Backend::Fixtures => Store::open(&config.database_path).await,
     };
     let poll = PollConfig::new(config.poll_interval);
-    let mut backend = connect_with(config, tokens, store, generation).await;
+    let mut backend = connect_with_store(config, tokens, store, generation).await;
     if let (Backend::Live(live), Some(moved)) = (&mut backend, moved) {
         live.setup.push(moved);
     }
@@ -226,8 +226,10 @@ fn log_token_problem(kind: TokenKind, error: &SecretError) {
 /// Never fails: problems become setup messages, and only a store that cannot
 /// be opened or loaded leaves the backend [`Backend::Unavailable`]. Polling is
 /// not started here.
+#[cfg(test)]
 pub async fn connect(config: Config, tokens: Tokens) -> Backend {
-    connect_with(config, tokens, None, 0).await
+    let opened = Store::open(&config.database_path).await;
+    connect_with_store(config, tokens, opened, 0).await
 }
 
 /// How far back `config` has each source with a token load finished work
@@ -248,20 +250,6 @@ fn loaded_days(config: &Config, tokens: &Tokens) -> Vec<LoadedDays> {
         days,
     })
     .collect()
-}
-
-/// [`connect`] as backend `generation`, reusing `store` when given
-async fn connect_with(
-    config: Config,
-    tokens: Tokens,
-    store: Option<Store>,
-    generation: u64,
-) -> Backend {
-    let opened = match store {
-        Some(store) => Ok(store),
-        None => Store::open(&config.database_path).await,
-    };
-    connect_with_store(config, tokens, opened, generation).await
 }
 
 async fn connect_with_store(
@@ -338,14 +326,8 @@ async fn connect_with_store(
                 setup_problems = problems.len(),
                 "Backend ready"
             );
-            let configured = [
-                service.is_source_configured(Source::Jira),
-                service.is_source_configured(Source::GitHub),
-                service.is_source_configured(Source::Slack),
-            ];
             Backend::Live(Live {
                 service,
-                configured,
                 store,
                 database_path: config.database_path,
                 setup: problems,

@@ -19,7 +19,6 @@ mod standup;
 
 pub use crate::backend::{
     attachments::AttachmentImages,
-    connect::{Tokens, connect},
     shared::{Operation, Shared},
     standup::StandupError,
 };
@@ -77,8 +76,6 @@ pub enum Backend {
 #[derive(Debug)]
 pub struct Live {
     service: SyncService,
-    /// Configured flags for Jira, GitHub, and Slack in display order
-    configured: [bool; 3],
     /// The store the service writes to, kept open across a restart
     store: Store,
     database_path: PathBuf,
@@ -228,6 +225,7 @@ mod tests {
     use super::*;
     use crate::{
         api::StandupId,
+        backend::connect::{Tokens, connect},
         bench,
         config::Config,
         domain::{Action, NewRelation, ThreadId, TicketKey},
