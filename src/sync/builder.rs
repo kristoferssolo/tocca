@@ -8,8 +8,8 @@ use crate::{
         refresh::RefreshSlot,
         snooze,
         source::{
-            ContextSource, DraftFinisher, ReviewRequester, ReviewSharer, TicketFetcher,
-            TicketLinker, TicketTransitioner,
+            ContextSource, PullRequestEditor, ReviewSharer, TicketFetcher, TicketLinker,
+            TicketTransitioner,
         },
         start::TicketMoves,
         state::{CachedInputs, RebuildConfig},
@@ -36,8 +36,7 @@ pub struct SyncServiceBuilder {
     ticket_linker: Option<Arc<dyn TicketLinker>>,
     ticket_fetcher: Option<Arc<dyn TicketFetcher>>,
     review_sharer: Option<Arc<dyn ReviewSharer>>,
-    draft_finisher: Option<Arc<dyn DraftFinisher>>,
-    review_requester: Option<Arc<dyn ReviewRequester>>,
+    pull_request_editor: Option<Arc<dyn PullRequestEditor>>,
     clock: Arc<ClockFn>,
 }
 
@@ -56,8 +55,7 @@ impl SyncServiceBuilder {
             ticket_linker: None,
             ticket_fetcher: None,
             review_sharer: None,
-            draft_finisher: None,
-            review_requester: None,
+            pull_request_editor: None,
             clock: Arc::new(Timestamp::now),
         }
     }
@@ -175,26 +173,18 @@ impl SyncServiceBuilder {
         self
     }
 
-    /// Register a source that implements [`ContextSource`],
-    /// [`DraftFinisher`], and [`ReviewRequester`]
+    /// Register a source that fetches pull requests, marks drafts ready, and
+    /// asks for reviews
     #[must_use]
-    pub fn with_github_action_source<S>(mut self, source: S) -> Self
+    pub fn with_github<S>(mut self, source: S) -> Self
     where
-        S: ContextSource + DraftFinisher + ReviewRequester + 'static,
+        S: ContextSource + PullRequestEditor + 'static,
     {
         let shared = Arc::new(source);
         let context_source: Arc<dyn ContextSource> = Arc::<S>::clone(&shared);
         self.sources.insert(shared.source(), context_source);
-        self.draft_finisher = Some(Arc::<S>::clone(&shared));
-        self.review_requester = Some(shared);
+        self.pull_request_editor = Some(shared);
         self
-    }
-
-    /// Register the built-in [`GitHubSource`] for fetching pull requests,
-    /// marking drafts ready, and asking for reviews
-    #[must_use]
-    pub fn with_github(self, github: GitHubSource) -> Self {
-        self.with_github_action_source(github)
     }
 
     /// Override the wall clock used for timestamps and snooze evaluation
@@ -232,8 +222,7 @@ impl SyncServiceBuilder {
             ticket_linker: self.ticket_linker,
             ticket_fetcher: self.ticket_fetcher,
             review_sharer: self.review_sharer,
-            draft_finisher: self.draft_finisher,
-            review_requester: self.review_requester,
+            pull_request_editor: self.pull_request_editor,
             clock: self.clock,
             state: StdMutex::new(inputs),
             watch_tx,

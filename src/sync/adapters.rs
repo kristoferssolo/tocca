@@ -3,8 +3,8 @@ use crate::{
     sources::{github::GitHubClient, jira::JiraClient},
     store::Source,
     sync::source::{
-        ContextSource, DraftFinisher, ReviewRequester, SourceFetch, SourceFuture, TicketFetcher,
-        TicketLinker, TicketTransitioner,
+        ContextSource, PullRequestEditor, SourceFetch, SourceFuture, TicketFetcher, TicketLinker,
+        TicketTransitioner,
     },
 };
 use std::fmt;
@@ -77,7 +77,7 @@ impl TicketLinker for JiraSource {
     }
 }
 
-/// Adapter bridging [`GitHubClient`] into [`ContextSource`] and [`DraftFinisher`]
+/// Adapter bridging [`GitHubClient`] into [`ContextSource`] and [`PullRequestEditor`]
 pub struct GitHubSource {
     client: GitHubClient,
     merged_within_days: u32,
@@ -123,13 +123,11 @@ impl ContextSource for GitHubSource {
     }
 }
 
-impl DraftFinisher for GitHubSource {
+impl PullRequestEditor for GitHubSource {
     fn mark_ready<'a>(&'a self, repo: &'a str, number: u64) -> SourceFuture<'a, ()> {
         Box::pin(async move { Ok(self.client.mark_ready(repo, number).await?) })
     }
-}
 
-impl ReviewRequester for GitHubSource {
     fn reviewer_options<'a>(&'a self, repo: &'a str) -> SourceFuture<'a, ReviewerOptions> {
         Box::pin(async move { Ok(self.client.reviewer_options(repo).await?) })
     }

@@ -142,16 +142,13 @@ pub trait ReviewSharer: Send + Sync {
     fn share_for_review<'a>(&'a self, prs: &'a [SharePullRequest]) -> SourceFuture<'a, ()>;
 }
 
-/// External target that can mark the user's draft pull requests ready for
-/// review
-pub trait DraftFinisher: Send + Sync {
+/// External target that can mark the user's drafts ready for review and ask
+/// people to review pull requests
+pub trait PullRequestEditor: Send + Sync {
     /// Mark pull request `number` of `repo` ready for review, or leave it when
     /// it is no longer a draft
     fn mark_ready<'a>(&'a self, repo: &'a str, number: u64) -> SourceFuture<'a, ()>;
-}
 
-/// External target that can ask people to review the user's pull requests
-pub trait ReviewRequester: Send + Sync {
     /// Who can review pull requests of `repo`
     fn reviewer_options<'a>(&'a self, repo: &'a str) -> SourceFuture<'a, ReviewerOptions>;
 

@@ -38,9 +38,9 @@ impl SyncService {
     ///   persists the pull request in `shared_prs`, and refreshes [`Source::Slack`].
     /// - [`Action::ShareStack`] does the same with every member of the stack in
     ///   one post.
-    /// - [`Action::MarkReady`] marks drafts ready via the configured draft
-    ///   finisher, asks the chosen reviewers, shares them the same way when
-    ///   asked to, and refreshes [`Source::GitHub`] and [`Source::Slack`].
+    /// - [`Action::MarkReady`] marks drafts ready via the configured pull
+    ///   request editor, asks the chosen reviewers, shares them the same way
+    ///   when asked to, and refreshes [`Source::GitHub`] and [`Source::Slack`].
     /// - [`Action::ChangeReviewers`] asks or withdraws reviewers of an open
     ///   pull request and refreshes [`Source::GitHub`].
     ///

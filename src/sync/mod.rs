@@ -32,9 +32,8 @@ pub use crate::sync::{
     error::{Result, SourceError, SyncError},
     polling::{PollConfig, PollHandle},
     source::{
-        ContextSource, DraftFinisher, PullRequestRef, ReviewRequester, ReviewSharer,
-        SharePullRequest, SourceFetch, SourceFuture, TicketFetcher, TicketLinker,
-        TicketTransitioner,
+        ContextSource, PullRequestEditor, PullRequestRef, ReviewSharer, SharePullRequest,
+        SourceFetch, SourceFuture, TicketFetcher, TicketLinker, TicketTransitioner,
     },
     state::{InboxSnapshot, InboxSubscription},
 };
@@ -127,8 +126,7 @@ struct SyncServiceInner {
     ticket_linker: Option<Arc<dyn TicketLinker>>,
     ticket_fetcher: Option<Arc<dyn TicketFetcher>>,
     review_sharer: Option<Arc<dyn ReviewSharer>>,
-    draft_finisher: Option<Arc<dyn DraftFinisher>>,
-    review_requester: Option<Arc<dyn ReviewRequester>>,
+    pull_request_editor: Option<Arc<dyn PullRequestEditor>>,
     clock: Arc<ClockFn>,
     state: StdMutex<CachedInputs>,
     watch_tx: watch::Sender<Arc<InboxSnapshot>>,

@@ -7,7 +7,7 @@ use crate::{
         ActionOutcome, SyncService,
         error::{Result, SyncError},
         reviewers::AskAgain,
-        source::DraftFinisher,
+        source::PullRequestEditor,
     },
 };
 
@@ -31,12 +31,8 @@ impl SyncService {
         if share && self.inner.review_sharer.is_none() {
             return Err(SyncError::SourceNotConfigured(Source::Slack));
         }
-        let finisher = self
-            .inner
-            .draft_finisher
-            .as_deref()
-            .ok_or(SyncError::SourceNotConfigured(Source::GitHub))?;
-        let mut result = self.mark_ready(finisher, repo, numbers).await;
+        let editor = self.pull_request_editor()?;
+        let mut result = self.mark_ready(editor, repo, numbers).await;
         if result.is_ok() {
             result = self
                 .change_reviewers(repo, numbers, reviewers, AskAgain::Drafts)
@@ -61,12 +57,12 @@ impl SyncService {
 
     async fn mark_ready(
         &self,
-        finisher: &dyn DraftFinisher,
+        editor: &dyn PullRequestEditor,
         repo: &str,
         numbers: &[u64],
     ) -> Result<()> {
         for &number in numbers {
-            self.call_source(Source::GitHub, finisher.mark_ready(repo, number))
+            self.call_source(Source::GitHub, editor.mark_ready(repo, number))
                 .await?;
         }
         Ok(())
@@ -81,8 +77,8 @@ mod tests {
         fixtures::builders,
         store::Store,
         sync::{
-            ContextSource, DraftFinisher, ReviewRequester, ReviewSharer, SharePullRequest,
-            SourceError, SourceFetch, SourceFuture, tests::open_store,
+            ContextSource, ReviewSharer, SharePullRequest, SourceError, SourceFetch, SourceFuture,
+            tests::open_store,
         },
     };
     use claims::{assert_err, assert_ok, assert_some};
@@ -169,7 +165,7 @@ mod tests {
         }
     }
 
-    impl DraftFinisher for FakeGitHub {
+    impl PullRequestEditor for FakeGitHub {
         fn mark_ready<'a>(&'a self, _repo: &'a str, number: u64) -> SourceFuture<'a, ()> {
             Box::pin(ready(self.0.with(|world| {
                 if world.refuses_ready == Some(number) {
@@ -179,9 +175,7 @@ mod tests {
                 Ok(())
             })))
         }
-    }
 
-    impl ReviewRequester for FakeGitHub {
         fn reviewer_options<'a>(&'a self, _repo: &'a str) -> SourceFuture<'a, ReviewerOptions> {
             Box::pin(ready(Ok(ReviewerOptions::default())))
         }
@@ -222,8 +216,7 @@ mod tests {
     }
 
     async fn service_on(store: Store, world: &World, slack: bool) -> SyncService {
-        let mut builder =
-            SyncService::builder(store).with_github_action_source(FakeGitHub(world.clone()));
+        let mut builder = SyncService::builder(store).with_github(FakeGitHub(world.clone()));
         if slack {
             builder = builder.with_review_sharer(FakeSlack(world.clone()));
         }
