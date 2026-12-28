@@ -105,6 +105,7 @@ impl Store {
             sync_states,
         })
     }
+
     /// Atomically replace cached contexts for `source` and record sync success at `synced_at`
     #[cfg(test)]
     pub(crate) async fn save_sync_snapshot(
