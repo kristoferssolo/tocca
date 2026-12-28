@@ -259,7 +259,7 @@ pub mod tests {
     use super::*;
     use crate::{
         domain::{ContextStatus, PullRequest, ThreadId, Turn, Waiting},
-        ui::{attention::tests::HOLDS, tests::fixture_threads, view::tests::fixture},
+        ui::{attention::tests::HOLDS, view::tests::fixture},
     };
     use claims::{assert_some, assert_some_eq};
     use rstest::rstest;
