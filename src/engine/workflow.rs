@@ -32,8 +32,8 @@ impl WorkflowConfig {
     /// moved past review: it is in the after-merge status, or one of them
     /// merged and it is in progress in a status not configured here, such as
     /// `Ready for production`
-    pub(super) fn is_past_review(&self, ticket: &Ticket, authored: &AuthoredPrSummary) -> bool {
-        authored.any() && same_status(&ticket.status, &self.after_merge)
+    pub(super) fn is_past_review(&self, ticket: &Ticket, authored: &AuthoredPrs<'_>) -> bool {
+        !authored.0.is_empty() && same_status(&ticket.status, &self.after_merge)
             || authored.any_merged()
                 && ticket.category == StatusCategory::InProgress
                 && !same_status(&ticket.status, &self.start)
@@ -50,107 +50,41 @@ fn same_status(a: &str, b: &str) -> bool {
     }
 }
 
-#[derive(Default)]
-pub(super) struct AuthoredPrSummary {
-    flags: u16,
-    pub(super) merged_at: Option<Timestamp>,
-}
+/// The user's own pull requests in a work item
+pub(super) struct AuthoredPrs<'a>(Vec<&'a PullRequest>);
 
-impl AuthoredPrSummary {
-    const ANY: u16 = 1 << 0;
-    const HAS_OPEN_PR: u16 = 1 << 1;
-    const HAS_OPEN_NON_DRAFT: u16 = 1 << 2;
-    const HAS_NON_MERGED: u16 = 1 << 3;
-    const HAS_UNFINISHED: u16 = 1 << 4;
-    const STAGING_PENDING: u16 = 1 << 5;
-    const STAGING_DEPLOYED: u16 = 1 << 6;
-    const HAS_MERGED: u16 = 1 << 7;
-    const HAS_DRAFT: u16 = 1 << 8;
-
-    pub(super) fn of(contexts: &[&Context]) -> Self {
-        let mut summary = Self::default();
-        for context in contexts {
-            let Context::PullRequest(pr) = context else {
-                continue;
-            };
-            if pr.role != PrRole::Author {
-                continue;
-            }
-            summary.flags |= Self::ANY;
-            match pr.state {
-                PrState::Draft => {
-                    summary.flags |= Self::HAS_OPEN_PR
-                        | Self::HAS_DRAFT
-                        | Self::HAS_NON_MERGED
-                        | Self::HAS_UNFINISHED;
-                }
-                PrState::Open => {
-                    summary.flags |= Self::HAS_OPEN_PR
-                        | Self::HAS_OPEN_NON_DRAFT
-                        | Self::HAS_NON_MERGED
-                        | Self::HAS_UNFINISHED;
-                }
-                PrState::Merged => {
-                    summary.flags |= Self::HAS_MERGED;
-                    if let Some(merged_at) = pr.merged_at {
-                        summary.merged_at = Some(
-                            summary
-                                .merged_at
-                                .map_or(merged_at, |latest| latest.max(merged_at)),
-                        );
-                    }
-                }
-                PrState::Closed => {
-                    summary.flags |= Self::HAS_NON_MERGED;
-                }
-            }
-            match pr.staging {
-                Staging::Pending => summary.flags |= Self::STAGING_PENDING,
-                Staging::Deployed => summary.flags |= Self::STAGING_DEPLOYED,
-                Staging::Untracked => {}
-            }
-        }
-        summary
+impl<'a> AuthoredPrs<'a> {
+    pub(super) fn of(contexts: &[&'a Context]) -> Self {
+        let authored = contexts.iter().filter_map(|&context| match context {
+            Context::PullRequest(pr) if pr.role == PrRole::Author => Some(pr),
+            _ => None,
+        });
+        Self(authored.collect())
     }
 
-    const fn has(&self, flag: u16) -> bool {
-        (self.flags & flag) != 0
+    fn any(&self, matches: impl Fn(&PullRequest) -> bool) -> bool {
+        self.0.iter().any(|pr| matches(pr))
     }
 
-    pub(super) const fn any(&self) -> bool {
-        self.has(Self::ANY)
+    pub(super) fn has_open_pr(&self) -> bool {
+        self.any(|pr| matches!(pr.state, PrState::Draft | PrState::Open))
     }
 
-    pub(super) const fn has_open_pr(&self) -> bool {
-        self.has(Self::HAS_OPEN_PR)
+    fn has_open_non_draft(&self) -> bool {
+        self.any(|pr| pr.state == PrState::Open)
     }
 
-    pub(super) const fn has_open_non_draft(&self) -> bool {
-        self.has(Self::HAS_OPEN_NON_DRAFT)
+    fn any_merged(&self) -> bool {
+        self.any(|pr| pr.state == PrState::Merged)
     }
 
-    pub(super) const fn has_draft(&self) -> bool {
-        self.has(Self::HAS_DRAFT)
+    fn all_merged(&self) -> bool {
+        self.0.iter().all(|pr| pr.state == PrState::Merged)
     }
 
-    pub(super) const fn any_merged(&self) -> bool {
-        self.has(Self::HAS_MERGED)
-    }
-
-    pub(super) const fn all_merged(&self) -> bool {
-        !self.has(Self::HAS_NON_MERGED)
-    }
-
-    pub(super) const fn all_finished(&self) -> bool {
-        !self.has(Self::HAS_UNFINISHED)
-    }
-
-    pub(super) const fn any_staging_pending(&self) -> bool {
-        self.has(Self::STAGING_PENDING)
-    }
-
-    pub(super) const fn any_staging_deployed(&self) -> bool {
-        self.has(Self::STAGING_DEPLOYED)
+    pub(super) fn merged_at(&self) -> Option<Timestamp> {
+        let merged = self.0.iter().filter(|pr| pr.state == PrState::Merged);
+        merged.filter_map(|pr| pr.merged_at).max()
     }
 }
 
@@ -195,8 +129,7 @@ pub fn latest_merge(thread: &Thread) -> Option<Timestamp> {
 }
 
 pub(super) fn collect_thread_actions(
-    contexts: &[&Context],
-    authored: &AuthoredPrSummary,
+    authored: &AuthoredPrs<'_>,
     manual: Option<Action>,
     share_stacks: &StackActions<'_>,
     shared_for_review: &HashSet<ThreadId>,
@@ -206,13 +139,7 @@ pub(super) fn collect_thread_actions(
     if !authored.has_open_non_draft() {
         return actions;
     }
-    for context in contexts {
-        let Context::PullRequest(pr) = context else {
-            continue;
-        };
-        if pr.role != PrRole::Author {
-            continue;
-        }
+    for &pr in &authored.0 {
         if let Some(stack) = share_stacks.get(&(pr.repo.as_str(), pr.number)) {
             if !actions.contains(stack) {
                 actions.push(stack.clone());
@@ -227,23 +154,13 @@ pub(super) fn collect_thread_actions(
 /// What finishes each of the user's drafts: its whole stack in one go while
 /// none of it is shared, and the draft alone
 pub(super) fn ready_actions(
-    contexts: &[&Context],
-    authored: &AuthoredPrSummary,
+    authored: &AuthoredPrs<'_>,
     ready_stacks: &StackActions<'_>,
     shared_for_review: &HashSet<ThreadId>,
     key_buf: &mut String,
 ) -> Vec<Action> {
-    if !authored.has_draft() {
-        return Vec::new();
-    }
     let mut actions = Vec::new();
-    for context in contexts {
-        let Context::PullRequest(pr) = context else {
-            continue;
-        };
-        if pr.role != PrRole::Author || pr.state != PrState::Draft {
-            continue;
-        }
+    for pr in authored.0.iter().filter(|pr| pr.state == PrState::Draft) {
         if let Some(stack) = ready_stacks.get(&(pr.repo.as_str(), pr.number))
             && !actions.contains(stack)
         {
@@ -261,7 +178,7 @@ pub(super) fn ready_actions(
 
 pub(super) fn ticket_step(
     ticket: &Ticket,
-    authored: &AuthoredPrSummary,
+    authored: &AuthoredPrs<'_>,
     input: &Input<'_>,
 ) -> TicketStep {
     let workflow = input.workflow;
@@ -269,7 +186,7 @@ pub(super) fn ticket_step(
         key: ticket.key.clone(),
         to_status: to_status.clone(),
     };
-    if ticket.category == StatusCategory::Done || !authored.any() {
+    if ticket.category == StatusCategory::Done || authored.0.is_empty() {
         return TicketStep::None;
     }
     // A ticket already past review never moves back
@@ -285,7 +202,7 @@ pub(super) fn ticket_step(
     if !authored.all_merged() {
         return TicketStep::None;
     }
-    if authored.any_staging_pending() {
+    if authored.any(|pr| pr.staging == Staging::Pending) {
         return TicketStep::Waiting;
     }
 
@@ -296,8 +213,10 @@ pub(super) fn ticket_step(
             .is_some_and(|&attempted| attempted >= latest)
     };
     let action = transition(&workflow.after_merge);
-    match authored.merged_at {
-        Some(latest) if authored.any_staging_deployed() && !attempted(latest) => {
+    match authored.merged_at() {
+        Some(latest)
+            if authored.any(|pr| pr.staging == Staging::Deployed) && !attempted(latest) =>
+        {
             TicketStep::Automatic(action)
         }
         _ => TicketStep::Manual(action),

@@ -150,9 +150,7 @@ use crate::{
             MessageActivity, context_turn, holds_at, quiet_channel_since, unread_since, with_mark,
         },
         waits::{unanswered_question, with_wait},
-        workflow::{
-            AuthoredPrSummary, TicketStep, collect_thread_actions, ready_actions, ticket_step,
-        },
+        workflow::{AuthoredPrs, TicketStep, collect_thread_actions, ready_actions, ticket_step},
     },
 };
 use jiff::Timestamp;
@@ -225,7 +223,7 @@ fn evaluate_contexts(
     id: &ThreadId,
     contexts: &[&Context],
     (ticket, step): (Option<&Ticket>, &TicketStep),
-    authored: &AuthoredPrSummary,
+    authored: &AuthoredPrs<'_>,
     stored: Option<Mark>,
     input: &Input<'_>,
     key_buf: &mut String,
@@ -294,7 +292,7 @@ fn build_thread(
     key_buf: &mut String,
 ) -> Thread {
     let ticket = leading_ticket(&id, contexts);
-    let authored = AuthoredPrSummary::of(contexts);
+    let authored = AuthoredPrs::of(contexts);
     let step = ticket
         .filter(|ticket| !ticket.not_mine)
         .map_or(TicketStep::None, |ticket| {
@@ -319,7 +317,6 @@ fn build_thread(
     );
     let (manual, automatic) = step.into_actions();
     let actions = collect_thread_actions(
-        contexts,
         &authored,
         manual,
         share_stacks,
@@ -330,8 +327,8 @@ fn build_thread(
     // Settling hides the thread, so a ticket still to be moved on, by hand or
     // once its code is on staging, keeps it in view
     let settled_on_merge = authored
-        .merged_at
-        .filter(|_| input.auto_settle_on_merge && authored.all_finished() && !has_unmoved_ticket);
+        .merged_at()
+        .filter(|_| input.auto_settle_on_merge && !authored.has_open_pr() && !has_unmoved_ticket);
     let mark = with_merge_settle(stored, settled_on_merge, now);
     let active_at = latest_active.unwrap_or(updated_at);
     let derived = thread_state(
@@ -366,13 +363,7 @@ fn build_thread(
         state,
         actions,
         automatic,
-        ready: ready_actions(
-            contexts,
-            &authored,
-            ready_stacks,
-            input.shared_for_review,
-            key_buf,
-        ),
+        ready: ready_actions(&authored, ready_stacks, input.shared_for_review, key_buf),
         waiting,
         asked,
         updated_at,
