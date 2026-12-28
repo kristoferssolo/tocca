@@ -110,12 +110,7 @@ impl PullRequestNode {
                 .collect();
             let reviewed_at = reviews
                 .iter()
-                .filter(|review| {
-                    !review
-                        .author
-                        .as_ref()
-                        .is_some_and(|author| author.is(login))
-                })
+                .filter(|review| !review.author.as_ref().is_some_and(|by| by.is(login)))
                 .filter_map(|review| review.submitted_at)
                 .max();
             (reviewers, unanswered, reviewed_at)
