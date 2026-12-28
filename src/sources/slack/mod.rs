@@ -32,17 +32,13 @@ pub use crate::sources::slack::{
     review::{SharedPullRequest, SharedPullRequests},
     sync::SlackSource,
 };
-use crate::sources::slack::{
-    error::SlackPayload,
-    messages::{MessagePage, SlackMessage},
-    users::UserInfo,
-};
+use crate::sources::slack::{messages::SlackMessage, users::UserInfo};
 use jiff::Timestamp;
 use reqwest::{
     Client, RequestBuilder, Url,
     header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, RETRY_AFTER},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -143,19 +139,12 @@ impl SlackClient {
     pub async fn signed_in_as(&self) -> Result<(String, String), SlackError> {
         #[derive(Deserialize)]
         struct AuthTest {
-            #[serde(default)]
-            ok: bool,
             user: String,
             user_id: String,
         }
-        impl SlackPayload for AuthTest {
-            fn is_ok(&self) -> bool {
-                self.ok
-            }
-        }
         // One request, without waiting out a rate limit, as befits a check.
         let url = self.url("auth.test");
-        let AuthTest { user, user_id, .. } = self.send("auth.test", self.http.get(&url)).await?;
+        let AuthTest { user, user_id } = self.send("auth.test", self.http.get(&url)).await?;
         Ok((user, user_id))
     }
 
@@ -183,7 +172,7 @@ impl SlackClient {
             ("oldest", oldest.as_str()),
             ("limit", PAGE_SIZE),
         ];
-        self.get_all::<MessagePage>(HISTORY, &query).await
+        self.get_all::<SlackMessage>(HISTORY, &query).await
     }
 
     /// Display names of `ids`, each read once per client.
@@ -269,7 +258,7 @@ impl SlackClient {
             return Ok(permalink);
         }
         let query = [("channel", channel), ("message_ts", ts)];
-        let Permalink { permalink, .. } = self.get(PERMALINK, &query).await?;
+        let Permalink { permalink } = self.get(PERMALINK, &query).await?;
         lock(&self.permalinks)
             .entry(channel.to_owned())
             .or_default()
@@ -278,24 +267,26 @@ impl SlackClient {
     }
 
     /// Reads every page of a cursor-paginated method.
-    async fn get_all<P: Page>(
+    async fn get_all<T: DeserializeOwned>(
         &self,
         method: &'static str,
         query: &[(&str, &str)],
-    ) -> Result<Vec<P::Item>, SlackError> {
+    ) -> Result<Vec<T>, SlackError> {
         let mut items = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
-            let page: P = {
+            let page: Page<T> = {
                 let mut query = query.to_vec();
                 if let Some(cursor) = &cursor {
                     query.push(("cursor", cursor));
                 }
                 self.get(method, &query).await?
             };
-            let (page_items, next_cursor) = page.into_parts();
-            items.extend(page_items);
-            let following = next_cursor.filter(|cursor| !cursor.is_empty());
+            items.extend(page.items);
+            let following = page
+                .response_metadata
+                .map(|metadata| metadata.next_cursor)
+                .filter(|cursor| !cursor.is_empty());
             if following.is_none() {
                 return Ok(items);
             }
@@ -306,7 +297,7 @@ impl SlackClient {
         }
     }
 
-    async fn get<T: SlackPayload>(
+    async fn get<T: DeserializeOwned>(
         &self,
         method: &'static str,
         query: &[(&str, &str)],
@@ -315,7 +306,7 @@ impl SlackClient {
         self.call(method, || self.http.get(&url).query(query)).await
     }
 
-    async fn post<T: SlackPayload>(
+    async fn post<T: DeserializeOwned>(
         &self,
         method: &'static str,
         body: &(impl Serialize + Sync),
@@ -337,7 +328,7 @@ impl SlackClient {
     /// Sends the request that `request` builds, waiting out and retrying
     /// short rate limits. Slack does not act on a request it answers with
     /// 429, so retrying a post cannot post twice.
-    async fn call<T: SlackPayload>(
+    async fn call<T: DeserializeOwned>(
         &self,
         method: &'static str,
         request: impl Fn() -> RequestBuilder,
@@ -359,7 +350,7 @@ impl SlackClient {
 
     /// Signs and sends `request`, decoding the body of a response with
     /// `"ok": true`.
-    async fn send<T: SlackPayload>(
+    async fn send<T: DeserializeOwned>(
         &self,
         method: &'static str,
         request: RequestBuilder,
@@ -401,13 +392,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One page of a cursor-paginated method.
-trait Page: SlackPayload {
-    type Item;
-
-    /// The items and the cursor of the next page, which Slack leaves empty
-    /// or out on the last page.
-    fn into_parts(self) -> (Vec<Self::Item>, Option<String>);
+/// One page of a cursor-paginated method. Slack leaves the cursor of the
+/// next page empty or out on the last page.
+#[derive(Debug, Deserialize)]
+struct Page<T> {
+    // A path, because a bare `default` would require `T: Default`
+    #[serde(default = "Vec::new", alias = "channels", alias = "messages")]
+    items: Vec<T>,
+    response_metadata: Option<ResponseMetadata>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -419,15 +411,7 @@ struct ResponseMetadata {
 /// Response of `chat.getPermalink`.
 #[derive(Debug, Deserialize)]
 struct Permalink {
-    #[serde(default)]
-    ok: bool,
     permalink: String,
-}
-
-impl SlackPayload for Permalink {
-    fn is_ok(&self) -> bool {
-        self.ok
-    }
 }
 
 #[cfg(test)]

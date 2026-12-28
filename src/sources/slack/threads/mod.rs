@@ -21,9 +21,9 @@ use crate::{
     domain::{ChannelKind, SlackThread},
     sources::slack::{
         PAGE_SIZE, SlackClient, SlackError,
-        conversations::{self, Conversation, ConversationPage},
+        conversations::{self, Conversation},
         error,
-        messages::{self, MessagePage, SlackMessage},
+        messages::{self, SlackMessage},
         review::SharedPullRequests,
         threads::plan::{Plan, dm_roots, plan},
     },
@@ -92,7 +92,7 @@ impl SlackClient {
             ("limit", PAGE_SIZE),
         ];
         let conversations = self
-            .get_all::<ConversationPage>(conversations::METHOD, &query)
+            .get_all::<Conversation>(conversations::METHOD, &query)
             .await?;
         let projects = self.project_prefixes();
         // An excluded review channel is still read for its posts, through the
@@ -149,7 +149,7 @@ impl SlackClient {
             ("ts", parent),
             ("limit", PAGE_SIZE),
         ];
-        self.get_all::<MessagePage>(REPLIES, &query).await
+        self.get_all::<SlackMessage>(REPLIES, &query).await
     }
 
     async fn conversation_threads(

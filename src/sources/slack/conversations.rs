@@ -1,9 +1,6 @@
 //! The user's conversations, as `users.conversations` lists them.
 
-use crate::{
-    domain::ChannelKind,
-    sources::slack::{Page, ResponseMetadata, error::SlackPayload},
-};
+use crate::domain::ChannelKind;
 use serde::Deserialize;
 
 pub const METHOD: &str = "users.conversations";
@@ -88,34 +85,10 @@ fn group_name(name: &str) -> String {
         )
 }
 
-/// One page of `users.conversations`.
-#[derive(Debug, Deserialize)]
-pub struct ConversationPage {
-    #[serde(default)]
-    ok: bool,
-    #[serde(default)]
-    channels: Vec<Conversation>,
-    response_metadata: Option<ResponseMetadata>,
-}
-
-impl SlackPayload for ConversationPage {
-    fn is_ok(&self) -> bool {
-        self.ok
-    }
-}
-
-impl Page for ConversationPage {
-    type Item = Conversation;
-
-    fn into_parts(self) -> (Vec<Conversation>, Option<String>) {
-        let cursor = self.response_metadata.map(|metadata| metadata.next_cursor);
-        (self.channels, cursor)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::slack::Page;
     use rstest::rstest;
 
     const PAGE_1: &str = include_str!(concat!(
@@ -124,10 +97,10 @@ mod tests {
     ));
 
     fn conversations() -> Vec<Conversation> {
-        let page: ConversationPage = serde_json::from_str(PAGE_1).unwrap();
-        let (conversations, cursor) = page.into_parts();
+        let page: Page<Conversation> = serde_json::from_str(PAGE_1).unwrap();
+        let cursor = page.response_metadata.map(|metadata| metadata.next_cursor);
         assert_eq!(cursor.as_deref(), Some("dGVhbTpDMEdST1VQ"));
-        conversations
+        page.items
     }
 
     #[rstest]

@@ -7,11 +7,7 @@ use crate::domain::PullRequest;
 use crate::{
     domain::pull_request_url,
     mrkdwn::push_escaped,
-    sources::slack::{
-        SlackClient, SlackError,
-        error::{self, SlackPayload},
-        messages::SlackMessage,
-    },
+    sources::slack::{SlackClient, SlackError, error, messages::SlackMessage},
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -159,15 +155,7 @@ struct PostMessage<'a> {
 /// read.
 #[derive(Debug, Deserialize)]
 struct Posted {
-    #[serde(default)]
-    ok: bool,
     ts: String,
-}
-
-impl SlackPayload for Posted {
-    fn is_ok(&self) -> bool {
-        self.ok
-    }
 }
 
 impl SlackClient {

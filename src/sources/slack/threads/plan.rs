@@ -123,15 +123,14 @@ mod tests {
     use super::*;
     use crate::sources::slack::{
         Page,
-        messages::MessagePage,
         tests::{ME, fixture_json},
     };
     use rstest::rstest;
     use serde_json::{Value, json};
 
     fn history(name: &str) -> Vec<SlackMessage> {
-        let page: MessagePage = serde_json::from_value(fixture_json(name)).unwrap();
-        page.into_parts().0
+        let page: Page<SlackMessage> = serde_json::from_value(fixture_json(name)).unwrap();
+        page.items
     }
 
     fn message(value: Value) -> SlackMessage {
