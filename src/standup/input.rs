@@ -483,10 +483,7 @@ mod tests {
             remind_at: None,
         });
         let input = build_input(&[thread], &window, &Reported::default());
-        assert_eq!(
-            assert_some!(input.facts.blockers.first()).details,
-            expected
-        );
+        assert_eq!(assert_some!(input.facts.blockers.first()).details, expected);
     }
 
     #[rstest]

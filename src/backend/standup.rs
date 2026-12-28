@@ -504,6 +504,9 @@ mod tests {
         } else {
             vec![]
         };
-        assert_eq!(reports.iter().map(String::as_str).collect::<Vec<_>>(), expected);
+        assert_eq!(
+            reports.iter().map(String::as_str).collect::<Vec<_>>(),
+            expected
+        );
     }
 }
