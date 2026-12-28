@@ -1,9 +1,9 @@
 /*
  * Tooltips for any element with `data-tip`, shown beside it after a short
- * hover or at once on keyboard focus. `data-tip-side` picks the side (top,
- * right, bottom or left; top by default) and the tooltip flips to the
- * opposite side when it would leave the window. One fixed element serves
- * every trigger, so the outline's scroll area cannot clip it.
+ * hover or at once on keyboard focus. `data-tip-side` picks the side (top by
+ * default, or bottom) and the tooltip flips to the opposite side when it would
+ * leave the window. One fixed element serves every trigger, so the outline's
+ * scroll area cannot clip it.
  *
  * Once a tooltip has shown, moving to another trigger shows the next one at
  * once, as t3code's shared tooltip does.
@@ -13,7 +13,7 @@
   const WARM_MS = 300;
   const OFFSET = 4;
   const MARGIN = 6;
-  const flipped = { top: "bottom", bottom: "top", left: "right", right: "left" };
+  const flipped = { top: "bottom", bottom: "top" };
 
   let tip = null;
   let anchor = null;
@@ -29,15 +29,8 @@
 
   const place = (target, side, width, height) => {
     const box = target.getBoundingClientRect();
-    const centerX = box.left + box.width / 2 - width / 2;
-    const centerY = box.top + box.height / 2 - height / 2;
-    const origin = {
-      top: [centerX, box.top - OFFSET - height],
-      bottom: [centerX, box.bottom + OFFSET],
-      left: [box.left - OFFSET - width, centerY],
-      right: [box.right + OFFSET, centerY],
-    }[side];
-    const [left, top] = origin;
+    const left = box.left + box.width / 2 - width / 2;
+    const top = side === "top" ? box.top - OFFSET - height : box.bottom + OFFSET;
     return { left, top, right: left + width, bottom: top + height };
   };
 
@@ -52,7 +45,7 @@
     // Unscaled size: the tooltip scales in, which would skew a bounding rect.
     const width = tip.offsetWidth;
     const height = tip.offsetHeight;
-    const wanted = flipped[target.dataset.tipSide] ? target.dataset.tipSide : "top";
+    const wanted = target.dataset.tipSide ?? "top";
     let rect = place(target, wanted, width, height);
     if (!fits(rect)) {
       const other = place(target, flipped[wanted], width, height);
