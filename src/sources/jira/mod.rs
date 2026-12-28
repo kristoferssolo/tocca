@@ -29,9 +29,9 @@ pub use crate::sources::jira::error::{JiraError, JiraErrorBody};
 use crate::{
     domain::{LinkType, Ticket, TicketKey},
     sources::jira::{
-        links::{IssueLinkTypes, LinkRequest, ParentRequest},
+        links::IssueLinkTypes,
         search::{Issue, Myself, SEARCH_PATH, SearchPage, SearchRequest},
-        transitions::{IssueStatus, Transition, TransitionRequest, Transitions},
+        transitions::{IssueStatus, Transition, Transitions},
     },
 };
 use dioxus::logger::tracing::warn;
@@ -41,6 +41,7 @@ use reqwest::{
     header::{ACCEPT, RETRY_AFTER},
 };
 use serde::de::DeserializeOwned;
+use serde_json::json;
 use std::{
     collections::HashMap,
     fmt,
@@ -286,12 +287,8 @@ impl JiraClient {
     }
 
     async fn take_transition(&self, url: &str, transition: &Transition) -> Result<(), JiraError> {
-        self.send(
-            self.http
-                .post(url)
-                .json(&TransitionRequest::from(transition)),
-        )
-        .await?;
+        let body = json!({ "transition": { "id": transition.id } });
+        self.send(self.http.post(url).json(&body)).await?;
         Ok(())
     }
 
@@ -327,8 +324,14 @@ impl JiraClient {
     ) -> Result<(), JiraError> {
         let types = self.link_types().await?;
         let kind = links::find_type(&types, link_type)?;
-        let request = LinkRequest::new(kind, from, to);
-        self.send(self.http.post(self.url(links::LINK_PATH)).json(&request))
+        // Jira calls the outward issue the "from" issue; this was read from
+        // the API reference, not checked against a live site.
+        let body = json!({
+            "type": { "name": kind.name },
+            "inwardIssue": { "key": to.as_str() },
+            "outwardIssue": { "key": from.as_str() },
+        });
+        self.send(self.http.post(self.url(links::LINK_PATH)).json(&body))
             .await
             .map_err(links::link_error)?;
         Ok(())
@@ -342,14 +345,10 @@ impl JiraClient {
     /// for issue types the hierarchy does not allow, or any [`JiraError`]
     /// from the request.
     pub async fn set_parent(&self, key: &TicketKey, parent: &TicketKey) -> Result<(), JiraError> {
-        let request = ParentRequest::new(parent);
-        self.send(
-            self.http
-                .put(self.url(&links::issue_path(key)))
-                .json(&request),
-        )
-        .await
-        .map_err(|error| links::parent_error(error, key, parent))?;
+        let body = json!({ "fields": { "parent": { "key": parent.as_str() } } });
+        self.send(self.http.put(self.url(&links::issue_path(key))).json(&body))
+            .await
+            .map_err(|error| links::parent_error(error, key, parent))?;
         Ok(())
     }
 
@@ -415,7 +414,7 @@ mod tests {
     use crate::{domain::StatusCategory, sources::http_client};
     use claims::{assert_err, assert_ok, assert_some};
     use rstest::{fixture, rstest};
-    use serde_json::{Value, json};
+    use serde_json::Value;
     use std::{assert_matches, fs, time::Duration};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
@@ -423,7 +422,7 @@ mod tests {
     };
 
     /// `dev@example.com:test-token`, base64-encoded.
-    const BASIC_AUTH: &str = "Basic ZGV2QGV4YW1wbGUuY29tOnRlc3QtdG9rZW4=";
+    pub const BASIC_AUTH: &str = "Basic ZGV2QGV4YW1wbGUuY29tOnRlc3QtdG9rZW4=";
     const JQL: &str = "assignee = currentUser() AND (statusCategory != Done OR \
                        statusCategoryChangedDate >= -14d) ORDER BY updated DESC";
 
@@ -437,7 +436,7 @@ mod tests {
         MockServer::start().await
     }
 
-    fn client(server: &MockServer) -> JiraClient {
+    pub fn client(server: &MockServer) -> JiraClient {
         let site = Url::parse(&server.uri()).unwrap();
         JiraClient::new(
             http_client().unwrap(),
@@ -722,9 +721,11 @@ mod tests {
             .await;
 
         assert_matches!(
-            client(&server).transition(&key(), "Closed").await,
-            Err(JiraError::NoMatchingTransition { available, .. })
-                if available == ["In Progress", "In Review", "Done"]
+            client(&server).transition(&key(), "Blocked").await,
+            Err(JiraError::NoMatchingTransition { key: error_key, requested, available })
+                if error_key == key()
+                    && requested == "Blocked"
+                    && available == ["In Progress", "In Review", "Done"]
         );
     }
 

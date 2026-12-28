@@ -11,7 +11,7 @@ use crate::{
     sources::jira::{JiraError, JiraErrorBody, search::IssueLinkType},
 };
 use reqwest::StatusCode;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 pub const LINK_PATH: &str = "/rest/api/3/issueLink";
 pub const LINK_TYPES_PATH: &str = "/rest/api/3/issueLinkType";
@@ -51,64 +51,6 @@ pub fn find_type<'a>(types: &'a [LinkType], name: &str) -> Result<&'a LinkType, 
             requested: name.to_owned(),
             available: types.iter().map(|kind| kind.name.clone()).collect(),
         })
-}
-
-/// Body of `POST /rest/api/3/issueLink`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LinkRequest<'a> {
-    #[serde(rename = "type")]
-    kind: Named<'a>,
-    inward_issue: Keyed<'a>,
-    outward_issue: Keyed<'a>,
-}
-
-impl<'a> LinkRequest<'a> {
-    /// `from` relates to `to` in the type's outward wording, as in `from
-    /// blocks to`. Jira calls the outward issue the "from" issue; this was
-    /// read from the API reference, not checked against a live site.
-    pub fn new(kind: &'a LinkType, from: &'a TicketKey, to: &'a TicketKey) -> Self {
-        Self {
-            kind: Named {
-                name: kind.name.as_str(),
-            },
-            inward_issue: Keyed { key: to.as_str() },
-            outward_issue: Keyed { key: from.as_str() },
-        }
-    }
-}
-
-/// Body of `PUT /rest/api/3/issue/{key}` that sets only the parent.
-#[derive(Debug, Serialize)]
-pub struct ParentRequest<'a> {
-    fields: ParentFields<'a>,
-}
-
-impl<'a> ParentRequest<'a> {
-    pub fn new(parent: &'a TicketKey) -> Self {
-        Self {
-            fields: ParentFields {
-                parent: Keyed {
-                    key: parent.as_str(),
-                },
-            },
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-struct ParentFields<'a> {
-    parent: Keyed<'a>,
-}
-
-#[derive(Debug, Serialize)]
-struct Named<'a> {
-    name: &'a str,
-}
-
-#[derive(Debug, Serialize)]
-struct Keyed<'a> {
-    key: &'a str,
 }
 
 /// Names a 413, which Jira sends when an issue already has as many links as

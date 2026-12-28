@@ -208,7 +208,7 @@ async fn read_limited(mut response: Response, limit: u64) -> Result<Vec<u8>, Jir
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::http_client;
+    use crate::sources::jira::tests::{BASIC_AUTH, client};
     use claims::assert_ok;
     use rstest::rstest;
     use std::assert_matches;
@@ -217,19 +217,7 @@ mod tests {
         matchers::{header, method, path},
     };
 
-    /// `dev@example.com:test-token`, base64-encoded.
-    const BASIC_AUTH: &str = "Basic ZGV2QGV4YW1wbGUuY29tOnRlc3QtdG9rZW4=";
     const CONTENT: &str = "/rest/api/3/attachment/content/10001";
-
-    fn client(server: &MockServer) -> JiraClient {
-        let site = Url::parse(&server.uri()).unwrap();
-        JiraClient::new(
-            http_client().unwrap(),
-            &site,
-            "dev@example.com",
-            "test-token",
-        )
-    }
 
     fn redirect_to(location: &str) -> ResponseTemplate {
         ResponseTemplate::new(303).insert_header("Location", location)
