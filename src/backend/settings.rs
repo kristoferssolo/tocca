@@ -204,8 +204,8 @@ pub fn check(form: &SettingsForm) -> Result<Vec<FieldError>, SettingsError> {
 ///
 /// # Errors
 ///
-/// Fails when config.toml cannot be read or written, or when the backend
-/// cannot restart with the file, which stays saved. A form with problems or a
+/// Fails when config.toml cannot be read or written or is not valid TOML, or
+/// when the backend cannot restart with the file, which stays saved. A form with problems or a
 /// file that changed since is an `Ok` that says so.
 pub async fn save(revision: Option<u64>, form: &SettingsForm) -> Result<Saved, SettingsError> {
     match ConfigFile::save(&Config::default_path()?, revision, form) {
