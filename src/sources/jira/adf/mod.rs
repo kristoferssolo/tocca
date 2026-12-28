@@ -19,7 +19,7 @@ use crate::mrkdwn::{is_rule, join_lines, push_escaped, table_row, table_rule};
 pub use crate::sources::jira::adf::files::{Files, needs_media_ids};
 use jiff::Timestamp;
 use serde_json::Value;
-use std::{borrow::Cow, fmt::Write, slice};
+use std::{fmt::Write, slice};
 
 /// The document `doc` as mrkdwn, with an empty line between blocks. Media
 /// refers to the attachments in `files`.
@@ -131,19 +131,8 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
             "rule" => {}
             "mediaSingle" | "mediaGroup" => {
                 for child in children(node) {
-                    let mut line = String::new();
-                    if kind(child) == "media" {
-                        push_media(child, files, &mut line);
-                    } else {
-                        push_inline(children(child), files, &mut line);
-                    }
-                    out.push(line);
+                    out.push(inline(slice::from_ref(child), files));
                 }
-            }
-            "media" => {
-                let mut line = String::new();
-                push_media(node, files, &mut line);
-                out.push(line);
             }
             _ if node.get("content").is_some() => {
                 blocks(children(node), files, out);
@@ -179,13 +168,11 @@ fn list(node: &Value, depth: usize, files: &Files, out: &mut Vec<String>) {
             list(item, depth.saturating_add(1), files, out);
             continue;
         }
-        let marker: Cow<'static, str> = match kind(item) {
-            "taskItem" | "blockTaskItem" if attr(item, "state") == Some("DONE") => {
-                Cow::Borrowed("• ☑")
-            }
-            "taskItem" | "blockTaskItem" => Cow::Borrowed("• ☐"),
-            _ if ordered => Cow::Owned(format!("{number}.")),
-            _ => Cow::Borrowed("•"),
+        let marker = match kind(item) {
+            "taskItem" | "blockTaskItem" if attr(item, "state") == Some("DONE") => "• ☑".to_owned(),
+            "taskItem" | "blockTaskItem" => "• ☐".to_owned(),
+            _ if ordered => format!("{number}."),
+            _ => "•".to_owned(),
         };
         // These hold text directly, where other items hold blocks.
         let holds_text = matches!(kind(item), "taskItem" | "decisionItem");
@@ -261,7 +248,7 @@ fn push_inline_node(node: &Value, files: &Files, out: &mut String) {
                 let _ = write!(out, "{}", at.strftime("%Y-%m-%d"));
             }
         }
-        "mediaInline" => push_media(node, files, out),
+        "media" | "mediaInline" => push_media(node, files, out),
         _ => push_inline(children(node), files, out),
     }
 }
