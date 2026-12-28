@@ -6,36 +6,32 @@ use crate::{
     ui::time,
 };
 use jiff::Timestamp;
-use std::fmt::Write;
 
 /// The outline's sync status: `Syncing…` while a refresh runs or a source
 /// has not synced yet, the sources whose last sync failed, or the age of the
 /// oldest sync. `None` when no source is configured.
 #[must_use]
 pub fn sync_label(sources: &[SourceStatus], syncing: bool, now: Timestamp) -> Option<String> {
-    let mut configured = sources.iter().filter(|source| source.configured).peekable();
-    configured.peek()?;
+    let configured = sources
+        .iter()
+        .filter(|source| source.configured)
+        .collect::<Vec<_>>();
+    if configured.is_empty() {
+        return None;
+    }
     if syncing {
         return Some("Syncing…".to_owned());
     }
-    let mut failed = String::new();
-    let mut oldest: Option<Option<Timestamp>> = None;
-    for source in configured {
-        if source.last_error.is_some() {
-            if !failed.is_empty() {
-                failed.push_str(", ");
-            }
-            failed.push_str(&source.name);
-        } else if failed.is_empty() {
-            oldest = Some(oldest.map_or(source.last_synced_at, |current| {
-                current.min(source.last_synced_at)
-            }));
-        }
-    }
+    let failed = configured
+        .iter()
+        .filter(|source| source.last_error.is_some())
+        .map(|source| source.name.as_str())
+        .collect::<Vec<_>>();
     if !failed.is_empty() {
-        failed.push_str(" sync failed");
-        return Some(failed);
+        return Some(format!("{} sync failed", failed.join(", ")));
     }
+    // A source that never synced sorts first, so it still reads as syncing.
+    let oldest = configured.iter().map(|source| source.last_synced_at).min();
     let Some(oldest) = oldest.flatten() else {
         return Some("Syncing…".to_owned());
     };
@@ -50,17 +46,11 @@ pub fn sync_label(sources: &[SourceStatus], syncing: bool, now: Timestamp) -> Op
 /// Every source's last sync error, one per line, for a tooltip.
 #[must_use]
 pub fn sync_errors(sources: &[SourceStatus]) -> String {
-    let mut out = String::new();
-    for source in sources {
-        let Some(error) = source.last_error.as_ref() else {
-            continue;
-        };
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        let _ = write!(out, "{}: {error}", source.name);
-    }
-    out
+    sources
+        .iter()
+        .filter_map(|source| Some(format!("{}: {}", source.name, source.last_error.as_ref()?)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Which of two identical CSS animations an element runs. Switching from one
