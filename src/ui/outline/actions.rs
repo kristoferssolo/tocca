@@ -180,7 +180,10 @@ pub fn StartFailure(id: ThreadId, kind: StartKind) -> Element {
 
 /// Pins the item to the navigator, or unpins it.
 #[component]
-pub fn PinButton(id: ThreadId) -> Element {
+pub fn PinButton(
+    id: ThreadId,
+    #[props(default = "btn-icon btn-label")] class: &'static str,
+) -> Element {
     let state = use_context::<AppState>();
     let pinned_id = id.clone();
     let pinned = use_memo(move || {
@@ -194,7 +197,7 @@ pub fn PinButton(id: ThreadId) -> Element {
     rsx! {
         button {
             r#type: "button",
-            class: "btn-icon btn-label",
+            class,
             aria_pressed: pinned,
             onclick: move |_| state.toggle_pin(&id),
             Icon { glyph: Glyph::Pin }
