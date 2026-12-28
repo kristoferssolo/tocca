@@ -26,16 +26,17 @@ const SLOW_SAVE: Duration = Duration::from_secs(1);
 /// The tickets the user added by hand and what reads them
 pub(super) type AddedTickets = (Arc<dyn TicketFetcher>, Vec<TicketKey>);
 
-/// Each source's fetch result, and how long each fetch took
+/// A source, what fetching it returned, and how long that took
 pub(super) type Fetched = (
-    Vec<(Source, std::result::Result<SourceFetch, SourceError>)>,
-    HashMap<Source, Duration>,
+    Source,
+    std::result::Result<SourceFetch, SourceError>,
+    Duration,
 );
 
 /// Logs that `source` could not be fetched, by kind of failure only
-pub(super) fn log_failed_fetch(source: Source, error: &SourceError, elapsed: Option<Duration>) {
+pub(super) fn log_failed_fetch(source: Source, error: &SourceError, elapsed: Duration) {
     let kind = error.kind();
-    let elapsed_ms = elapsed.map(|elapsed| elapsed.as_millis());
+    let elapsed_ms = elapsed.as_millis();
     let retry_after_s = error.retry_after().map(|delay| delay.as_secs());
     if kind == FailureKind::Internal {
         error!(source = %source, failure = %kind, elapsed_ms, "Source sync failed");
@@ -51,11 +52,12 @@ pub(super) fn log_failed_fetch(source: Source, error: &SourceError, elapsed: Opt
 }
 
 /// Logs a refresh that was saved, and each source it fetched, at debug level
-/// unless a fetch or the save was slow
+/// unless a fetch or the save was slow. `elapsed` holds how long the fetch
+/// behind each of `updates` took.
 pub(super) fn log_saved_refresh(
     outcomes: &BTreeMap<Source, SourceOutcome>,
     updates: &[AppliedSourceUpdate],
-    elapsed: &HashMap<Source, Duration>,
+    elapsed: &[Duration],
     fetch_elapsed: Duration,
     save_elapsed: Duration,
 ) {
@@ -77,7 +79,7 @@ pub(super) fn log_saved_refresh(
             "Saving a refresh was slow"
         );
     }
-    for update in updates {
+    for (update, &elapsed) in updates.iter().zip(elapsed) {
         let AppliedSourceUpdate::Succeeded {
             source, contexts, ..
         } = update
@@ -91,7 +93,6 @@ pub(super) fn log_saved_refresh(
         else {
             continue;
         };
-        let elapsed = elapsed.get(source).copied().unwrap_or_default();
         let changed = contexts.is_some();
         debug!(
             source = %source,
@@ -116,11 +117,10 @@ pub(super) async fn fetch_sources_concurrently(
     adapters: Vec<Arc<dyn ContextSource>>,
     mut added: Option<AddedTickets>,
     timeout: Duration,
-) -> Fetched {
+) -> Vec<Fetched> {
     let started = Instant::now();
     let mut join_set = JoinSet::new();
     let mut task_sources = HashMap::with_capacity(adapters.len());
-    let mut elapsed = HashMap::with_capacity(adapters.len());
 
     for adapter in adapters {
         let source = adapter.source();
@@ -142,28 +142,19 @@ pub(super) async fn fetch_sources_concurrently(
     // Drain all source fetches before persisting to SQLite so no per-source
     // timeout timers remain active across blocking database worker hops.
     while let Some(joined) = join_set.join_next().await {
-        let entry = match joined {
-            Ok((source, result, took)) => {
-                elapsed.insert(source, took);
-                (source, result)
-            }
+        fetched.push(match joined {
+            Ok(entry) => entry,
             Err(join_error) => {
                 let Some(source) = task_sources.remove(&join_error.id()) else {
                     continue;
                 };
-                elapsed.insert(source, started.elapsed());
-                (
-                    source,
-                    Err(
-                        SourceError::new(format!("{source} refresh task failed: {join_error}"))
-                            .with_kind(FailureKind::Internal),
-                    ),
-                )
+                let error = SourceError::new(format!("{source} refresh task failed: {join_error}"))
+                    .with_kind(FailureKind::Internal);
+                (source, Err(error), started.elapsed())
             }
-        };
-        fetched.push(entry);
+        });
     }
-    (fetched, elapsed)
+    fetched
 }
 
 /// Fetches `adapter`, then the tickets in `added` it did not return. Either

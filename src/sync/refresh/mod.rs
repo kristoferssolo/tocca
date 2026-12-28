@@ -5,9 +5,10 @@ use crate::{
     store::{Source, SourceSyncWrite, StoreError},
     sync::{
         RefreshReport, SourceOutcome, SyncServiceInner,
-        error::{Result, SourceError, SyncError},
-        refresh::fetch::{fetch_sources_concurrently, log_failed_fetch, log_saved_refresh},
-        source::SourceFetch,
+        error::{Result, SyncError},
+        refresh::fetch::{
+            Fetched, fetch_sources_concurrently, log_failed_fetch, log_saved_refresh,
+        },
         start::FetchedMoves,
         state::AppliedSourceUpdate,
     },
@@ -119,14 +120,14 @@ impl SyncServiceInner {
             })
             .filter(|(_, keys)| !keys.is_empty());
         let started = Instant::now();
-        let (fetched, elapsed) =
-            fetch_sources_concurrently(adapters, added, self.source_timeout).await;
+        let fetched = fetch_sources_concurrently(adapters, added, self.source_timeout).await;
         let fetch_elapsed = started.elapsed();
-        for (source, result) in &fetched {
+        for (source, result, took) in &fetched {
             if let Err(error) = result {
-                log_failed_fetch(*source, error, elapsed.get(source).copied());
+                log_failed_fetch(*source, error, *took);
             }
         }
+        let elapsed = fetched.iter().map(|(_, _, took)| *took).collect::<Vec<_>>();
         let RefreshPlan {
             outcomes,
             updates,
@@ -211,17 +212,14 @@ impl SyncServiceInner {
     /// sources skip JSON serialization and `DELETE`+`INSERT` in `SQLite`,
     /// find the statuses that merged DM rows about to be replaced carry
     /// over, and find the user's tickets that left to do or returned to it.
-    fn plan_refresh_updates(
-        &self,
-        fetched: Vec<(Source, std::result::Result<SourceFetch, SourceError>)>,
-    ) -> RefreshPlan {
+    fn plan_refresh_updates(&self, fetched: Vec<Fetched>) -> RefreshPlan {
         let mut outcomes = BTreeMap::new();
         let mut updates = Vec::with_capacity(fetched.len());
         let mut carried_marks = Vec::new();
         let mut moves = None;
         let mut key_buf = String::new();
         let state = self.lock_state();
-        for (source, result) in fetched {
+        for (source, result, _) in fetched {
             match result {
                 Ok(fetch) => {
                     let synced_at = (self.clock)();
@@ -323,7 +321,8 @@ mod tests {
         fixtures::builders,
         store::Store,
         sync::{
-            ContextSource, PullRequestRef, SourceFuture, SyncService, TicketFetcher,
+            ContextSource, PullRequestRef, SourceError, SourceFetch, SourceFuture, SyncService,
+            TicketFetcher,
             tests::{open_store, subscribe, ts},
         },
     };
