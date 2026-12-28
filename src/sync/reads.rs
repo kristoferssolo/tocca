@@ -176,20 +176,13 @@ mod tests {
         domain::{ChannelKind, Message, SlackThread, StatusCategory, Thread, TicketKey},
         fixtures::builders,
         store::{Source, Store},
-        sync::{ContextSource, SourceError, SourceFetch, SourceFuture},
+        sync::tests::{FakeSource, open_store, ts},
     };
     use claims::{assert_ok, assert_some};
-    use std::{
-        future::{Future, ready},
-        sync::Mutex,
-    };
-    use tempfile::{TempDir, tempdir};
+    use std::sync::Mutex;
+    use tempfile::TempDir;
 
     const SLACK: &str = "slack:C1/1.0";
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
 
     fn slack(said: &[(bool, &str)]) -> Context {
         let messages = said
@@ -219,8 +212,7 @@ mod tests {
     /// A service over a Slack thread Pat wrote in at 10:00 and a note, with
     /// everything before 09:00 counted as read
     async fn setup() -> Setup {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (dir, store) = open_store().await;
         let synced = ts("2026-12-14T10:05:00Z");
         assert_ok!(
             store
@@ -310,25 +302,9 @@ mod tests {
         assert_eq!(slack_unread(&read), Some(saw));
     }
 
-    /// Jira whose tickets a test can change between fetches
-    struct FakeJira(Arc<Mutex<Vec<Context>>>);
-
-    impl ContextSource for FakeJira {
-        fn source(&self) -> Source {
-            Source::Jira
-        }
-
-        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
-            Box::pin(ready(Ok(SourceFetch::contexts(
-                self.0.lock().expect("lock").clone(),
-            ))))
-        }
-    }
-
     #[tokio::test]
     async fn an_edit_does_not_make_an_ask_from_before_the_first_launch_unread() {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (_dir, store) = open_store().await;
         assert_ok!(store.set_read_since(ts("2026-12-14T09:00:00Z")).await);
         let assigned = |at: &str| {
             builders::ticket(
@@ -338,12 +314,12 @@ mod tests {
                 ts(at),
             )
         };
-        let jira = Arc::new(Mutex::new(vec![assigned("2026-12-14T08:00:00Z")]));
+        let jira = FakeSource::new(Source::Jira, vec![assigned("2026-12-14T08:00:00Z")]);
         let service = assert_ok!(
             SyncService::builder(store)
                 .jira_projects(["OPS"])
                 .with_clock(|| ts("2026-12-14T11:00:00Z"))
-                .with_source(FakeJira(Arc::clone(&jira)))
+                .with_source(jira.clone())
                 .build()
                 .await
         );
@@ -359,7 +335,7 @@ mod tests {
         let report = assert_ok!(service.refresh().await);
         assert_eq!(ask(&report.snapshot), (true, None));
 
-        *jira.lock().expect("lock") = vec![assigned("2026-12-14T10:30:00Z")];
+        jira.set(vec![assigned("2026-12-14T10:30:00Z")]);
         let report = assert_ok!(service.refresh().await);
         assert_eq!(ask(&report.snapshot), (true, None), "an edit is not news");
     }

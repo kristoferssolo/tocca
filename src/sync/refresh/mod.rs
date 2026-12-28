@@ -331,7 +331,7 @@ mod tests {
         store::Store,
         sync::{
             ContextSource, PullRequestRef, SourceFuture, SyncService, TicketFetcher,
-            tests::subscribe,
+            tests::{open_store, subscribe, ts},
         },
     };
     use claims::{assert_ok, assert_some, assert_some_eq};
@@ -343,15 +343,10 @@ mod tests {
         },
         time::Duration,
     };
-    use tempfile::{TempDir, tempdir};
     use tokio::{
         sync::{Barrier, Notify},
         task,
     };
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
 
     fn ticket(key: &str, summary: &str, at: Timestamp) -> Context {
         let key = TicketKey::parse(key).expect("valid key");
@@ -445,7 +440,7 @@ mod tests {
     /// Refreshes Jira, which returns OPS-1, with OPS-1 and OPS-9 added by hand
     /// and a pull request only moved
     async fn refresh_with_added(fails: bool) -> (Vec<Vec<String>>, RefreshReport) {
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let at = ts("2026-12-11T10:00:00Z");
         let added = Placement {
             target: None,
@@ -513,15 +508,9 @@ mod tests {
         assert_eq!(report.snapshot.threads.len(), 0);
     }
 
-    async fn temp_store() -> (TempDir, Store) {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
-        (dir, store)
-    }
-
     #[tokio::test]
     async fn fetches_sources_concurrently_and_notifies_once() {
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let at = ts("2026-12-11T10:00:00Z");
         // Both sources must reach the barrier simultaneously or this times out.
         let barrier = Arc::new(Barrier::new(2));
@@ -553,7 +542,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_source_failing_preserves_its_old_snapshot_while_others_update() {
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let (initial_at, refresh_at) = (ts("2026-12-11T09:00:00Z"), ts("2026-12-11T10:00:00Z"));
         let cached_pr = pr("acme/api", 10, "Cached PR", initial_at);
         assert_ok!(
@@ -625,7 +614,7 @@ mod tests {
 
     #[tokio::test]
     async fn per_source_timeout_fails_hanging_source_without_blocking_others() {
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let at = ts("2026-12-11T10:00:00Z");
 
         let fast = SourceFetch::contexts(vec![ticket("OPS-3", "Fast Jira", at)]);
@@ -657,7 +646,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_refresh_calls_coalesce_into_one_fetch() {
         let (_guard, logs) = crate::logging::capture();
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let at = ts("2026-12-11T10:00:00Z");
         let calls = Arc::new(AtomicUsize::new(0));
         let entered = Arc::new(Notify::new());
@@ -729,7 +718,7 @@ mod tests {
         use reqwest::StatusCode;
 
         let (_guard, logs) = crate::logging::capture();
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let at = ts("2026-12-11T10:00:00Z");
         let service = assert_ok!(
             SyncService::builder(store)
@@ -786,7 +775,7 @@ mod tests {
     #[tokio::test]
     async fn a_refresh_that_cannot_be_saved_logs_no_source_as_synced() {
         let (_guard, logs) = crate::logging::capture();
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let at = ts("2026-12-11T10:00:00Z");
         let fetch = SourceFetch::contexts(vec![ticket("OPS-6", "Never saved", at)]);
         let service = assert_ok!(
@@ -896,7 +885,7 @@ mod tests {
         const WARMUP: usize = 5;
         const ITERATIONS: usize = 40;
 
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let base_ts = ts("2026-12-11T10:00:00Z");
 
         let changed = Arc::new(AtomicBool::new(true));

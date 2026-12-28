@@ -289,7 +289,7 @@ mod tests {
         store::{Source, Store},
         sync::{
             ContextSource, SourceError, SourceFetch, SourceFuture,
-            tests::{subscribe, without_auto_advance},
+            tests::{open_store, subscribe, without_auto_advance},
         },
     };
     use claims::{assert_ok, assert_some};
@@ -303,7 +303,6 @@ mod tests {
             atomic::{AtomicI64, AtomicUsize, Ordering},
         },
     };
-    use tempfile::{TempDir, tempdir};
     use tokio::task;
 
     struct ScriptedSource {
@@ -327,12 +326,6 @@ mod tests {
                 .unwrap_or_else(|| Ok(SourceFetch::default()));
             Box::pin(ready(next))
         }
-    }
-
-    async fn temp_store() -> (TempDir, Store) {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
-        (dir, store)
     }
 
     fn ticking_clock(start_sec: i64) -> impl Fn() -> Timestamp + Send + Sync + 'static {
@@ -376,7 +369,7 @@ mod tests {
     #[tokio::test]
     async fn backs_off_on_errors_honors_retry_after_and_resets_after_success() {
         let (_guard, logs) = crate::logging::capture();
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let calls = Arc::new(AtomicUsize::new(0));
 
         let responses = VecDeque::from([
@@ -494,7 +487,7 @@ mod tests {
 
     #[tokio::test]
     async fn rate_limited_source_backs_off_without_delaying_healthy_sources() {
-        let (_dir, store) = temp_store().await;
+        let (_dir, store) = open_store().await;
         let jira_calls = Arc::new(AtomicUsize::new(0));
         let github_calls = Arc::new(AtomicUsize::new(0));
 

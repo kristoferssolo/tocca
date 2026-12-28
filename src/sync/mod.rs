@@ -282,19 +282,41 @@ mod tests {
         }
     }
 
-    struct MustNotFetchSource {
+    /// Source whose contexts a test can change between the fetches it counts
+    #[derive(Clone)]
+    pub(super) struct FakeSource {
         source: Source,
-        calls: Arc<AtomicUsize>,
+        pub(super) contexts: Arc<StdMutex<Vec<Context>>>,
+        fetches: Arc<AtomicUsize>,
     }
 
-    impl ContextSource for MustNotFetchSource {
+    impl FakeSource {
+        pub(super) fn new(source: Source, contexts: Vec<Context>) -> Self {
+            Self {
+                source,
+                contexts: Arc::new(StdMutex::new(contexts)),
+                fetches: Arc::default(),
+            }
+        }
+
+        pub(super) fn set(&self, contexts: Vec<Context>) {
+            *self.contexts.lock().expect("lock") = contexts;
+        }
+
+        pub(super) fn fetches(&self) -> usize {
+            self.fetches.load(Ordering::SeqCst)
+        }
+    }
+
+    impl ContextSource for FakeSource {
         fn source(&self) -> Source {
             self.source
         }
 
         fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(ready(Ok(SourceFetch::default())))
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            let contexts = self.contexts.lock().expect("lock").clone();
+            Box::pin(ready(Ok(SourceFetch::contexts(contexts))))
         }
     }
 
@@ -346,24 +368,19 @@ mod tests {
                 .await
         );
 
-        let network_calls = Arc::new(AtomicUsize::new(0));
+        let jira = FakeSource::new(Source::Jira, Vec::new());
+        let github = FakeSource::new(Source::GitHub, Vec::new());
         let service = assert_ok!(
             SyncService::builder(store)
                 .jira_projects(["OPS"])
                 .with_clock(move || at)
-                .with_source(MustNotFetchSource {
-                    source: Source::Jira,
-                    calls: Arc::clone(&network_calls),
-                })
-                .with_source(MustNotFetchSource {
-                    source: Source::GitHub,
-                    calls: Arc::clone(&network_calls),
-                })
+                .with_source(jira.clone())
+                .with_source(github.clone())
                 .build()
                 .await
         );
 
-        assert_eq!(network_calls.load(Ordering::SeqCst), 0);
+        assert_eq!((jira.fetches(), github.fetches()), (0, 0));
 
         let snapshot = service.snapshot();
         assert_eq!(snapshot.revision, 0);

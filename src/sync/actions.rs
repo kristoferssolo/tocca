@@ -159,7 +159,7 @@ mod tests {
         sync::{
             ContextSource, ReviewSharer, SourceError, SourceFetch, SourceFuture,
             TicketTransitioner,
-            tests::{open_store, ts},
+            tests::{FakeSource, open_store, ts},
         },
     };
     use claims::{assert_err, assert_none, assert_ok, assert_some, assert_some_eq};
@@ -227,26 +227,9 @@ mod tests {
         }
     }
 
-    struct CountingSource {
-        source: Source,
-        fetch_calls: Arc<AtomicUsize>,
-        contexts: Vec<Context>,
-    }
-
-    impl ContextSource for CountingSource {
-        fn source(&self) -> Source {
-            self.source
-        }
-
-        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
-            self.fetch_calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(ready(Ok(SourceFetch::contexts(self.contexts.clone()))))
-        }
-    }
-
     struct FakeSlack {
         shared: Arc<Mutex<Vec<Vec<SharePullRequest>>>>,
-        fetch_calls: Arc<AtomicUsize>,
+        threads: FakeSource,
     }
 
     impl ContextSource for FakeSlack {
@@ -255,8 +238,7 @@ mod tests {
         }
 
         fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
-            self.fetch_calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(ready(Ok(SourceFetch::default())))
+            self.threads.fetch()
         }
     }
 
@@ -296,8 +278,11 @@ mod tests {
         );
 
         let jira_fetches = Arc::new(AtomicUsize::new(0));
-        let github_fetches = Arc::new(AtomicUsize::new(0));
-        let slack_fetches = Arc::new(AtomicUsize::new(0));
+        let github = FakeSource::new(
+            Source::GitHub,
+            vec![authored_pr("acme/api", 99, Some("OPS-42"), now)],
+        );
+        let slack = FakeSource::new(Source::Slack, Vec::new());
         let shared_calls = Arc::new(Mutex::new(Vec::new()));
 
         let service = assert_ok!(
@@ -309,14 +294,10 @@ mod tests {
                     fetch_calls: Arc::clone(&jira_fetches),
                     at: now,
                 })
-                .with_source(CountingSource {
-                    source: Source::GitHub,
-                    fetch_calls: Arc::clone(&github_fetches),
-                    contexts: vec![authored_pr("acme/api", 99, Some("OPS-42"), now)],
-                })
+                .with_source(github.clone())
                 .with_slack_action_source(FakeSlack {
                     shared: Arc::clone(&shared_calls),
-                    fetch_calls: Arc::clone(&slack_fetches),
+                    threads: slack.clone(),
                 })
                 .build()
                 .await
@@ -333,8 +314,8 @@ mod tests {
         );
         assert!(transition_outcome.refresh_succeeded());
         assert_eq!(jira_fetches.load(Ordering::SeqCst), 1);
-        assert_eq!(github_fetches.load(Ordering::SeqCst), 0);
-        assert_eq!(slack_fetches.load(Ordering::SeqCst), 0);
+        assert_eq!(github.fetches(), 0);
+        assert_eq!(slack.fetches(), 0);
         assert_eq!(
             transition_outcome.snapshot.threads[0].actions,
             vec![Action::ShareForReview {
@@ -353,8 +334,8 @@ mod tests {
         );
         assert!(share_outcome.refresh_succeeded());
         assert_eq!(jira_fetches.load(Ordering::SeqCst), 1);
-        assert_eq!(github_fetches.load(Ordering::SeqCst), 0);
-        assert_eq!(slack_fetches.load(Ordering::SeqCst), 1);
+        assert_eq!(github.fetches(), 0);
+        assert_eq!(slack.fetches(), 1);
         assert_eq!(share_outcome.snapshot.threads[0].actions, Vec::new());
 
         let recorded = shared_calls.lock().expect("lock").clone();
@@ -393,13 +374,12 @@ mod tests {
         let prs = [stacked(10, "bottom", "main"), stacked(11, "top", "bottom")];
         assert_ok!(store.save_sync_snapshot(Source::GitHub, &prs, now).await);
         let shared_calls = Arc::new(Mutex::new(Vec::new()));
-        let slack_fetches = Arc::new(AtomicUsize::new(0));
         let service = assert_ok!(
             SyncService::builder(store.clone())
                 .with_clock(move || now)
                 .with_slack_action_source(FakeSlack {
                     shared: Arc::clone(&shared_calls),
-                    fetch_calls: Arc::clone(&slack_fetches),
+                    threads: FakeSource::new(Source::Slack, Vec::new()),
                 })
                 .build()
                 .await
@@ -440,14 +420,10 @@ mod tests {
     #[tokio::test]
     async fn failed_share_action_does_not_record_shared_pr_or_refresh() {
         let (_dir, store) = open_store().await;
-        let slack_fetches = Arc::new(AtomicUsize::new(0));
+        let slack = FakeSource::new(Source::Slack, Vec::new());
         let service = assert_ok!(
             SyncService::builder(store.clone())
-                .with_source(CountingSource {
-                    source: Source::Slack,
-                    fetch_calls: Arc::clone(&slack_fetches),
-                    contexts: Vec::new(),
-                })
+                .with_source(slack.clone())
                 .with_review_sharer(FailingSharer)
                 .build()
                 .await
@@ -468,7 +444,7 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(slack_fetches.load(Ordering::SeqCst), 0);
+        assert_eq!(slack.fetches(), 0);
         assert_none!(
             store
                 .saved()

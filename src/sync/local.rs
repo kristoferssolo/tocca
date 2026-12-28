@@ -214,20 +214,12 @@ mod tests {
         },
         fixtures::builders,
         store::{Source, Store},
-        sync::{ContextSource, SourceError, SourceFetch, SourceFuture, tests::subscribe},
+        sync::tests::{FakeSource, open_store, subscribe, ts},
     };
     use claims::{assert_none, assert_ok, assert_some};
     use rstest::rstest;
-    use std::{
-        collections::HashMap,
-        future::ready,
-        sync::{Arc, Mutex},
-    };
-    use tempfile::{TempDir, tempdir};
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
+    use std::collections::HashMap;
+    use tempfile::TempDir;
 
     fn ticket(key: &str, at: Timestamp) -> Context {
         let key = TicketKey::parse(key).expect("valid key");
@@ -241,8 +233,7 @@ mod tests {
 
     #[tokio::test]
     async fn marks_and_notes_update_store_rebuild_and_notify_once_each() {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (_dir, store) = open_store().await;
         let now = ts("2026-12-11T10:00:00Z");
         let until = ts("2026-12-11T14:00:00Z");
         let thread_id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("OPS-1")));
@@ -304,15 +295,6 @@ mod tests {
         assert_eq!(store.saved().await.notes, Vec::new());
     }
 
-    fn message(from_me: bool, at: Timestamp, text: &str) -> Message {
-        let author = if from_me {
-            builders::me()
-        } else {
-            builders::person("dana", "Dana")
-        };
-        builders::message(&author, text, at)
-    }
-
     fn slack(messages: Vec<Message>) -> Context {
         Context::Slack(SlackThread {
             channel_id: "C-INVOICES".to_owned(),
@@ -326,25 +308,21 @@ mod tests {
         })
     }
 
-    /// Slack whose thread the test can add messages to between refreshes
-    struct FakeSlack(Arc<Mutex<Vec<Message>>>);
-
-    impl ContextSource for FakeSlack {
-        fn source(&self) -> Source {
-            Source::Slack
-        }
-
-        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
-            let messages = self.0.lock().expect("lock").clone();
-            Box::pin(ready(Ok(SourceFetch::contexts(vec![slack(messages)]))))
+    /// Adds what Dana says to the one thread `slack` has
+    fn reply(slack: &FakeSource, at: &str, text: &str) {
+        if let Some(Context::Slack(thread)) = slack.contexts.lock().expect("lock").first_mut() {
+            thread.messages.push(builders::message(
+                &builders::person("dana", "Dana"),
+                text,
+                ts(at),
+            ));
         }
     }
 
     /// An in-progress ticket and a Slack thread where the user asked a
     /// colleague something at 09:00, seen by a service whose clock reads 10:00
-    async fn asked_service() -> (TempDir, Store, SyncService, Arc<Mutex<Vec<Message>>>) {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+    async fn asked_service() -> (TempDir, Store, SyncService, FakeSource) {
+        let (dir, store) = open_store().await;
         let now = ts("2026-12-11T10:00:00Z");
         assert_ok!(store.set_read_since(now).await);
         assert_ok!(
@@ -356,21 +334,22 @@ mod tests {
                 )
                 .await
         );
-        let messages = Arc::new(Mutex::new(vec![message(
-            true,
-            ts("2026-12-11T09:00:00Z"),
+        let asked = builders::message(
+            &builders::me(),
             "Could you export the March ledger?",
-        )]));
+            ts("2026-12-11T09:00:00Z"),
+        );
+        let threads = FakeSource::new(Source::Slack, vec![slack(vec![asked])]);
         let service = assert_ok!(
             SyncService::builder(store.clone())
                 .jira_projects(["OPS"])
                 .with_clock(move || now)
-                .with_source(FakeSlack(Arc::clone(&messages)))
+                .with_source(threads.clone())
                 .build()
                 .await
         );
         assert_ok!(service.refresh().await);
-        (dir, store, service, messages)
+        (dir, store, service, threads)
     }
 
     #[rstest]
@@ -381,14 +360,10 @@ mod tests {
         #[case] status: Option<ContextStatus>,
         #[case] expected: ThreadState,
     ) {
-        let (_dir, store, service, messages) = asked_service().await;
+        let (_dir, store, service, threads) = asked_service().await;
         let thread_id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("OPS-1")));
         let key = slack(Vec::new()).key();
-        messages.lock().expect("lock").push(message(
-            false,
-            ts("2026-12-11T09:30:00Z"),
-            "@Me the export is ready",
-        ));
+        reply(&threads, "2026-12-11T09:30:00Z", "@Me the export is ready");
         assert_ok!(service.refresh().await);
         if status.is_some() {
             assert_ok!(service.set_context_status(&key, status).await);
@@ -396,11 +371,7 @@ mod tests {
             assert_ok!(service.settle(&thread_id).await);
         }
 
-        messages.lock().expect("lock").push(message(
-            false,
-            ts("2026-12-11T10:01:00Z"),
-            "I also exported April",
-        ));
+        reply(&threads, "2026-12-11T10:01:00Z", "I also exported April");
         let quiet = assert_ok!(service.refresh().await);
         let thread = &quiet.snapshot.threads[0];
         assert_eq!(thread.state, expected);
@@ -408,10 +379,8 @@ mod tests {
         assert_none!(thread.contexts[1].ask);
         assert_none!(thread.contexts[1].unread);
 
-        messages.lock().expect("lock").extend([
-            message(false, ts("2026-12-11T10:02:00Z"), "@Me can you check May?"),
-            message(false, ts("2026-12-11T10:03:00Z"), "File is in the drive"),
-        ]);
+        reply(&threads, "2026-12-11T10:02:00Z", "@Me can you check May?");
+        reply(&threads, "2026-12-11T10:03:00Z", "File is in the drive");
         let pinged = assert_ok!(service.refresh().await);
         let thread = &pinged.snapshot.threads[0];
         assert_eq!(thread.state, ThreadState::Inbox);
@@ -423,7 +392,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reply_ends_the_wait_and_forgets_its_reminder() {
-        let (_dir, store, service, messages) = asked_service().await;
+        let (_dir, store, service, threads) = asked_service().await;
         let thread_id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("OPS-1")));
         let remind_at = ts("2026-12-12T09:00:00Z");
         assert_eq!(service.snapshot().threads[0].state, ThreadState::Inbox);
@@ -435,11 +404,7 @@ mod tests {
         assert_eq!(unchanged.snapshot.threads[0].state, ThreadState::Waiting);
         assert_eq!(store.saved().await.waits.len(), 1);
 
-        messages.lock().expect("lock").push(message(
-            false,
-            ts("2026-12-11T09:30:00Z"),
-            "Exported, see the drive",
-        ));
+        reply(&threads, "2026-12-11T09:30:00Z", "Exported, see the drive");
         let replied = assert_ok!(service.refresh().await);
         let thread = &replied.snapshot.threads[0];
         assert_eq!(thread.state, ThreadState::Inbox);
@@ -449,7 +414,7 @@ mod tests {
 
     #[tokio::test]
     async fn waits_and_overdue_reminders_survive_a_restart() {
-        let (dir, store, service, _messages) = asked_service().await;
+        let (dir, store, service, _) = asked_service().await;
         let thread_id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("OPS-1")));
         let remind_at = ts("2026-12-11T12:00:00Z");
         assert_ok!(service.wait(&thread_id, Some(remind_at)).await);
@@ -481,7 +446,7 @@ mod tests {
 
     #[tokio::test]
     async fn resuming_or_snoozing_replaces_the_wait() {
-        let (_dir, store, service, _messages) = asked_service().await;
+        let (_dir, store, service, _) = asked_service().await;
         let thread_id = ThreadId::for_ticket(&assert_some!(TicketKey::parse("OPS-1")));
         let until = ts("2026-12-12T09:00:00Z");
 

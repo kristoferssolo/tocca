@@ -180,7 +180,10 @@ mod tests {
         },
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, SourceError, SourceFetch, SourceFuture, TicketTransitioner},
+        sync::{
+            ContextSource, SourceError, SourceFetch, SourceFuture, TicketTransitioner,
+            tests::{FakeSource, open_store, ts},
+        },
     };
     use claims::{assert_ok, assert_some};
     use std::{
@@ -191,11 +194,7 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         },
     };
-    use tempfile::{TempDir, tempdir};
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
+    use tempfile::TempDir;
 
     fn key() -> TicketKey {
         assert_some!(TicketKey::parse("OPS-42"))
@@ -275,23 +274,10 @@ mod tests {
         }
     }
 
-    struct FakeGitHub(Vec<Context>);
-
-    impl ContextSource for FakeGitHub {
-        fn source(&self) -> Source {
-            Source::GitHub
-        }
-
-        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
-            Box::pin(ready(Ok(SourceFetch::contexts(self.0.clone()))))
-        }
-    }
-
     async fn service(
         outcome: Outcome,
     ) -> (TempDir, Store, SyncService, Arc<AtomicUsize>, Timestamp) {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (dir, store) = open_store().await;
         let now = ts("2026-12-11T10:00:00Z");
         let merged_at = ts("2026-12-11T09:00:00Z");
         let transitions = Arc::new(AtomicUsize::new(0));
@@ -305,7 +291,10 @@ mod tests {
                     transitions: Arc::clone(&transitions),
                     at: ts("2026-12-11T08:00:00Z"),
                 })
-                .with_source(FakeGitHub(vec![deployed_pr(merged_at)]))
+                .with_source(FakeSource::new(
+                    Source::GitHub,
+                    vec![deployed_pr(merged_at)]
+                ))
                 .build()
                 .await
         );
