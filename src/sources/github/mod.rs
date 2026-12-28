@@ -221,6 +221,8 @@ impl GitHubClient {
         ticket_projects: &[&str],
     ) -> Result<Vec<FetchedPullRequest>, GitHubError> {
         let query = search.query(&self.organization, &self.login);
+        // Pages overlap when a pull request changes between two requests
+        let mut seen = HashSet::new();
         let mut fetched = Vec::new();
         let mut cursor = None;
         loop {
@@ -246,6 +248,9 @@ impl GitHubClient {
                 let Some(role) = search.role_for(&node, &self.login) else {
                     continue;
                 };
+                if !seen.insert(node.id.clone()) {
+                    continue;
+                }
                 let threads = if role == PrRole::Author {
                     let page = node
                         .review_threads
