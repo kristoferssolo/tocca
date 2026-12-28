@@ -18,10 +18,6 @@ impl SyncService {
     /// activity that arrived since stays unread. `None` reads a context
     /// marked unread by hand that has no activity. Contexts that are gone or
     /// already read are skipped.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::sync::SyncError::Store`] when the reads cannot be saved.
     pub async fn mark_read(
         &self,
         seen: &[(String, Option<Timestamp>)],
@@ -59,10 +55,6 @@ impl SyncService {
     /// Marks the contexts with `context_keys` unread until the user reads
     /// them again. Keys of notes, of contexts that are gone, and of ones
     /// already unread are skipped.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::sync::SyncError::Store`] when the marks cannot be saved.
     pub async fn mark_unread(&self, context_keys: &[String]) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
@@ -94,10 +86,6 @@ impl SyncService {
     /// the user answered. An ask counts as unread only until its context is
     /// first read, so without a read an edit would make it unread. Returns
     /// the snapshot when any were recorded.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::sync::SyncError::Store`] when the reads cannot be saved.
     pub(super) async fn record_read_asks(&self) -> Result<Option<Arc<InboxSnapshot>>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();

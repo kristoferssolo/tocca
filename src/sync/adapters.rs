@@ -18,7 +18,6 @@ pub struct JiraSource {
 
 impl JiraSource {
     /// Wrap a [`JiraClient`] with an explicit lookback window for done tickets
-    #[must_use]
     pub const fn new(client: JiraClient, done_within_days: u32) -> Self {
         Self {
             client,
@@ -84,7 +83,6 @@ pub struct GitHubSource {
 
 impl GitHubSource {
     /// Wrap a [`GitHubClient`] with a lookback window for merged pull requests
-    #[must_use]
     pub const fn new(client: GitHubClient, merged_within_days: u32) -> Self {
         Self {
             client,

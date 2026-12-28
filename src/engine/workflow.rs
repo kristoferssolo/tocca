@@ -112,7 +112,6 @@ impl TicketStep {
 
 /// The latest merge among a thread's authored pull requests, which its
 /// automatic transitions cover
-#[must_use]
 pub fn latest_merge(thread: &Thread) -> Option<Timestamp> {
     thread
         .contexts

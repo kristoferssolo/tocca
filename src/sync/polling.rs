@@ -70,7 +70,6 @@ impl SyncService {
     /// `retry_after` hint carried by [`crate::sync::SourceError`], so one
     /// rate-limited source does not delay healthy sources. Stop the loop with
     /// [`PollHandle::stop`].
-    #[must_use]
     pub fn start_polling(&self, interval: Duration) -> PollHandle {
         let (shutdown_tx, shutdown_rx) = watch::channel(());
         let service = self.clone();

@@ -13,11 +13,6 @@ use std::sync::Arc;
 
 impl SyncService {
     /// The issue link types the Jira site has
-    ///
-    /// # Errors
-    ///
-    /// [`SyncError::SourceNotConfigured`] without a Jira linker, or
-    /// [`SyncError::ActionFailed`] when Jira fails or times out.
     pub async fn jira_link_types(&self) -> Result<Vec<LinkType>> {
         let linker = self.linker()?;
         self.call_source(Source::Jira, linker.link_types()).await

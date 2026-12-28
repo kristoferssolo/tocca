@@ -21,7 +21,6 @@ pub struct SourceError {
 
 impl SourceError {
     /// Create an error with a user-facing message
-    #[must_use]
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -33,7 +32,6 @@ impl SourceError {
 
     /// Create a rate-limit error carrying an optional server retry hint
     #[cfg(test)]
-    #[must_use]
     pub fn rate_limited(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
         Self {
             message: message.into(),
@@ -44,7 +42,6 @@ impl SourceError {
     }
 
     /// Create a timeout error for a source operation
-    #[must_use]
     pub fn timeout(source: Source, timeout: Duration) -> Self {
         Self::new(format!(
             "{source} request timed out after {}s",
@@ -54,7 +51,6 @@ impl SourceError {
     }
 
     /// Wrap an underlying source client error together with a rate-limit retry hint
-    #[must_use]
     pub fn from_error_with_retry_after(
         error: impl StdError + Send + Sync + 'static,
         kind: FailureKind,
@@ -69,26 +65,22 @@ impl SourceError {
     }
 
     /// Set what kind of failure this is, for [`Self::kind`]
-    #[must_use]
     pub const fn with_kind(mut self, kind: FailureKind) -> Self {
         self.kind = kind;
         self
     }
 
     /// Human-readable message suitable for persisting in `sync_state.last_error`
-    #[must_use]
     pub fn message(&self) -> &str {
         &self.message
     }
 
     /// What kind of failure this is, safe to log where [`Self::message`] is not
-    #[must_use]
     pub const fn kind(&self) -> FailureKind {
         self.kind
     }
 
     /// Minimum wait requested by the upstream service before retrying, if any
-    #[must_use]
     pub const fn retry_after(&self) -> Option<Duration> {
         self.retry_after
     }
@@ -179,7 +171,6 @@ pub enum SyncError {
 
 impl SyncError {
     /// What kind of failure this is, safe to log where the message is not
-    #[must_use]
     pub const fn failure_kind(&self) -> FailureKind {
         match self {
             Self::Store(_) => FailureKind::Store,

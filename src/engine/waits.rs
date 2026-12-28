@@ -13,7 +13,6 @@ use jiff::Timestamp;
 /// open authored pull request's failing checks or review decision, and a
 /// one-click fix. A wait keeps the list from when it was set, and an entry
 /// missing from it ends the wait.
-#[must_use]
 pub fn wait_signals(contexts: &[ThreadContext], actions: &[Action]) -> Vec<String> {
     let mut signals = Vec::new();
     for entry in contexts {

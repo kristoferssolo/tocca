@@ -17,9 +17,9 @@ impl SyncService {
     /// review, bottom first, applies `reviewers` to each, then posts all of
     /// them for review if `share`.
     ///
-    /// Nobody is asked and nothing is posted unless every one is ready. Those marked before a
-    /// failure stay ready, and the refresh that follows either way offers
-    /// what is left to do.
+    /// Nobody is asked and nothing is posted unless every one is ready. Those
+    /// marked before a failure stay ready, and the refresh that follows either
+    /// way offers what is left to do.
     pub(super) async fn finish_drafts(
         &self,
         repo: &str,

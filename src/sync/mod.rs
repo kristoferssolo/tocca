@@ -86,7 +86,6 @@ pub struct RefreshReport {
 #[cfg(test)]
 impl RefreshReport {
     /// Return true when every attempted source succeeded
-    #[must_use]
     pub fn all_succeeded(&self) -> bool {
         self.outcomes
             .values()
@@ -146,13 +145,11 @@ impl SyncServiceInner {
 
 impl SyncService {
     /// Create a [`SyncServiceBuilder`] backed by `store`
-    #[must_use]
     pub fn builder(store: Store) -> SyncServiceBuilder {
         SyncServiceBuilder::new(store)
     }
 
     /// Return the latest [`InboxSnapshot`] without cloning thread vectors
-    #[must_use]
     pub fn snapshot(&self) -> Arc<InboxSnapshot> {
         self.inner.current_snapshot()
     }
@@ -190,13 +187,11 @@ impl SyncService {
     }
 
     /// List the external sources registered with this service
-    #[must_use]
     pub fn configured_sources(&self) -> Vec<Source> {
         self.inner.sources.keys().copied().collect()
     }
 
     /// Return whether `source` is registered with this service
-    #[must_use]
     pub fn is_source_configured(&self, source: Source) -> bool {
         self.inner.sources.contains_key(&source)
     }

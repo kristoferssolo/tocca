@@ -56,7 +56,6 @@ fn pr_turn(pr: &PullRequest) -> Turn {
 /// The derived turn of a Slack conversation. Having the last word is not
 /// waiting on anyone; a reply makes it the user's move, unless it asks the
 /// user directly.
-#[must_use]
 pub fn slack_turn(slack: &SlackThread) -> Turn {
     match slack.messages.last() {
         Some(message) if message.from_me => Turn::Done,
@@ -77,7 +76,6 @@ pub fn slack_turn(slack: &SlackThread) -> Turn {
 
 /// Whether `context`, whose derived turn is `auto`, asks the user while no
 /// status is set on it
-#[must_use]
 pub fn asks(context: &Context, auto: Turn) -> bool {
     ask_at(
         context,
@@ -112,14 +110,12 @@ fn ask_at(
 }
 
 /// The latest message someone else wrote in `context`
-#[must_use]
 pub fn incoming_at(context: &Context) -> Option<Timestamp> {
     MessageActivity::of(context).incoming
 }
 
 /// The latest activity by someone else in `context` that unread state
 /// counts: a message or review from someone else, or the arrival of its ask
-#[must_use]
 pub fn latest_activity(context: &ThreadContext) -> Option<Timestamp> {
     MessageActivity::of(&context.context)
         .others

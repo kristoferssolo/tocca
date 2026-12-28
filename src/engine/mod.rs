@@ -180,7 +180,6 @@ pub struct Input<'a> {
 /// Builds the current threads from pre-partitioned context slices without
 /// concatenating them into a single buffer. Pass the snapshot time to evaluate
 /// snoozes
-#[must_use]
 pub fn build_threads(
     input: &Input<'_>,
     context_slices: &[&[Context]],

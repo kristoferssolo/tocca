@@ -21,11 +21,6 @@ pub(super) enum AskAgain {
 
 impl SyncService {
     /// Who can review pull requests of `repo`, an `owner/name`
-    ///
-    /// # Errors
-    ///
-    /// [`SyncError::SourceNotConfigured`] without GitHub, or
-    /// [`SyncError::ActionFailed`] when GitHub does not answer.
     pub async fn reviewer_options(&self, repo: &str) -> Result<ReviewerOptions> {
         let editor = self.pull_request_editor()?;
         self.call_source(Source::GitHub, editor.reviewer_options(repo))

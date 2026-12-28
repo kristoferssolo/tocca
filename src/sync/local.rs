@@ -8,11 +8,6 @@ use std::sync::Arc;
 
 impl SyncService {
     /// Snooze `thread_id` until `until`, persist the mark, rebuild, and notify
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::sync::SyncError::Store`] if writing the mark to
-    /// `SQLite` fails.
     pub async fn snooze(
         &self,
         thread_id: &ThreadId,
@@ -31,11 +26,6 @@ impl SyncService {
     ///
     /// Uses `max(now, thread.updated_at)` as the settle timestamp so minor
     /// clock skew on upstream timestamps never reopens the thread immediately.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::sync::SyncError::Store`] if writing the mark to
-    /// `SQLite` fails.
     pub async fn settle(&self, thread_id: &ThreadId) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let now = (self.inner.clock)();
@@ -106,11 +96,6 @@ impl SyncService {
     ///
     /// If the thread had no manual mark, returns the current snapshot without
     /// rebuilding or emitting a change notification.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::sync::SyncError::Store`] if deleting the mark from
-    /// `SQLite` fails.
     pub async fn clear_mark(&self, thread_id: &ThreadId) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let removed = self.inner.store.clear_mark(thread_id).await?;
@@ -124,11 +109,6 @@ impl SyncService {
     }
 
     /// Create a note (standalone or attached to `thread`), rebuild, and notify
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::sync::SyncError::Store`] if inserting the note into
-    /// `SQLite` fails.
     pub async fn add_note(&self, thread: Option<&ThreadId>, text: &str) -> Result<Note> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let created_at = (self.inner.clock)();
@@ -146,11 +126,6 @@ impl SyncService {
     /// Update an existing note's text, rebuild, and notify
     ///
     /// Returns `Ok(None)` without rebuilding or notifying if no note has `id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::sync::SyncError::Store`] if updating the note in
-    /// `SQLite` fails.
     pub async fn edit_note(&self, id: &NoteId, text: &str) -> Result<Option<Note>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let Some(updated) = self.inner.store.edit_note(id, text).await? else {
@@ -165,11 +140,6 @@ impl SyncService {
     /// Delete a note by [`NoteId`], rebuild, and notify
     ///
     /// Returns `Ok(false)` without rebuilding or notifying if no note had `id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::sync::SyncError::Store`] if deleting the note from
-    /// `SQLite` fails.
     pub async fn delete_note(&self, id: &NoteId) -> Result<bool> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let deleted = self.inner.store.delete_note(id).await?;

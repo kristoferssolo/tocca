@@ -17,7 +17,6 @@ pub struct SlackSource {
 
 impl SlackSource {
     /// Use `client` to read Slack threads and share pull requests in `review_channel_id`.
-    #[must_use]
     pub fn new(client: SlackClient, review_channel_id: impl Into<String>) -> Self {
         Self {
             client,

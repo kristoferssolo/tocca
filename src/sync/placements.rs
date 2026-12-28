@@ -148,10 +148,6 @@ impl SyncService {
     /// Takes back how the user placed the context `context_key`: a moved
     /// context goes back where tocca groups it, and a ticket the user added
     /// stops being read from Jira and leaves unless it is their own.
-    ///
-    /// # Errors
-    ///
-    /// [`SyncError::Store`] when the placement cannot be removed.
     pub async fn clear_placement(&self, context_key: &str) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         if !self.inner.store.clear_placement(context_key).await? {

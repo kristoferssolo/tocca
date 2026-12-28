@@ -13,7 +13,6 @@ pub struct PullRequestRef {
 
 impl PullRequestRef {
     /// Construct a pull request reference
-    #[must_use]
     pub fn new(repo: impl Into<String>, number: u64) -> Self {
         Self {
             repo: repo.into(),
@@ -33,7 +32,6 @@ pub struct SourceFetch {
 
 impl SourceFetch {
     /// Create a fetch result with contexts and no reported shared pull requests
-    #[must_use]
     pub const fn contexts(contexts: Vec<Context>) -> Self {
         Self {
             contexts,
