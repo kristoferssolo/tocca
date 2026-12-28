@@ -627,6 +627,10 @@ mod tests {
                 ..
             })
         ));
+        assert_some_eq!(
+            report.outcomes.get(&Source::GitHub),
+            &SourceOutcome::Failed { retry_after: None }
+        );
         let error = assert_some!(last_error(&report, Source::GitHub));
         assert!(error.contains("timed out"), "{error}");
         assert_eq!(report.snapshot.threads.len(), 1);
