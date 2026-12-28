@@ -96,14 +96,6 @@ pub fn SnoozeMenuPopup(
         }
         options.into()
     });
-    // A row that leaves while its menu is open, as after a live update moves
-    // the item, must not leave the menu open for when the row comes back.
-    let open_menu = menu_id.clone();
-    use_drop(move || {
-        if app.snooze_menu.peek().as_deref() == Some(open_menu.as_str()) {
-            app.close_snooze_menu();
-        }
-    });
     let clear = (kind == MenuKind::Remind && clearable).then_some(shown.len());
     let custom_index = shown.len().saturating_add(usize::from(clear.is_some()));
     let rows = custom_index.saturating_add(1);
@@ -112,16 +104,7 @@ pub fn SnoozeMenuPopup(
     let clear_id = id.clone();
     let clear_menu = menu_id.clone();
     rsx! {
-        div {
-            class: "snooze-backdrop",
-            "aria-hidden": "true",
-            onclick: move |_| app.close_snooze_menu(),
-        }
-        div {
-            id: "{menu_id}",
-            role: "menu",
-            aria_labelledby: "{trigger}",
-            class: "snooze-menu",
+        MenuPopup { id: menu_id.clone(), labelled_by: trigger.to_string(),
             for (index, option) in shown.iter().enumerate() {
                 button {
                     key: "{option.id}",
@@ -175,6 +158,41 @@ pub fn SnoozeMenuPopup(
                 },
                 "Custom…"
             }
+        }
+    }
+}
+
+/// The frame of an open menu, over a backdrop that closes it.
+#[component]
+pub fn MenuPopup(
+    id: String,
+    #[props(default = "menu")] role: &'static str,
+    labelled_by: Option<String>,
+    label: Option<String>,
+    children: Element,
+) -> Element {
+    let app = use_context::<AppState>();
+    // What the menu belongs to can leave while it is open, as after a live
+    // update, and must not come back with the menu open.
+    let open = id.clone();
+    use_drop(move || {
+        if app.snooze_menu.peek().as_deref() == Some(open.as_str()) {
+            app.close_snooze_menu();
+        }
+    });
+    rsx! {
+        div {
+            class: "snooze-backdrop",
+            "aria-hidden": "true",
+            onclick: move |_| app.close_snooze_menu(),
+        }
+        div {
+            id: "{id}",
+            role,
+            aria_labelledby: labelled_by,
+            aria_label: label,
+            class: "snooze-menu",
+            {children}
         }
     }
 }

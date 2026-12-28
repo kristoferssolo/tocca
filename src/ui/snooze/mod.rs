@@ -11,7 +11,7 @@ pub mod presets;
 
 pub use crate::ui::snooze::{
     custom::CustomSnoozeSlot,
-    menu::{SnoozeMenu, SnoozeMenuPopup, step_focus},
+    menu::{MenuPopup, SnoozeMenu, SnoozeMenuPopup, step_focus},
     options::SnoozeOptions,
 };
 use crate::{

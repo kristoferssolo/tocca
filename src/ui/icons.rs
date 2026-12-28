@@ -73,6 +73,16 @@ pub fn Icon(glyph: Glyph) -> Element {
     }
 }
 
+/// The arrow on a button that opens a menu
+#[component]
+pub fn Caret() -> Element {
+    rsx! {
+        span { class: "inline-flex rotate-90",
+            Icon { glyph: Glyph::ChevronRight }
+        }
+    }
+}
+
 /// The SVG elements that draw `glyph`
 const fn shape(glyph: Glyph) -> &'static str {
     match glyph {

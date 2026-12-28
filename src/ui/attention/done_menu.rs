@@ -5,9 +5,9 @@ use crate::{
     ui::{
         AppState,
         attention::requests::Request,
-        icons::{Glyph, Icon},
+        icons::{Caret, Glyph, Icon},
         shortcuts::keymap::Command,
-        snooze::{MenuKind, SnoozeMenuPopup, step_focus},
+        snooze::{MenuKind, MenuPopup, SnoozeMenuPopup, step_focus},
         view,
     },
 };
@@ -150,15 +150,6 @@ pub(super) fn DoneMenu(
     }
 }
 
-#[component]
-fn Caret() -> Element {
-    rsx! {
-        span { class: "inline-flex rotate-90",
-            Icon { glyph: Glyph::ChevronRight }
-        }
-    }
-}
-
 /// The open Done menu: this source, the whole work item, then the two ways to
 /// set it aside. Keys move through it as through the snooze presets.
 #[component]
@@ -172,14 +163,6 @@ fn DoneChoices(
     ending: Option<Ending>,
 ) -> Element {
     let state = use_context::<AppState>();
-    // A request that leaves while its menu is open, as after a live update,
-    // must not leave the menu open for when it comes back.
-    let open_menu = menu.clone();
-    use_drop(move || {
-        if state.snooze_menu.peek().as_deref() == Some(open_menu.as_str()) {
-            state.close_snooze_menu();
-        }
-    });
     let whole = match (requests, &item_key) {
         (..=1, _) => "Done with the whole work item".to_owned(),
         (count, Some(key)) => format!("Done with all {count} on {key}"),
@@ -189,16 +172,7 @@ fn DoneChoices(
     let rows = first.saturating_add(3);
     let (settle_id, wait_id) = (id.clone(), id);
     rsx! {
-        div {
-            class: "snooze-backdrop",
-            "aria-hidden": "true",
-            onclick: move |_| state.close_snooze_menu(),
-        }
-        div {
-            id: "{menu}",
-            role: "menu",
-            aria_labelledby: "{menu}-trigger",
-            class: "snooze-menu",
+        MenuPopup { id: menu.clone(), labelled_by: "{menu}-trigger",
             if let Some(ending) = ending {
                 Choice {
                     menu: menu.clone(),
@@ -240,7 +214,7 @@ fn DoneChoices(
                 },
             }
             Choice {
-                menu: menu.clone(),
+                menu,
                 index: first.saturating_add(2),
                 rows,
                 label: "Snooze…",
