@@ -335,21 +335,21 @@ mod tests {
             Action, Context,
             PrRole::{Author, Reviewer},
             PrState::{self, Closed, Draft, Merged, Open},
-            PullRequest, ReadState, ReviewerChange, Staging, StatusCategory, ThreadId, ThreadState,
-            TicketKey, Turn,
+            PullRequest, ReviewerChange, Staging, StatusCategory, ThreadId, ThreadState, TicketKey,
+            Turn,
         },
         engine::{
-            Input, WorkflowConfig, build_threads,
+            WorkflowConfig,
             tests::{
-                MERGED_AT, marked_thread, merged_pr, pr, single_thread, ticket, ticket_thread,
-                time, tower_key,
+                MERGED_AT, Stored, marked_thread, merged_pr, pr, single_thread, ticket,
+                ticket_thread, time, tower_key,
             },
         },
         fixtures::builders,
     };
     use claims::assert_some;
     use rstest::rstest;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
 
     /// Open authored PR `number` from `head` into `base`, about ticket `key`
     fn stacked(number: u64, head: &str, base: &str, key: &str) -> Context {
@@ -385,22 +385,11 @@ mod tests {
             .iter()
             .map(|&number| ThreadId::for_pull_request("example/blocks", number))
             .collect();
-        let threads = build_threads(
-            &Input {
-                contexts: &contexts,
-                marks: &HashMap::new(),
-                waits: &HashMap::new(),
-                context_marks: &HashMap::new(),
-                shared_for_review: &shared,
-                jira_projects: &["TWR"],
-                workflow: &WorkflowConfig::default(),
-                auto_transitions: &HashMap::new(),
-                auto_settle_on_merge: true,
-                placements: &HashMap::new(),
-                reads: &ReadState::default(),
-            },
-            time(20),
-        );
+        let threads = Stored {
+            shared,
+            ..Stored::default()
+        }
+        .threads(&contexts, 20);
         let mut stacks = Vec::new();
         let mut singles = Vec::new();
         for thread in &threads {
@@ -567,29 +556,16 @@ mod tests {
         let ticket = ticket(&key, status, StatusCategory::InProgress);
         let mut authored = pr(1, Author, state);
         authored.ticket = Some(key.clone());
-        let threads = build_threads(
-            &Input {
-                contexts: &[ticket, Context::PullRequest(authored)],
-                marks: &HashMap::new(),
-                waits: &HashMap::new(),
-                context_marks: &HashMap::new(),
-                shared_for_review: &HashSet::from([ThreadId::for_pull_request(
-                    "example/blocks",
-                    1,
-                )]),
-                jira_projects: &["TWR"],
-                workflow: &WorkflowConfig {
-                    review: "Peer review".to_owned(),
-                    after_merge: "Verify".to_owned(),
-                    start: "In Progress".to_owned(),
-                },
-                auto_transitions: &HashMap::new(),
-                auto_settle_on_merge: true,
-                placements: &HashMap::new(),
-                reads: &ReadState::default(),
+        let threads = Stored {
+            shared: HashSet::from([ThreadId::for_pull_request("example/blocks", 1)]),
+            workflow: WorkflowConfig {
+                review: "Peer review".to_owned(),
+                after_merge: "Verify".to_owned(),
+                start: "In Progress".to_owned(),
             },
-            time(20),
-        );
+            ..Stored::default()
+        }
+        .threads(&[ticket, Context::PullRequest(authored)], 20);
         assert_eq!(
             threads[0].actions,
             [Action::TransitionTicket {

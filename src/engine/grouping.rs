@@ -289,19 +289,13 @@ mod tests {
     use crate::{
         domain::{
             Action, ChannelKind, Checks, Mark, Message, Note, NoteId, Placed, PrRole, PrState,
-            ReadState, SlackThread, StatusCategory, Thread, ThreadState, Ticket, Turn,
+            SlackThread, StatusCategory, Thread, ThreadState, Ticket, Turn,
         },
-        engine::{Input, WorkflowConfig, build_threads},
+        engine::tests::{Stored, time},
         fixtures::builders,
     };
-    use claims::{assert_none, assert_ok, assert_some, assert_some_eq};
-    use jiff::Timestamp;
+    use claims::{assert_none, assert_some, assert_some_eq};
     use rstest::rstest;
-    use std::collections::HashSet;
-
-    fn time(second: i64) -> Timestamp {
-        assert_ok!(Timestamp::from_second(second))
-    }
 
     fn snapshot(contexts: &[Context], marks: &HashMap<ThreadId, Mark>) -> Vec<Thread> {
         placed(contexts, marks, &HashMap::new())
@@ -312,22 +306,12 @@ mod tests {
         marks: &HashMap<ThreadId, Mark>,
         placements: &HashMap<String, Placement>,
     ) -> Vec<Thread> {
-        build_threads(
-            &Input {
-                contexts,
-                marks,
-                waits: &HashMap::new(),
-                context_marks: &HashMap::new(),
-                shared_for_review: &HashSet::new(),
-                jira_projects: &["TWR"],
-                workflow: &WorkflowConfig::default(),
-                auto_transitions: &HashMap::new(),
-                auto_settle_on_merge: true,
-                placements,
-                reads: &ReadState::default(),
-            },
-            time(20),
-        )
+        Stored {
+            marks: marks.clone(),
+            placements: placements.clone(),
+            ..Stored::default()
+        }
+        .threads(contexts, 20)
     }
 
     fn pr(repo: &str, number: u64, title: &str, ticket: Option<TicketKey>) -> Context {

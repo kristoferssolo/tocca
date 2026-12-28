@@ -6,7 +6,7 @@ use crate::{
         Context, ContextMark, Mark, Placement, ReadState, Thread, ThreadId, ThreadState, TicketKey,
         Wait,
     },
-    engine::{Input, WorkflowConfig, build_threads_from_slices},
+    engine::{Input, WorkflowConfig, build_threads},
     store::{Source, Store, SyncState},
     sync::{error::Result, source::PullRequestRef},
 };
@@ -184,7 +184,6 @@ impl CachedInputs {
             .map(String::as_str)
             .collect::<Vec<_>>();
         let input = Input {
-            contexts: &[],
             marks: &self.marks,
             waits: &self.waits,
             context_marks: &self.context_marks,
@@ -196,7 +195,7 @@ impl CachedInputs {
             placements: &self.placements,
             reads: &self.reads,
         };
-        build_threads_from_slices(
+        build_threads(
             &input,
             &[&self.jira, &self.github, &self.slack, &self.notes],
             now,

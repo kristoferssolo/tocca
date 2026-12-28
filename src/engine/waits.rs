@@ -206,16 +206,12 @@ mod tests {
             ChannelKind, Mark, Message, PullRequest, ReviewerChange, SlackThread, Thread, ThreadId,
             Ticket, TicketKey,
         },
-        engine::{Input, ReadState, WorkflowConfig, build_threads},
+        engine::tests::{Stored, time as at},
         fixtures::builders,
     };
-    use claims::{assert_ok, assert_some};
+    use claims::assert_some;
     use rstest::rstest;
     use std::collections::{HashMap, HashSet};
-
-    fn at(second: i64) -> Timestamp {
-        assert_ok!(Timestamp::from_second(second))
-    }
 
     fn key() -> TicketKey {
         assert_some!(TicketKey::parse("INV-7"))
@@ -289,24 +285,12 @@ mod tests {
         waits: &HashMap<ThreadId, Wait>,
         now: i64,
     ) -> Thread {
-        let threads = build_threads(
-            &Input {
-                contexts,
-                marks,
-                waits,
-                context_marks: &HashMap::new(),
-                shared_for_review: &HashSet::new(),
-                jira_projects: &["INV"],
-                workflow: &WorkflowConfig::default(),
-                auto_transitions: &HashMap::new(),
-                auto_settle_on_merge: true,
-                placements: &HashMap::new(),
-                reads: &ReadState::default(),
-            },
-            at(now),
-        );
-        assert_eq!(threads.len(), 1);
-        assert_some!(threads.into_iter().next())
+        Stored {
+            marks: marks.clone(),
+            waits: waits.clone(),
+            ..Stored::default()
+        }
+        .thread(contexts, now)
     }
 
     fn unwaited(contexts: &[Context], now: i64) -> Thread {
@@ -575,26 +559,11 @@ mod tests {
     #[test]
     fn a_pull_request_awaiting_review_still_waits_on_its_own() {
         let open = with_pr(draft_scenario(), |pr| pr.state = PrState::Open);
-        let threads = build_threads(
-            &Input {
-                contexts: &open,
-                marks: &HashMap::new(),
-                waits: &HashMap::new(),
-                context_marks: &HashMap::new(),
-                shared_for_review: &HashSet::from([ThreadId::for_pull_request(
-                    "example/ledger",
-                    12,
-                )]),
-                jira_projects: &["INV"],
-                workflow: &WorkflowConfig::default(),
-                auto_transitions: &HashMap::new(),
-                auto_settle_on_merge: true,
-                placements: &HashMap::new(),
-                reads: &ReadState::default(),
-            },
-            at(30),
-        );
-        let thread = assert_some!(threads.first());
+        let thread = Stored {
+            shared: HashSet::from([ThreadId::for_pull_request("example/ledger", 12)]),
+            ..Stored::default()
+        }
+        .thread(&open, 30);
         assert_eq!(thread.state, ThreadState::Waiting);
         assert_eq!(thread.waiting, None);
         assert_eq!(thread.asked, None);

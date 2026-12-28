@@ -121,17 +121,12 @@ fn slack_timestamp(thread_ts: &str) -> Option<Timestamp> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{ChannelKind, Message, ReadState, SlackThread, Thread, ThreadState, Turn},
-        engine::{Input, WorkflowConfig, build_threads},
+        domain::{ChannelKind, Message, SlackThread, Thread, ThreadState, Turn},
+        engine::tests::{Stored, time},
         fixtures::builders,
     };
     use claims::{assert_ok, assert_some_eq};
     use rstest::rstest;
-    use std::collections::{HashMap, HashSet};
-
-    fn time(second: i64) -> Timestamp {
-        assert_ok!(Timestamp::from_second(second))
-    }
 
     fn slack_thread(speakers: &[bool], first_message: &str, thread_ts: &str) -> Thread {
         let pat = builders::person("pat", "Pat");
@@ -147,28 +142,12 @@ mod tests {
                 )
             })
             .collect();
-        let mut threads = build_threads(
-            &Input {
-                contexts: &[Context::Slack(SlackThread {
-                    channel_id: "C-TOWERS".to_owned(),
-                    thread_ts: thread_ts.to_owned(),
-                    ..builders::slack("tower-planning", ChannelKind::Channel, messages, None)
-                })],
-                marks: &HashMap::new(),
-                waits: &HashMap::new(),
-                context_marks: &HashMap::new(),
-                shared_for_review: &HashSet::new(),
-                jira_projects: &[],
-                workflow: &WorkflowConfig::default(),
-                auto_transitions: &HashMap::new(),
-                auto_settle_on_merge: true,
-                placements: &HashMap::new(),
-                reads: &ReadState::default(),
-            },
-            time(20),
-        );
-        assert_eq!(threads.len(), 1);
-        threads.remove(0)
+        let context = Context::Slack(SlackThread {
+            channel_id: "C-TOWERS".to_owned(),
+            thread_ts: thread_ts.to_owned(),
+            ..builders::slack("tower-planning", ChannelKind::Channel, messages, None)
+        });
+        Stored::default().thread(&[context], 20)
     }
 
     #[rstest]
