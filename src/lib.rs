@@ -36,12 +36,14 @@ mod sync;
 mod text;
 mod ui;
 
+#[cfg(all(feature = "server", unix))]
+pub use crate::config::authenticate;
 #[cfg(feature = "server")]
 pub use crate::logging::init as init_logging;
 pub use crate::ui::App;
 #[cfg(feature = "server")]
 pub use crate::{
     cli::{Command, InvalidCommand, parse_command},
-    config::{authenticate, open_store},
+    config::open_store,
     domain::Source,
 };
