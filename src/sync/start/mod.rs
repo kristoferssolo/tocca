@@ -88,7 +88,7 @@ impl SyncService {
         let thread = self.current_thread(thread_id)?;
         let to_start = tickets_to_start(&thread);
         if !to_start.is_empty() {
-            let to_status = self.inner.rebuild_config.workflow.start_status.clone();
+            let to_status = self.inner.rebuild_config.workflow.start.clone();
             for key in &to_start {
                 self.transition(key, &to_status).await?;
                 self.inner.mutate_and_rebuild(|inputs| {

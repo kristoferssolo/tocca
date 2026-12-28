@@ -200,7 +200,7 @@ fn config_path(
     Ok(dir.join("tocca/config.toml"))
 }
 
-pub(crate) fn default_database_path() -> Result<PathBuf, ConfigError> {
+pub fn default_database_path() -> Result<PathBuf, ConfigError> {
     database_path(env::var_os(DATA_HOME_VAR), env::home_dir())
 }
 
@@ -274,8 +274,8 @@ mod tests {
         assert_eq!(config.slack.review_channel_id, "G0123456789");
         assert_eq!(config.slack.lookback_days, 2);
         assert_eq!(config.slack.excluded_channels, ["fun", "C0INTERNAL"]);
-        assert_eq!(config.workflow.review_status, "Peer review");
-        assert_eq!(config.workflow.after_merge_status, "Verify");
+        assert_eq!(config.workflow.review, "Peer review");
+        assert_eq!(config.workflow.after_merge, "Verify");
         assert_eq!(config.staging_workflow.as_deref(), Some("main.yml"));
         assert_eq!(config.auto_settle, AutoSettleConfig { on_merge: false });
         assert_eq!(config.poll_interval, Duration::from_secs(45));

@@ -14,7 +14,7 @@ mod billing;
 #[cfg(not(test))]
 mod builders;
 #[cfg(test)]
-pub(crate) mod builders;
+pub mod builders;
 mod conversations;
 mod holds;
 mod other;

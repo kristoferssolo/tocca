@@ -8,13 +8,11 @@ use dioxus::prelude::*;
 #[cfg(feature = "config")]
 use std::env;
 use std::process::ExitCode;
+use tocca::App;
 #[cfg(feature = "config")]
-use tocca::cli::{Command, InvalidCommand, parse_command};
-#[cfg(feature = "config")]
-use tocca::config::TokenKind;
+use tocca::{Command, InvalidCommand, TokenKind, parse_command};
 #[cfg(all(feature = "config", unix))]
-use tocca::config::{authenticate, open_store};
-use tocca::ui::App;
+use tocca::{authenticate, open_store};
 
 #[cfg(all(feature = "config", unix))]
 fn run_auth(kind: TokenKind) -> ExitCode {
@@ -44,7 +42,7 @@ fn main() -> ExitCode {
         }
     }
     #[cfg(feature = "server")]
-    tocca::logging::init();
+    tocca::init_logging();
     LaunchBuilder::new()
         .with_cfg(desktop! {
             let window = WindowBuilder::new()

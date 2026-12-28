@@ -15,13 +15,14 @@ mod reviewer;
 mod thread;
 mod ticket;
 
-pub(crate) use crate::domain::pull_request::pull_request_url;
 pub use crate::domain::{
     context::{
         Awaited, AwaitedKind, ChannelKind, Context, ContextMark, ContextStatus, Note, Placed,
         Placement, ReadMark, ReadState, SlackThread, ThreadContext,
     },
-    pull_request::{Checks, PrRole, PrState, PullRequest, ReviewDecision, Staging},
+    pull_request::{
+        Checks, PrRole, PrState, PullRequest, ReviewDecision, Staging, pull_request_url,
+    },
     reviewer::{ReviewState, Reviewer, ReviewerChange, ReviewerOptions},
     thread::{Action, Mark, Thread, ThreadState, Wait, Waiting},
     ticket::{
@@ -233,7 +234,7 @@ pub struct Message {
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
-pub(super) const fn is_zero(value: &usize) -> bool {
+pub const fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 

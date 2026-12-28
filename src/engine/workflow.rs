@@ -11,18 +11,18 @@ use std::{collections::HashSet, fmt::Write};
 /// Jira status names used by the transition actions
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowConfig {
-    pub review_status: String,
-    pub after_merge_status: String,
+    pub review: String,
+    pub after_merge: String,
     /// Where Start moves a ticket that is still to do
-    pub start_status: String,
+    pub start: String,
 }
 
 impl Default for WorkflowConfig {
     fn default() -> Self {
         Self {
-            review_status: "In review".to_owned(),
-            after_merge_status: "QA".to_owned(),
-            start_status: "In Progress".to_owned(),
+            review: "In review".to_owned(),
+            after_merge: "QA".to_owned(),
+            start: "In Progress".to_owned(),
         }
     }
 }
@@ -33,11 +33,11 @@ impl WorkflowConfig {
     /// merged and it is in progress in a status not configured here, such as
     /// `Ready for production`
     pub(super) fn is_past_review(&self, ticket: &Ticket, authored: &AuthoredPrSummary) -> bool {
-        authored.any() && same_status(&ticket.status, &self.after_merge_status)
+        authored.any() && same_status(&ticket.status, &self.after_merge)
             || authored.any_merged()
                 && ticket.category == StatusCategory::InProgress
-                && !same_status(&ticket.status, &self.start_status)
-                && !same_status(&ticket.status, &self.review_status)
+                && !same_status(&ticket.status, &self.start)
+                && !same_status(&ticket.status, &self.review)
     }
 }
 
@@ -277,10 +277,10 @@ pub(super) fn ticket_step(
         return TicketStep::Waiting;
     }
     if ticket.category == StatusCategory::InProgress
-        && !same_status(&ticket.status, &workflow.review_status)
+        && !same_status(&ticket.status, &workflow.review)
         && authored.has_open_non_draft()
     {
-        return TicketStep::Manual(transition(&workflow.review_status));
+        return TicketStep::Manual(transition(&workflow.review));
     }
     if !authored.all_merged() {
         return TicketStep::None;
@@ -295,7 +295,7 @@ pub(super) fn ticket_step(
             .get(&ticket.key)
             .is_some_and(|&attempted| attempted >= latest)
     };
-    let action = transition(&workflow.after_merge_status);
+    let action = transition(&workflow.after_merge);
     match authored.merged_at {
         Some(latest) if authored.any_staging_deployed() && !attempted(latest) => {
             TicketStep::Automatic(action)
@@ -579,9 +579,9 @@ mod tests {
                 )]),
                 jira_projects: &["TWR"],
                 workflow: &WorkflowConfig {
-                    review_status: "Peer review".to_owned(),
-                    after_merge_status: "Verify".to_owned(),
-                    start_status: "In Progress".to_owned(),
+                    review: "Peer review".to_owned(),
+                    after_merge: "Verify".to_owned(),
+                    start: "In Progress".to_owned(),
                 },
                 auto_transitions: &HashMap::new(),
                 auto_settle_on_merge: true,

@@ -18,9 +18,9 @@
 mod inline;
 mod table;
 
-pub(crate) use crate::mrkdwn::table::is_rule;
+pub use crate::mrkdwn::table::is_rule;
 #[cfg(any(feature = "jira", feature = "github"))]
-pub(crate) use crate::mrkdwn::table::{table_row, table_rule};
+pub use crate::mrkdwn::table::{table_row, table_rule};
 use crate::mrkdwn::{
     inline::spans,
     table::{is_table_row, table},
@@ -91,7 +91,7 @@ pub enum Span {
 /// in, with backticks written as `&#96;` so a fence in the code cannot close
 /// it. Slack escapes `<` in what people write, so no message can open a fence
 /// with it.
-pub(crate) const SUGGESTION: &str = "<suggestion>";
+pub const SUGGESTION: &str = "<suggestion>";
 
 /// Parses a Slack message. Code fences split the text first, so markup inside
 /// them stays literal; an unclosed fence is text.
@@ -342,7 +342,7 @@ fn list_item(line: &str, indented: bool) -> Option<(String, &str, bool)> {
 
 /// Joins `lines` with single empty lines between blocks and none at the ends
 #[cfg(any(feature = "jira", feature = "github"))]
-pub(crate) fn join_lines(lines: &[String]) -> String {
+pub fn join_lines(lines: &[String]) -> String {
     let cap: usize = lines.iter().map(|line| line.len().saturating_add(1)).sum();
     let mut out = String::with_capacity(cap);
     let mut pending_blank = false;
@@ -367,7 +367,7 @@ pub(crate) fn join_lines(lines: &[String]) -> String {
 
 /// Escapes text shared by the Jira, GitHub and Slack converters
 #[cfg(any(feature = "jira", feature = "github", feature = "slack"))]
-pub(crate) fn push_escaped(out: &mut String, text: &str) {
+pub fn push_escaped(out: &mut String, text: &str) {
     let mut rest = text;
     while let Some(index) = rest.find(['&', '<', '>']) {
         let (prefix, tail) = rest.split_at(index);
@@ -382,7 +382,7 @@ pub(crate) fn push_escaped(out: &mut String, text: &str) {
     out.push_str(rest);
 }
 
-pub(super) fn unescape(text: &str) -> String {
+pub fn unescape(text: &str) -> String {
     if !text.contains('&') {
         return text.to_owned();
     }

@@ -610,7 +610,7 @@ mod tests {
         let note = assert_ok!(old.add_note(None, "Kept across the restart").await);
         let mut changed = config(&temp.path().join("moved.sqlite3"));
         changed.mention_names = vec!["Renamed".to_owned()];
-        "Peer review".clone_into(&mut changed.workflow.review_status);
+        "Peer review".clone_into(&mut changed.workflow.review);
 
         let new = live(assert_ok!(
             rebuild(&old, 1, Ok(changed), Tokens::default()).await

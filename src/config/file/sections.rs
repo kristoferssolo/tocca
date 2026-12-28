@@ -219,13 +219,13 @@ impl Workflow {
             checks,
             "workflow.review_status",
             self.review_status,
-            defaults.review_status,
+            defaults.review,
         );
         let after_merge_status = status(
             checks,
             "workflow.after_merge_status",
             self.after_merge_status,
-            defaults.after_merge_status,
+            defaults.after_merge,
         );
         let staging_ok = self.staging.as_ref().is_none_or(|staging| {
             checks
@@ -236,12 +236,12 @@ impl Workflow {
             checks,
             "workflow.start_status",
             self.start_status,
-            defaults.start_status,
+            defaults.start,
         );
         let workflow = WorkflowConfig {
-            review_status: review_status?,
-            after_merge_status: after_merge_status?,
-            start_status: start_status?,
+            review: review_status?,
+            after_merge: after_merge_status?,
+            start: start_status?,
         };
         staging_ok.then_some((workflow, self.staging))
     }

@@ -145,7 +145,7 @@ fn app_targets(level: LevelFilter) -> Targets {
 /// Routes events in this thread to an in-memory buffer, rendered as in the
 /// log file with tocca's events at every level, until the guard drops
 #[cfg(test)]
-pub(crate) fn capture() -> (dioxus::logger::tracing::subscriber::DefaultGuard, Captured) {
+pub fn capture() -> (dioxus::logger::tracing::subscriber::DefaultGuard, Captured) {
     let captured = Captured::default();
     let layer = fmt::layer()
         .with_writer(captured.clone())
@@ -158,7 +158,7 @@ pub(crate) fn capture() -> (dioxus::logger::tracing::subscriber::DefaultGuard, C
 /// Log output collected by [`capture`]
 #[cfg(test)]
 #[derive(Clone, Default)]
-pub(crate) struct Captured(Arc<Mutex<Vec<u8>>>);
+pub struct Captured(Arc<Mutex<Vec<u8>>>);
 
 #[cfg(test)]
 impl Captured {

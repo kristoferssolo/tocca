@@ -189,7 +189,7 @@ pub fn build_threads(input: &Input<'_>, now: Timestamp) -> Vec<Thread> {
 /// Builds the current threads from pre-partitioned context slices without
 /// concatenating them into a single buffer.
 #[must_use]
-pub(crate) fn build_threads_from_slices(
+pub fn build_threads_from_slices(
     input: &Input<'_>,
     context_slices: &[&[Context]],
     now: Timestamp,
