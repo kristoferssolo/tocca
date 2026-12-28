@@ -6,7 +6,7 @@ use crate::{
     domain::{Thread, ThreadId, TicketKey},
     ui::{
         AppState, error_message,
-        view::{self, LinkForm, MoveTarget, RelationChoice, TicketForm},
+        view::{self, KeyForm},
     },
 };
 use dioxus::prelude::*;
@@ -16,10 +16,11 @@ use std::sync::Arc;
 /// shows the new relation. Enter adds and Escape closes. A failure stays in
 /// the form with the typed key.
 #[component]
-pub(super) fn AddLinkForm(ticket: TicketKey, linking: Signal<bool>) -> Element {
+pub(super) fn AddLinkForm(ticket: TicketKey, mut linking: Signal<bool>) -> Element {
     let state = use_context::<AppState>();
     let types = use_resource(api::jira_link_types);
-    let mut form = use_signal(LinkForm::default);
+    let mut form = use_signal(KeyForm::default);
+    let mut picked = use_signal(|| None::<String>);
     let (choices, load_error) = match &*types.read() {
         Some(Ok(types)) => (view::relation_choices(types), None),
         Some(Err(error)) => (
@@ -31,12 +32,15 @@ pub(super) fn AddLinkForm(ticket: TicketKey, linking: Signal<bool>) -> Element {
         ),
         None => (view::relation_choices(&[]), None),
     };
-    let loading = types.read().is_none();
+    let chosen = view::chosen_relation(picked.read().as_deref(), &choices).cloned();
+    let id = format!("link-{ticket}");
     let submit = use_callback({
-        let ticket = ticket.clone();
-        let choices = choices.clone();
+        let chosen = chosen.clone();
         move |()| {
-            let Some((relation, other)) = form.write().submit(&ticket, &choices) else {
+            let Some(relation) = chosen.as_ref().map(|choice| choice.relation.clone()) else {
+                return;
+            };
+            let Some(other) = form.write().submit(Some(&ticket)) else {
                 return;
             };
             let ticket = ticket.clone();
@@ -51,105 +55,109 @@ pub(super) fn AddLinkForm(ticket: TicketKey, linking: Signal<bool>) -> Element {
             });
         }
     });
-    let mut close = move || {
-        if !form.peek().sending() {
-            linking.set(false);
-        }
-    };
-    rsx! {
-        LinkFields {
-            id: format!("link-{ticket}"),
-            choices,
-            form: form(),
-            loading,
-            load_error,
-            onchoose: move |value| form.write().choice = Some(value),
-            oninput: move |input| form.write().edit(input),
-            onsubmit: move |()| submit.call(()),
-            oncancel: move |()| close(),
-        }
-    }
-}
-
-/// The add-link form's fields for one state of [`LinkForm`].
-#[component]
-fn LinkFields(
-    id: String,
-    choices: Vec<RelationChoice>,
-    form: LinkForm,
-    loading: bool,
-    load_error: Option<String>,
-    onchoose: EventHandler<String>,
-    oninput: EventHandler<String>,
-    onsubmit: EventHandler<()>,
-    oncancel: EventHandler<()>,
-) -> Element {
-    let sending = form.sending();
-    let chosen = form.chosen(&choices).map(|choice| choice.value.clone());
-    let problem = form.problem().map(ToOwned::to_owned);
-    let problem_id = format!("{id}-problem");
-    let invalid = problem.is_some().then_some("true");
-    let described_by = problem.is_some().then(|| problem_id.clone());
     rsx! {
         div { class: "link-form",
             select {
                 class: "link-select",
                 aria_label: "Relation",
-                disabled: sending,
-                onchange: move |event| onchoose.call(event.value()),
+                disabled: form.read().sending(),
+                onchange: move |event| picked.set(Some(event.value())),
                 for choice in choices {
                     option {
                         value: "{choice.value}",
-                        selected: chosen.as_deref() == Some(choice.value.as_str()),
+                        selected: chosen.as_ref() == Some(&choice),
                         "{choice.label}"
                     }
                 }
             }
-            input {
-                class: "link-key",
-                r#type: "text",
-                aria_label: "Ticket key",
-                aria_invalid: invalid,
-                aria_describedby: described_by,
-                placeholder: "OPS-123",
-                spellcheck: "false",
-                autocomplete: "off",
-                autofocus: true,
-                disabled: sending,
-                value: "{form.input}",
-                oninput: move |event| oninput.call(event.value()),
-                onkeydown: move |event| match event.key() {
-                    Key::Enter => onsubmit.call(()),
-                    Key::Escape => oncancel.call(()),
-                    _ => {}
-                },
+            KeyInput {
+                id: id.clone(),
+                form,
+                open: linking,
+                onsubmit: submit,
             }
-            button {
-                r#type: "button",
-                class: "btn btn-primary btn-small",
-                disabled: sending,
-                onclick: move |_| onsubmit.call(()),
-                if sending {
-                    "Adding…"
-                } else {
-                    "Add"
-                }
+            FormButtons {
+                add: "Add",
+                form,
+                open: linking,
+                onsubmit: submit,
             }
-            button {
-                r#type: "button",
-                class: "btn-text text-xs",
-                disabled: sending,
-                onclick: move |_| oncancel.call(()),
-                "Cancel"
-            }
-            if loading {
+            if types.read().is_none() {
                 span { class: "text-muted", "Loading link types…" }
             }
         }
-        if let Some(problem) = problem {
-            p { id: problem_id, class: "link-problem", role: "alert", "{problem}" }
+        if let Some(problem) = form.read().problem() {
+            p { id: "{id}-problem", class: "link-problem", role: "alert", "{problem}" }
         } else if let Some(load_error) = load_error {
             p { class: "link-problem", role: "alert", "{load_error}" }
+        }
+    }
+}
+
+/// The ticket key of `form`. Enter submits it, and Escape closes the form
+/// unless it is sending. The problem has the id `{id}-problem`.
+#[component]
+fn KeyInput(
+    id: String,
+    mut form: Signal<KeyForm>,
+    mut open: Signal<bool>,
+    onsubmit: EventHandler<()>,
+) -> Element {
+    let failed = form.read().problem().is_some();
+    rsx! {
+        input {
+            class: "link-key",
+            r#type: "text",
+            aria_label: "Ticket key",
+            aria_invalid: failed.then_some("true"),
+            aria_describedby: failed.then(|| format!("{id}-problem")),
+            placeholder: "OPS-123",
+            spellcheck: "false",
+            autocomplete: "off",
+            autofocus: true,
+            disabled: form.read().sending(),
+            value: "{form.read().input}",
+            oninput: move |event| form.write().edit(event.value()),
+            onkeydown: move |event| match event.key() {
+                Key::Enter => onsubmit.call(()),
+                Key::Escape if !form.peek().sending() => open.set(false),
+                _ => {}
+            },
+        }
+    }
+}
+
+/// `add`, which submits `form`, and Cancel, which closes it
+#[component]
+fn FormButtons(
+    add: &'static str,
+    form: Signal<KeyForm>,
+    mut open: Signal<bool>,
+    onsubmit: EventHandler<()>,
+) -> Element {
+    let sending = form.read().sending();
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn btn-primary btn-small",
+            disabled: sending,
+            onclick: move |_| onsubmit.call(()),
+            if sending {
+                "Adding…"
+            } else {
+                "{add}"
+            }
+        }
+        button {
+            r#type: "button",
+            class: "btn-text text-xs",
+            disabled: sending,
+            onclick: move |_| {
+                if !form.peek().sending() {
+                    open.set(false);
+                }
+            },
+            "Cancel"
         }
     }
 }
@@ -158,38 +166,18 @@ fn LinkFields(
 /// found by typing part of its title, project, or ticket key. Enter takes
 /// the first match and Escape closes.
 #[component]
-pub(super) fn MoveForm(from: ThreadId, context_key: String, moving: Signal<bool>) -> Element {
+pub(super) fn MoveForm(from: ThreadId, context_key: String, mut moving: Signal<bool>) -> Element {
     let state = use_context::<AppState>();
     let mut query = use_signal(String::new);
     let targets = view::move_targets(&state.threads.read(), &from, &query.read());
-    rsx! {
-        MoveFields {
-            query: query(),
-            own: from.as_str() != context_key,
-            targets,
-            onquery: move |text| query.set(text),
-            onchoose: move |target| {
-                state.move_context(context_key.clone(), target);
-                moving.set(false);
-            },
-            oncancel: move |()| moving.set(false),
-        }
-    }
-}
-
-/// The move form's filter and the work items it finds. Choosing `None`
-/// picks the context's own item.
-#[component]
-fn MoveFields(
-    query: String,
-    own: bool,
-    targets: Vec<MoveTarget>,
-    onquery: EventHandler<String>,
-    onchoose: EventHandler<Option<ThreadId>>,
-    oncancel: EventHandler<()>,
-) -> Element {
     let first = targets.first().map(|target| target.id.clone());
-    let nothing_found = targets.is_empty() && !query.trim().is_empty();
+    let nothing_found = targets.is_empty() && !query.read().trim().is_empty();
+    let own = from.as_str() != context_key;
+    // `None` is the context's own item
+    let choose = use_callback(move |target: Option<ThreadId>| {
+        state.move_context(context_key.clone(), target);
+        moving.set(false);
+    });
     rsx! {
         div { class: "link-form",
             input {
@@ -201,21 +189,21 @@ fn MoveFields(
                 autocomplete: "off",
                 autofocus: true,
                 value: "{query}",
-                oninput: move |event| onquery.call(event.value()),
+                oninput: move |event| query.set(event.value()),
                 onkeydown: move |event| match event.key() {
                     Key::Enter => {
                         if let Some(first) = first.clone() {
-                            onchoose.call(Some(first));
+                            choose.call(Some(first));
                         }
                     }
-                    Key::Escape => oncancel.call(()),
+                    Key::Escape => moving.set(false),
                     _ => {}
                 },
             }
             button {
                 r#type: "button",
                 class: "btn-text text-xs",
-                onclick: move |_| oncancel.call(()),
+                onclick: move |_| moving.set(false),
                 "Cancel"
             }
         }
@@ -225,7 +213,7 @@ fn MoveFields(
                     button {
                         r#type: "button",
                         class: "move-target",
-                        onclick: move |_| onchoose.call(None),
+                        onclick: move |_| choose.call(None),
                         "Own item"
                     }
                 }
@@ -236,8 +224,8 @@ fn MoveFields(
                         r#type: "button",
                         class: "move-target",
                         onclick: {
-                            let id = target.id;
-                            move |_| onchoose.call(Some(id.clone()))
+                            let id = target.id.clone();
+                            move |_| choose.call(Some(id.clone()))
                         },
                         span { class: "min-w-0 truncate", "{target.title}" }
                         if let Some(project) = &target.project {
@@ -258,7 +246,7 @@ fn MoveFields(
 /// the site has a Relates link type. A failure stays in the form with the
 /// typed key.
 #[component]
-pub fn AddTicketForm(thread: Arc<Thread>, adding: Signal<bool>) -> Element {
+pub fn AddTicketForm(thread: Arc<Thread>, mut adding: Signal<bool>) -> Element {
     let state = use_context::<AppState>();
     let has_ticket = thread.ticket_key().is_some();
     let types = use_resource(move || async move {
@@ -267,14 +255,16 @@ pub fn AddTicketForm(thread: Arc<Thread>, adding: Signal<bool>) -> Element {
         }
         api::jira_link_types().await
     });
-    let mut form = use_signal(TicketForm::default);
+    let mut form = use_signal(KeyForm::default);
+    let mut link = use_signal(|| false);
     let can_link = matches!(&*types.read(), Some(Ok(types)) if view::can_link_added(types));
+    let form_id = format!("add-ticket-{}", thread.id);
     let id = thread.id.clone();
     let submit = use_callback(move |()| {
-        let Some(key) = form.write().submit() else {
+        let Some(key) = form.write().submit(None) else {
             return;
         };
-        let link = can_link && form.peek().link;
+        let link = can_link && *link.peek();
         let id = id.clone();
         spawn(async move {
             match api::add_ticket(id, key.to_string(), link).await {
@@ -287,91 +277,38 @@ pub fn AddTicketForm(thread: Arc<Thread>, adding: Signal<bool>) -> Element {
         });
     });
     rsx! {
-        TicketFields {
-            id: format!("add-ticket-{}", thread.id),
-            form: form(),
-            can_link,
-            oninput: move |input| form.write().edit(input),
-            onlink: move |link| form.write().link = link,
-            onsubmit: move |()| submit.call(()),
-            oncancel: move |()| {
-                if !form.peek().sending() {
-                    adding.set(false);
-                }
-            },
-        }
-    }
-}
-
-/// The add-ticket form's fields for one state of [`TicketForm`].
-#[component]
-fn TicketFields(
-    id: String,
-    form: TicketForm,
-    can_link: bool,
-    oninput: EventHandler<String>,
-    onlink: EventHandler<bool>,
-    onsubmit: EventHandler<()>,
-    oncancel: EventHandler<()>,
-) -> Element {
-    let sending = form.sending();
-    let problem = form.problem().map(ToOwned::to_owned);
-    let problem_id = format!("{id}-problem");
-    let invalid = problem.is_some().then_some("true");
-    let described_by = problem.is_some().then(|| problem_id.clone());
-    rsx! {
         div { class: "link-form",
-            input {
-                class: "link-key",
-                r#type: "text",
-                aria_label: "Ticket key",
-                aria_invalid: invalid,
-                aria_describedby: described_by,
-                placeholder: "OPS-123",
-                spellcheck: "false",
-                autocomplete: "off",
-                autofocus: true,
-                disabled: sending,
-                value: "{form.input}",
-                oninput: move |event| oninput.call(event.value()),
-                onkeydown: move |event| match event.key() {
-                    Key::Enter => onsubmit.call(()),
-                    Key::Escape => oncancel.call(()),
-                    _ => {}
-                },
+            KeyInput {
+                id: form_id.clone(),
+                form,
+                open: adding,
+                onsubmit: submit,
             }
             if can_link {
                 label { class: "flex items-center gap-1.5 text-muted",
                     input {
                         r#type: "checkbox",
-                        checked: form.link,
-                        disabled: sending,
-                        onchange: move |event| onlink.call(event.checked()),
+                        checked: link(),
+                        disabled: form.read().sending(),
+                        onchange: move |event| link.set(event.checked()),
                     }
                     "Also link in Jira"
                 }
             }
-            button {
-                r#type: "button",
-                class: "btn btn-primary btn-small",
-                disabled: sending,
-                onclick: move |_| onsubmit.call(()),
-                if sending {
-                    "Adding…"
-                } else {
-                    "Add ticket"
-                }
-            }
-            button {
-                r#type: "button",
-                class: "btn-text text-xs",
-                disabled: sending,
-                onclick: move |_| oncancel.call(()),
-                "Cancel"
+            FormButtons {
+                add: "Add ticket",
+                form,
+                open: adding,
+                onsubmit: submit,
             }
         }
-        if let Some(problem) = problem {
-            p { id: problem_id, class: "link-problem", role: "alert", "{problem}" }
+        if let Some(problem) = form.read().problem() {
+            p {
+                id: "{form_id}-problem",
+                class: "link-problem",
+                role: "alert",
+                "{problem}"
+            }
         }
     }
 }

@@ -27,8 +27,8 @@ pub use crate::ui::view::{
         single_review, slack_history, starts_group, unanswered, unread_activity, unread_count,
     },
     relations::{
-        LinkForm, MoveTarget, RelationChoice, RelationRow, TicketForm, can_link_added,
-        move_targets, relation_choices, relation_rows, thread_blocked_by,
+        KeyForm, RelationRow, can_link_added, chosen_relation, move_targets, relation_choices,
+        relation_rows, thread_blocked_by,
     },
     reviewers::{Picks, ReviewerChoice, ReviewerRow, takes_usual},
     search::SearchQuery,
