@@ -240,8 +240,8 @@ mod tests {
     use crate::{
         api::StandupPeriod,
         domain::{
-            Action, ChannelKind, LinkDirection, Note, NoteId, PrState, ReviewDecision,
-            StatusCategory, ThreadContext, ThreadId, TicketKey, Waiting,
+            Action, ChannelKind, Checks, LinkDirection, Note, NoteId, PrState, PullRequest,
+            ReviewDecision, StatusCategory, ThreadContext, ThreadId, TicketKey, Waiting,
         },
         fixtures::builders,
         standup::{RULES, SourceReference, render_prompt},
@@ -431,22 +431,36 @@ mod tests {
 
     #[rstest]
     #[case::not_shared_for_review(
-        ReviewDecision::Pending,
-        "My open pull request: Avoid retrying after validation errors"
+        |pr: &mut PullRequest| pr.review = ReviewDecision::Pending,
+        "My open pull request"
     )]
-    #[case::approved(
-        ReviewDecision::Approved,
-        "My pull request is approved but not merged yet: Avoid retrying after validation errors"
+    #[case::approved(|_: &mut PullRequest| {}, "My pull request is approved but not merged yet")]
+    #[case::approved_with_failing_checks(
+        |pr: &mut PullRequest| pr.checks = Checks::Failing,
+        "My open pull request has failing checks to fix"
+    )]
+    #[case::approved_with_an_unanswered_comment(
+        |pr: &mut PullRequest| pr.unanswered = vec![builders::message(
+            &builders::person("reviewer", "Reviewer"),
+            "Does this cover timeouts?",
+            pr.updated_at,
+        )],
+        "My open pull request has review comments to answer"
+    )]
+    #[case::approved_draft(
+        |pr: &mut PullRequest| pr.state = PrState::Draft,
+        "My open pull request"
     )]
     fn a_pull_request_nobody_else_holds_up_is_still_my_work(
         mut thread: Thread,
         window: MeetingWindow,
-        #[case] review: ReviewDecision,
+        #[case] change: fn(&mut PullRequest),
         #[case] expected: &str,
     ) {
         let mut entry = pull_request(&thread, PrState::Open, Turn::Theirs);
         if let Context::PullRequest(pr) = &mut entry.context {
-            pr.review = review;
+            pr.review = ReviewDecision::Approved;
+            change(pr);
         }
         thread.contexts = vec![entry];
         thread.actions = vec![Action::ShareForReview {
@@ -455,7 +469,12 @@ mod tests {
         }];
         let input = build_input(&[thread], &window, &Reported::default());
         let facts = input.facts();
-        assert_eq!(assert_some!(facts.in_progress.first()).details, [expected]);
+        assert_eq!(
+            assert_some!(facts.in_progress.first()).details,
+            [format!(
+                "{expected}: Avoid retrying after validation errors"
+            )],
+        );
         assert_eq!(facts.blockers, []);
     }
 

@@ -1,7 +1,7 @@
 use crate::{
     domain::{
-        Awaited, AwaitedKind, Context, PrRole, PrState, PullRequest, ReviewDecision, SlackThread,
-        StatusCategory, Thread, ThreadState, TicketKey, TicketLink,
+        Awaited, AwaitedKind, Checks, Context, PrRole, PrState, PullRequest, ReviewDecision,
+        SlackThread, StatusCategory, Thread, ThreadState, TicketKey, TicketLink,
     },
     standup::{reported::Reported, window::MeetingWindow},
 };
@@ -264,14 +264,11 @@ pub fn my_work(context: &Context) -> Option<MyWork> {
         },
         Context::PullRequest(pr) if matches!(pr.state, PrState::Draft | PrState::Open) => {
             match pr.role {
-                PrRole::Author => {
-                    let what = if pr.review == ReviewDecision::Approved {
-                        "My pull request is approved but not merged yet"
-                    } else {
-                        "My open pull request"
-                    };
-                    Some(MyWork::InProgress(format!("{what}: {}", pr.title)))
-                }
+                PrRole::Author => Some(MyWork::InProgress(format!(
+                    "{}: {}",
+                    open_work(pr),
+                    pr.title
+                ))),
                 PrRole::Reviewer { requested: true } => Some(MyWork::UpNext(format!(
                     "Review requested on someone else's pull request: {}",
                     pr.title,
@@ -280,6 +277,21 @@ pub fn my_work(context: &Context) -> Option<MyWork> {
             }
         }
         _ => None,
+    }
+}
+
+/// What is left to do on the user's open pull request. An approval alone does
+/// not finish it: a draft, failing checks, and unanswered comments still need
+/// work before it can merge.
+fn open_work(pr: &PullRequest) -> &'static str {
+    if pr.checks == Checks::Failing {
+        "My open pull request has failing checks to fix"
+    } else if !pr.unanswered.is_empty() {
+        "My open pull request has review comments to answer"
+    } else if pr.state == PrState::Open && pr.review == ReviewDecision::Approved {
+        "My pull request is approved but not merged yet"
+    } else {
+        "My open pull request"
     }
 }
 
