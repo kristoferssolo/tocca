@@ -154,7 +154,13 @@ impl Config {
             path: path.to_owned(),
             source,
         })?;
-        FileConfig::parse(path, &input)?.validate(path)
+        let file = FileConfig::parse(path, &input)?;
+        file.check(path).map_err(|errors| {
+            errors
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| file::validate::invalid(path, "config", "invalid type or value"))
+        })
     }
 }
 
