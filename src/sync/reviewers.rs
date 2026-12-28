@@ -4,11 +4,13 @@ use crate::{
     domain::{PrState, ReviewState, ReviewerChange, ReviewerOptions},
     store::Source,
     sync::{
-        ActionOutcome, SyncService,
+        SyncService,
         error::{Result, SyncError},
         source::PullRequestEditor,
+        state::InboxSnapshot,
     },
 };
+use std::sync::Arc;
 
 /// Where asking someone who already reviewed asks them again
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,13 +40,13 @@ impl SyncService {
         repo: &str,
         number: u64,
         change: &ReviewerChange,
-    ) -> Result<ActionOutcome> {
+    ) -> Result<Arc<InboxSnapshot>> {
         let changed = self
             .change_reviewers(repo, &[number], change, AskAgain::Always)
             .await;
-        let outcome = self.finish_action_refresh(Source::GitHub).await;
+        let refreshed = self.finish_action_refresh(Source::GitHub).await;
         changed?;
-        outcome
+        refreshed
     }
 
     /// Applies `change` to each of pull requests `numbers` of `repo`, leaving

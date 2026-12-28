@@ -2,32 +2,13 @@ use crate::{
     domain::Action,
     store::Source,
     sync::{
-        SourceOutcome, SyncService,
+        SyncService,
         error::{Result, SyncError},
         source::SharePullRequest,
         state::InboxSnapshot,
     },
 };
 use std::{slice, sync::Arc};
-
-/// Result of executing a remote [`Action`] and refreshing its source
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActionOutcome {
-    /// External source that handled the action
-    pub source: Source,
-    /// Outcome of the follow-up single-source refresh, if that source is registered for fetching
-    pub refresh: Option<SourceOutcome>,
-    /// Latest inbox snapshot after the action and follow-up refresh
-    pub snapshot: Arc<InboxSnapshot>,
-}
-
-impl ActionOutcome {
-    /// Return true when the follow-up refresh succeeded or was not configured
-    #[must_use]
-    pub const fn refresh_succeeded(&self) -> bool {
-        !matches!(self.refresh, Some(SourceOutcome::Failed { .. }))
-    }
-}
 
 impl SyncService {
     /// Execute a one-click [`Action`] against its source and refresh just that source
@@ -49,7 +30,7 @@ impl SyncService {
     /// Returns [`SyncError::SourceNotConfigured`] if the required action target
     /// is not registered, [`SyncError::ActionFailed`] if the remote call fails
     /// or times out, or [`SyncError::Store`] if local persistence fails.
-    pub async fn perform_action(&self, action: &Action) -> Result<ActionOutcome> {
+    pub async fn perform_action(&self, action: &Action) -> Result<Arc<InboxSnapshot>> {
         match action {
             Action::TransitionTicket { key, to_status } => {
                 self.transition(key, to_status).await?;
@@ -73,17 +54,9 @@ impl SyncService {
         }
     }
 
-    async fn share_for_review(&self, repo: &str, numbers: &[u64]) -> Result<ActionOutcome> {
+    async fn share_for_review(&self, repo: &str, numbers: &[u64]) -> Result<Arc<InboxSnapshot>> {
         self.post_for_review(repo, numbers).await?;
-        if self.inner.sources.contains_key(&Source::Slack) {
-            self.finish_action_refresh(Source::Slack).await
-        } else {
-            Ok(ActionOutcome {
-                source: Source::Slack,
-                refresh: None,
-                snapshot: self.inner.mutate_and_rebuild(|_| {}),
-            })
-        }
+        self.finish_action_refresh(Source::Slack).await
     }
 
     /// Posts pull requests `numbers` of `repo` in one review message, then
@@ -131,21 +104,8 @@ impl SyncService {
             .collect()
     }
 
-    pub(super) async fn finish_action_refresh(&self, source: Source) -> Result<ActionOutcome> {
-        if !self.inner.sources.contains_key(&source) {
-            return Ok(ActionOutcome {
-                source,
-                refresh: None,
-                snapshot: self.snapshot(),
-            });
-        }
-        let mut report = self.inner.refresh_selected(&[source]).await?;
-        let refresh = report.outcomes.remove(&source);
-        Ok(ActionOutcome {
-            source,
-            refresh,
-            snapshot: report.snapshot,
-        })
+    pub(super) async fn finish_action_refresh(&self, source: Source) -> Result<Arc<InboxSnapshot>> {
+        Ok(self.inner.refresh_selected(&[source]).await?.snapshot)
     }
 }
 
@@ -303,7 +263,7 @@ mod tests {
         );
 
         let key = assert_some!(TicketKey::parse("OPS-42"));
-        let transition_outcome = assert_ok!(
+        let transitioned = assert_ok!(
             service
                 .perform_action(&Action::TransitionTicket {
                     key,
@@ -311,19 +271,19 @@ mod tests {
                 })
                 .await
         );
-        assert!(transition_outcome.refresh_succeeded());
+        assert_none!(&transitioned.sync_states[&Source::Jira].last_error);
         assert_eq!(jira_fetches.load(Ordering::SeqCst), 1);
         assert_eq!(github.fetches(), 0);
         assert_eq!(slack.fetches(), 0);
         assert_eq!(
-            transition_outcome.snapshot.threads[0].actions,
+            transitioned.threads[0].actions,
             vec![Action::ShareForReview {
                 repo: "acme/api".to_owned(),
                 number: 99,
             }]
         );
 
-        let share_outcome = assert_ok!(
+        let shared = assert_ok!(
             service
                 .perform_action(&Action::ShareForReview {
                     repo: "acme/api".to_owned(),
@@ -331,11 +291,11 @@ mod tests {
                 })
                 .await
         );
-        assert!(share_outcome.refresh_succeeded());
+        assert_none!(&shared.sync_states[&Source::Slack].last_error);
         assert_eq!(jira_fetches.load(Ordering::SeqCst), 1);
         assert_eq!(github.fetches(), 0);
         assert_eq!(slack.fetches(), 1);
-        assert_eq!(share_outcome.snapshot.threads[0].actions, Vec::new());
+        assert_eq!(shared.threads[0].actions, Vec::new());
 
         let recorded = shared_calls.lock().expect("lock").clone();
         assert_eq!(
@@ -395,7 +355,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(offered, [stack.clone(), stack.clone()]);
 
-        let outcome = assert_ok!(service.perform_action(&stack).await);
+        let snapshot = assert_ok!(service.perform_action(&stack).await);
 
         let recorded = shared_calls.lock().expect("lock").clone();
         let posted = recorded
@@ -408,8 +368,7 @@ mod tests {
             assert_some_eq!(shared.get(&("acme/api".to_owned(), number)), &now);
         }
         assert!(
-            outcome
-                .snapshot
+            snapshot
                 .threads
                 .iter()
                 .all(|thread| thread.actions.is_empty())

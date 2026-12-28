@@ -105,7 +105,7 @@ impl SyncService {
             let marks = self.take_up_marks(&thread.contexts);
             self.save_take_up(marks).await?;
         }
-        if !to_start.is_empty() && self.inner.sources.contains_key(&Source::Jira) {
+        if !to_start.is_empty() {
             // The move already succeeded; a failed fetch shows in the sync status
             self.inner.refresh_selected(&[Source::Jira]).await?;
         }

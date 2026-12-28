@@ -59,10 +59,7 @@ impl SyncService {
             NewRelation::ParentOf => linker.set_parent(other, key),
         };
         self.call_source(Source::Jira, change).await?;
-        if self.inner.sources.contains_key(&Source::Jira) {
-            self.inner.refresh_selected(&[Source::Jira]).await?;
-        }
-        Ok(self.snapshot())
+        self.finish_action_refresh(Source::Jira).await
     }
 
     pub(super) fn linker(&self) -> Result<&dyn TicketLinker> {

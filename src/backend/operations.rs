@@ -157,8 +157,8 @@ impl Backend {
     /// Runs a one-click fix against its source
     pub async fn perform_action(&self, action: &Action) -> Result<Inbox, ApiError> {
         let live = self.live()?;
-        let outcome = live.service.perform_action(action).await?;
-        Ok(live.inbox(&outcome.snapshot))
+        let snapshot = live.service.perform_action(action).await?;
+        Ok(live.inbox(&snapshot))
     }
 
     /// Who can review pull requests of `repo`

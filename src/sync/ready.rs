@@ -4,12 +4,14 @@ use crate::{
     domain::ReviewerChange,
     store::Source,
     sync::{
-        ActionOutcome, SyncService,
+        SyncService,
         error::{Result, SyncError},
         reviewers::AskAgain,
         source::PullRequestEditor,
+        state::InboxSnapshot,
     },
 };
+use std::sync::Arc;
 
 impl SyncService {
     /// Marks the drafts among pull requests `numbers` of `repo` ready for
@@ -25,7 +27,7 @@ impl SyncService {
         numbers: &[u64],
         share: bool,
         reviewers: &ReviewerChange,
-    ) -> Result<ActionOutcome> {
+    ) -> Result<Arc<InboxSnapshot>> {
         // Marking a draft ready notifies its reviewers, so find out first
         // that the post can follow
         if share && self.inner.review_sharer.is_none() {
@@ -47,12 +49,7 @@ impl SyncService {
             .refresh_selected(&[Source::GitHub, Source::Slack])
             .await;
         result?;
-        let mut report = refreshed?;
-        Ok(ActionOutcome {
-            source: Source::GitHub,
-            refresh: report.outcomes.remove(&Source::GitHub),
-            snapshot: report.snapshot,
-        })
+        Ok(refreshed?.snapshot)
     }
 
     async fn mark_ready(
@@ -81,13 +78,13 @@ mod tests {
             tests::open_store,
         },
     };
-    use claims::{assert_err, assert_ok, assert_some};
+    use claims::{assert_err, assert_none, assert_ok, assert_some};
     use jiff::Timestamp;
     use rstest::rstest;
     use std::{
         assert_matches,
         future::{Future, ready},
-        sync::{Arc, Mutex, PoisonError},
+        sync::{Mutex, PoisonError},
     };
     use tempfile::TempDir;
 
@@ -291,10 +288,9 @@ mod tests {
             )
         );
 
-        let outcome = assert_ok!(service.perform_action(&mark_ready_and_ask(numbers)).await);
+        let snapshot = assert_ok!(service.perform_action(&mark_ready_and_ask(numbers)).await);
 
-        assert!(outcome.refresh_succeeded());
-        assert_some!(outcome.refresh);
+        assert_none!(&snapshot.sync_states[&Source::GitHub].last_error);
         assert_eq!(world.with(|world| world.ready.clone()), numbers);
         assert_eq!(world.with(|world| world.changes.clone()), changes);
         assert_eq!(world.with(|world| world.posts.clone()), [numbers]);
@@ -414,9 +410,9 @@ mod tests {
             change: change(&["dace"], &["elza", "rihards"]),
         };
 
-        let outcome = assert_ok!(service.perform_action(&action).await);
+        let snapshot = assert_ok!(service.perform_action(&action).await);
 
-        assert!(outcome.refresh_succeeded());
+        assert_none!(&snapshot.sync_states[&Source::GitHub].last_error);
         assert_eq!(
             world.with(|world| world.changes.clone()),
             [(10, change(&["dace"], &["elza"]))]

@@ -26,7 +26,6 @@ mod start;
 mod state;
 
 pub use crate::sync::{
-    actions::ActionOutcome,
     adapters::{GitHubSource, JiraSource},
     builder::SyncServiceBuilder,
     error::{Result, SourceError, SyncError},
