@@ -1,9 +1,8 @@
 use crate::{
     api::{Inbox, NoteAdded, SourceStatus},
     backend::{ApiError, Backend, Live},
-    domain::{Action, LinkType, NewRelation, NoteId, ReviewerOptions, ThreadId, TicketKey},
+    domain::{Action, LinkType, NewRelation, NoteId, ReviewerOptions, Source, ThreadId, TicketKey},
     fixtures,
-    store::Source,
     sync::{self, InboxSnapshot, PollConfig, SyncService},
 };
 use jiff::Timestamp;
@@ -11,9 +10,7 @@ use std::{
     path::Path,
     sync::{Arc, PoisonError},
 };
-
-/// Sources in the order the UI lists them
-const SOURCES: [Source; 3] = [Source::Jira, Source::GitHub, Source::Slack];
+use strum::IntoEnumIterator;
 
 impl Backend {
     pub(super) fn live(&self) -> Result<&Live, ApiError> {
@@ -270,12 +267,11 @@ fn note_text(text: &str) -> Result<&str, ApiError> {
 
 impl Live {
     pub(super) fn inbox(&self, snapshot: &InboxSnapshot) -> Inbox {
-        let sources = SOURCES
-            .into_iter()
+        let sources = Source::iter()
             .map(|source| {
                 let state = snapshot.sync_states.get(&source);
                 SourceStatus {
-                    name: source_name(source).to_owned(),
+                    name: source.name().to_owned(),
                     configured: self.service.is_source_configured(source),
                     last_synced_at: state.and_then(|state| state.last_synced_at),
                     last_error: state.and_then(|state| state.last_error.clone()),
@@ -292,13 +288,5 @@ impl Live {
             fixtures: false,
             mention_names: self.mention_names.clone(),
         }
-    }
-}
-
-pub const fn source_name(source: Source) -> &'static str {
-    match source {
-        Source::Jira => "Jira",
-        Source::GitHub => "GitHub",
-        Source::Slack => "Slack",
     }
 }

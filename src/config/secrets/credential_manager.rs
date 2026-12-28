@@ -8,8 +8,9 @@
 //! The tradeoff matches the other platforms: any program running as the user
 //! can read the tokens without a prompt.
 
-use crate::config::secrets::{
-    SERVICE_VAR, SecretError, SecretStore, SecretToken, TokenKind, service_name,
+use crate::{
+    config::secrets::{SERVICE_VAR, SecretError, SecretStore, SecretToken, service_name},
+    domain::Source,
 };
 use keyring_core::{Entry, Error as StoreError, api::CredentialStoreApi};
 use std::{collections::HashMap, env, sync::Arc};
@@ -36,15 +37,15 @@ impl CredentialManager {
         Ok(Self { store, service })
     }
 
-    fn entry(&self, kind: TokenKind) -> Result<Entry, StoreError> {
+    fn entry(&self, kind: Source) -> Result<Entry, StoreError> {
         let modifiers = HashMap::from([("persistence", "Local")]);
         self.store
-            .build(&self.service, kind.account(), Some(&modifiers))
+            .build(&self.service, kind.as_str(), Some(&modifiers))
     }
 }
 
 impl SecretStore for CredentialManager {
-    fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
+    fn read(&self, kind: Source) -> Result<SecretToken, SecretError> {
         let value = self
             .entry(kind)
             .and_then(|entry| entry.get_password())
@@ -64,7 +65,7 @@ impl SecretStore for CredentialManager {
 }
 
 /// Keeps only the message, as some store errors carry the stored bytes
-fn credential_error(operation: &'static str, kind: TokenKind, error: &StoreError) -> SecretError {
+fn credential_error(operation: &'static str, kind: Source, error: &StoreError) -> SecretError {
     SecretError::Credential {
         operation,
         kind,
@@ -83,7 +84,7 @@ mod tests {
 
     impl Drop for Cleanup<'_> {
         fn drop(&mut self) {
-            for kind in [TokenKind::Jira, TokenKind::GitHub] {
+            for kind in [Source::Jira, Source::GitHub] {
                 let _ = self
                     .0
                     .entry(kind)
@@ -102,24 +103,19 @@ mod tests {
         let write = |kind, value: &str| {
             assert_ok!(store.write(&assert_ok!(SecretToken::new(kind, value.to_owned()))));
         };
-        let missing = assert_err!(store.read(TokenKind::Jira));
-        assert_matches!(
-            missing,
-            SecretError::Missing {
-                kind: TokenKind::Jira
-            }
-        );
+        let missing = assert_err!(store.read(Source::Jira));
+        assert_matches!(missing, SecretError::Missing { kind: Source::Jira });
 
-        write(TokenKind::Jira, "jira-old");
-        write(TokenKind::GitHub, "github-fixture");
-        write(TokenKind::Jira, "jira-new");
+        write(Source::Jira, "jira-old");
+        write(Source::GitHub, "github-fixture");
+        write(Source::Jira, "jira-new");
 
         assert_eq!(
-            assert_ok!(store.read(TokenKind::Jira)).expose_secret(),
+            assert_ok!(store.read(Source::Jira)).expose_secret(),
             "jira-new"
         );
         assert_eq!(
-            assert_ok!(store.read(TokenKind::GitHub)).expose_secret(),
+            assert_ok!(store.read(Source::GitHub)).expose_secret(),
             "github-fixture"
         );
     }

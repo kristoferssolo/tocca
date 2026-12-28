@@ -1,8 +1,9 @@
 //! Reactive state and server actions for the Settings screen: loading,
-//! validating, saving, reverting, and managing per-service tokens.
+//! validating, saving, reverting, and managing the tokens.
 
 use crate::{
-    settings::{self as api, Field, FieldError, Saved, Service, SettingsForm, SettingsView},
+    domain::Source,
+    settings::{self as api, Field, FieldError, Saved, SettingsForm, SettingsView},
     ui::{
         AppState, TOAST_TIMER_SCRIPT, count_up, error_message, send_eval,
         settings::{SCREEN_ID, pages::Page},
@@ -64,11 +65,11 @@ pub struct SettingsState {
     /// Counts reads and reverts that replaced the standup prompt, whose field
     /// the webview owns while the user types
     pub(super) prompts: Signal<u64>,
-    pub(super) tokens: Signal<HashMap<Service, TokenNote>>,
+    pub(super) tokens: Signal<HashMap<Source, TokenNote>>,
     /// The new token being typed for each source whose Replace is open. It
     /// lives here, not in the row, so a store that finishes after the
     /// screen closes has somewhere to land.
-    pub(super) token_drafts: Signal<HashMap<Service, String>>,
+    pub(super) token_drafts: Signal<HashMap<Source, String>>,
 }
 
 /// Creates the screen's state, open at once when `open`
@@ -162,11 +163,11 @@ impl SettingsState {
                 }
             }
         }
-        for service in [Service::Jira, Service::GitHub, Service::Slack] {
-            if service_fields(service)
+        for source in Source::iter() {
+            if source_fields(source)
                 .any(|field| previous.get(field).trim() != draft.get(field).trim())
             {
-                self.forget_test(service);
+                self.forget_test(source);
             }
         }
         if previous.get(Field::StandupPrompt) != draft.get(Field::StandupPrompt) {
@@ -212,20 +213,20 @@ impl SettingsState {
 
     pub(super) fn edit(mut self, field: Field, value: String) {
         self.draft.write().set(field, value);
-        if let Some(service) = field.section().service() {
-            self.forget_test(service);
+        if let Some(source) = field.section().source() {
+            self.forget_test(source);
         }
     }
 
-    /// Drops the outcome of `service`'s connection test, which speaks only
+    /// Drops the outcome of `source`'s connection test, which speaks only
     /// for the settings it ran with
-    fn forget_test(mut self, service: Service) {
+    fn forget_test(mut self, source: Source) {
         let tested = matches!(
-            self.tokens.peek().get(&service),
+            self.tokens.peek().get(&source),
             Some(TokenNote::Passed(_) | TokenNote::Failed(_))
         );
         if tested {
-            self.tokens.write().remove(&service);
+            self.tokens.write().remove(&source);
         }
     }
 
@@ -320,37 +321,37 @@ impl SettingsState {
         self.load();
     }
 
-    /// Opens or closes the field for a new `service` token
-    pub(super) fn replacing(mut self, service: Service, open: bool) {
+    /// Opens or closes the field for a new `source` token
+    pub(super) fn replacing(mut self, source: Source, open: bool) {
         if open {
-            self.token_drafts.write().entry(service).or_default();
+            self.token_drafts.write().entry(source).or_default();
         } else {
-            self.token_drafts.write().remove(&service);
+            self.token_drafts.write().remove(&source);
         }
     }
 
-    /// Stores the token typed for `service`
-    pub(super) fn store_token(mut self, app: &AppState, service: Service) {
+    /// Stores the token typed for `source`
+    pub(super) fn store_token(mut self, app: &AppState, source: Source) {
         let app = *app;
         let Some(token) = self
             .token_drafts
             .peek()
-            .get(&service)
+            .get(&source)
             .map(|token| token.trim().to_owned())
             .filter(|token| !token.is_empty())
         else {
             return;
         };
-        self.tokens.write().insert(service, TokenNote::Saving);
+        self.tokens.write().insert(source, TokenNote::Saving);
         spawn_forever(async move {
-            match api::store_token(service, token).await {
+            match api::store_token(source, token).await {
                 Ok(saved) => {
                     app.receive(saved.inbox);
-                    self.tokens.write().remove(&service);
-                    self.token_drafts.write().remove(&service);
+                    self.tokens.write().remove(&source);
+                    self.token_drafts.write().remove(&source);
                     if let Some(view) = self.view.write().as_mut() {
                         for (known, state) in &mut view.tokens {
-                            if *known == service {
+                            if *known == source {
                                 state.clone_from(&saved.state);
                             }
                         }
@@ -359,34 +360,34 @@ impl SettingsState {
                 Err(error) => {
                     self.tokens
                         .write()
-                        .insert(service, TokenNote::Failed(error_message(&error)));
+                        .insert(source, TokenNote::Failed(error_message(&error)));
                 }
             }
         });
     }
 
-    /// Signs in to `service` with the draft's connection settings
+    /// Signs in to `source` with the draft's connection settings
     ///
     /// An answer for settings edited since it was asked is dropped.
-    pub(super) fn test(mut self, service: Service) {
-        self.tokens.write().insert(service, TokenNote::Testing);
+    pub(super) fn test(mut self, source: Source) {
+        self.tokens.write().insert(source, TokenNote::Testing);
         let draft = self.draft.peek().clone();
         let sent = draft.clone();
         spawn_forever(async move {
-            let note = match api::test_connection(service, draft).await {
+            let note = match api::test_connection(source, draft).await {
                 Ok(message) => TokenNote::Passed(message),
                 Err(error) => TokenNote::Failed(error_message(&error)),
             };
-            if self.tokens.peek().get(&service) != Some(&TokenNote::Testing) {
+            if self.tokens.peek().get(&source) != Some(&TokenNote::Testing) {
                 return;
             }
             let current = self.draft.peek().clone();
-            let edited = service_fields(service)
+            let edited = source_fields(source)
                 .any(|field| current.get(field).trim() != sent.get(field).trim());
             if edited {
-                self.tokens.write().remove(&service);
+                self.tokens.write().remove(&source);
             } else {
-                self.tokens.write().insert(service, note);
+                self.tokens.write().insert(source, note);
             }
         });
     }
@@ -399,7 +400,7 @@ pub(super) fn changed(edited: &str, original: &str) -> bool {
     edited != original && edited.trim() != original
 }
 
-/// The settings `service` connects with
-fn service_fields(service: Service) -> impl Iterator<Item = Field> {
-    Field::iter().filter(move |field| field.section().service() == Some(service))
+/// The settings `source` connects with
+fn source_fields(source: Source) -> impl Iterator<Item = Field> {
+    Field::iter().filter(move |field| field.section().source() == Some(source))
 }

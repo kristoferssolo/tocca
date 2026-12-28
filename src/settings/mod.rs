@@ -8,10 +8,10 @@
 
 mod fields;
 
-use crate::api::Inbox;
 #[cfg(feature = "server")]
 use crate::backend;
 pub use crate::settings::fields::{Field, Kind, Section};
+use crate::{api::Inbox, domain::Source};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -70,37 +70,6 @@ impl Provider {
     }
 }
 
-/// A source with a token
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Service {
-    Jira,
-    GitHub,
-    Slack,
-}
-
-impl Service {
-    pub const ALL: [Self; 3] = [Self::Jira, Self::GitHub, Self::Slack];
-
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Jira => "Jira",
-            Self::GitHub => "GitHub",
-            Self::Slack => "Slack",
-        }
-    }
-
-    /// What the source calls its token
-    #[must_use]
-    pub const fn token_label(self) -> &'static str {
-        match self {
-            Self::Jira => "API token",
-            Self::GitHub => "Personal access token",
-            Self::Slack => "User token",
-        }
-    }
-}
-
 /// Whether a source's token is in the credential store. The token itself never
 /// leaves the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,7 +100,7 @@ pub struct SettingsView {
     /// The database the running app uses
     pub database_path: String,
     /// Jira, GitHub, and Slack, in that order
-    pub tokens: Vec<(Service, TokenState)>,
+    pub tokens: Vec<(Source, TokenState)>,
     /// What is wrong with the file as it is
     pub problems: Vec<FieldError>,
     /// Known IANA time zone names, for suggestions
@@ -142,10 +111,10 @@ pub struct SettingsView {
 
 impl SettingsView {
     #[must_use]
-    pub fn token(&self, service: Service) -> TokenState {
+    pub fn token(&self, source: Source) -> TokenState {
         self.tokens
             .iter()
-            .find(|(known, _)| *known == service)
+            .find(|(known, _)| *known == source)
             .map_or(TokenState::Missing, |(_, state)| state.clone())
     }
 }
@@ -210,7 +179,7 @@ pub async fn save_settings(
         .map_err(ServerFnError::new)
 }
 
-/// Stores `token` for `service` in the system credential store and restarts the
+/// Stores `token` for `source` in the system credential store and restarts the
 /// sources with it
 ///
 /// # Errors
@@ -218,13 +187,13 @@ pub async fn save_settings(
 /// Fails for a malformed token or when the store refuses it. The message
 /// never includes the token.
 #[post("/api/settings/token")]
-pub async fn store_token(service: Service, token: String) -> Result<TokenSaved, ServerFnError> {
-    backend::settings::store_token(service, token)
+pub async fn store_token(source: Source, token: String) -> Result<TokenSaved, ServerFnError> {
+    backend::settings::store_token(source, token)
         .await
         .map_err(ServerFnError::new)
 }
 
-/// Signs in to `service` with its stored token and the connection settings
+/// Signs in to `source` with its stored token and the connection settings
 /// in `form`, saved or not, through one read-only request. Returns who it
 /// signed in as.
 ///
@@ -233,11 +202,8 @@ pub async fn store_token(service: Service, token: String) -> Result<TokenSaved, 
 /// Fails when the settings are invalid, the token is missing, or the source
 /// refuses the request.
 #[post("/api/settings/test")]
-pub async fn test_connection(
-    service: Service,
-    form: SettingsForm,
-) -> Result<String, ServerFnError> {
-    backend::settings::test_connection(service, &form)
+pub async fn test_connection(source: Source, form: SettingsForm) -> Result<String, ServerFnError> {
+    backend::settings::test_connection(source, &form)
         .await
         .map_err(ServerFnError::new)
 }

@@ -10,8 +10,9 @@
 //! The tradeoff: any program running as the user can read the tokens without
 //! a prompt by running `security find-generic-password -s tocca -w`.
 
-use crate::config::secrets::{
-    SERVICE_VAR, SecretError, SecretStore, SecretToken, TokenKind, service_name,
+use crate::{
+    config::secrets::{SERVICE_VAR, SecretError, SecretStore, SecretToken, service_name},
+    domain::Source,
 };
 use std::{
     env,
@@ -48,14 +49,14 @@ impl LoginKeychain {
         })
     }
 
-    fn find(&self, kind: TokenKind) -> Result<Output, SecretError> {
+    fn find(&self, kind: Source) -> Result<Output, SecretError> {
         Command::new(&self.program)
             .args([
                 "find-generic-password",
                 "-s",
                 &self.service,
                 "-a",
-                kind.account(),
+                kind.as_str(),
                 "-w",
             ])
             .arg(&self.keychain)
@@ -66,7 +67,7 @@ impl LoginKeychain {
 }
 
 impl SecretStore for LoginKeychain {
-    fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
+    fn read(&self, kind: Source) -> Result<SecretToken, SecretError> {
         let output = self.find(kind)?;
         if output.status.code() == Some(ITEM_NOT_FOUND) {
             return Err(SecretError::Missing { kind });
@@ -99,7 +100,7 @@ impl SecretStore for LoginKeychain {
         let command = Zeroizing::new(format!(
             "add-generic-password -U -s {} -a {} -w \"{value}\" \"{}\"\n",
             self.service,
-            kind.account(),
+            kind.as_str(),
             self.keychain.display(),
         ));
         let mut child = Command::new(&self.program)
@@ -130,7 +131,7 @@ impl SecretStore for LoginKeychain {
     }
 }
 
-fn keychain_error(operation: &'static str, kind: TokenKind, output: &Output) -> SecretError {
+fn keychain_error(operation: &'static str, kind: Source, output: &Output) -> SecretError {
     SecretError::Keychain {
         operation,
         kind,
@@ -188,36 +189,28 @@ esac
         }
     }
 
-    fn token(kind: TokenKind, value: &str) -> SecretToken {
+    fn token(kind: Source, value: &str) -> SecretToken {
         SecretToken::new(kind, value.to_owned()).unwrap()
     }
 
     #[rstest]
     fn a_missing_item_is_a_missing_token(dir: TempDir) {
-        let error = assert_err!(keychain(dir.path()).read(TokenKind::Jira));
-        assert_matches!(
-            error,
-            SecretError::Missing {
-                kind: TokenKind::Jira
-            }
-        );
+        let error = assert_err!(keychain(dir.path()).read(Source::Jira));
+        assert_matches!(error, SecretError::Missing { kind: Source::Jira });
     }
 
     #[rstest]
     fn a_written_token_reads_back(dir: TempDir) {
         let store = keychain(dir.path());
         let value = "ATATT3xFf-fixture_token=";
-        assert_ok!(store.write(&token(TokenKind::Jira, value)));
+        assert_ok!(store.write(&token(Source::Jira, value)));
 
-        assert_eq!(
-            assert_ok!(store.read(TokenKind::Jira)).expose_secret(),
-            value
-        );
+        assert_eq!(assert_ok!(store.read(Source::Jira)).expose_secret(), value);
     }
 
     #[rstest]
     fn the_token_goes_through_stdin_not_arguments(dir: TempDir) {
-        assert_ok!(keychain(dir.path()).write(&token(TokenKind::GitHub, "gho_secret")));
+        assert_ok!(keychain(dir.path()).write(&token(Source::GitHub, "gho_secret")));
 
         let args = fs::read_to_string(dir.path().join("args.log")).unwrap();
         let stdin = fs::read_to_string(dir.path().join("stdin.log")).unwrap();
@@ -229,7 +222,7 @@ esac
     #[case::quote("abc\"def")]
     #[case::backslash("abc\\def")]
     fn tokens_that_cannot_be_quoted_are_rejected(dir: TempDir, #[case] value: &str) {
-        let error = assert_err!(keychain(dir.path()).write(&token(TokenKind::Jira, value)));
+        let error = assert_err!(keychain(dir.path()).write(&token(Source::Jira, value)));
         assert_matches!(error, SecretError::InvalidToken { .. });
     }
 
@@ -240,7 +233,7 @@ esac
             keychain: dir.path().join("login.keychain-db"),
             service: SERVICE.to_owned(),
         };
-        let error = assert_err!(store.read(TokenKind::Slack));
+        let error = assert_err!(store.read(Source::Slack));
         assert_matches!(error, SecretError::KeychainTool { .. });
     }
 }

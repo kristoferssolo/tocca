@@ -1,8 +1,9 @@
+use crate::domain::Source;
 #[cfg(unix)]
 use rpassword::{Config, ConfigBuilder, prompt_password_with_config};
 #[cfg(test)]
 use std::{cell::RefCell, collections::HashMap};
-use std::{ffi::OsString, fmt, io, str::FromStr};
+use std::{ffi::OsString, fmt, io};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -68,47 +69,9 @@ fn is_service_name(service: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-/// Credential account names under the tocca service
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TokenKind {
-    Jira,
-    GitHub,
-    Slack,
-}
-
-impl TokenKind {
-    #[must_use]
-    pub const fn account(self) -> &'static str {
-        match self {
-            Self::Jira => "jira",
-            Self::GitHub => "github",
-            Self::Slack => "slack",
-        }
-    }
-}
-
-impl fmt::Display for TokenKind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.account())
-    }
-}
-
-impl FromStr for TokenKind {
-    type Err = SecretError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "jira" => Ok(Self::Jira),
-            "github" => Ok(Self::GitHub),
-            "slack" => Ok(Self::Slack),
-            _ => Err(SecretError::UnknownKind),
-        }
-    }
-}
-
 /// A token whose debug representation redacts its value
 pub struct SecretToken {
-    kind: TokenKind,
+    kind: Source,
     value: Zeroizing<String>,
 }
 
@@ -117,7 +80,7 @@ impl SecretToken {
     ///
     /// # Errors
     /// Returns an error for empty or malformed values.
-    pub fn new(kind: TokenKind, value: String) -> Result<Self, SecretError> {
+    pub fn new(kind: Source, value: String) -> Result<Self, SecretError> {
         let value = Zeroizing::new(value);
         if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(SecretError::InvalidToken {
@@ -125,7 +88,7 @@ impl SecretToken {
                 reason: "expected nonempty text without spaces or control characters",
             });
         }
-        if kind == TokenKind::Slack && value.strip_prefix("xoxp-").is_none_or(str::is_empty) {
+        if kind == Source::Slack && value.strip_prefix("xoxp-").is_none_or(str::is_empty) {
             return Err(SecretError::InvalidToken {
                 kind,
                 reason: "expected an xoxp- Slack user token",
@@ -135,7 +98,7 @@ impl SecretToken {
     }
 
     #[must_use]
-    pub const fn kind(&self) -> TokenKind {
+    pub const fn kind(&self) -> Source {
         self.kind
     }
 
@@ -158,7 +121,7 @@ pub trait SecretStore {
     ///
     /// # Errors
     /// Returns a missing token error when no token exists, or a store error on failure.
-    fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError>;
+    fn read(&self, kind: Source) -> Result<SecretToken, SecretError>;
 
     /// Creates or replaces the token for its source
     ///
@@ -170,22 +133,17 @@ pub trait SecretStore {
 /// Why a credential could not be read or stored
 #[derive(Debug, Error)]
 pub enum SecretError {
-    #[error("expected a token source of jira, github, or slack")]
-    UnknownKind,
     #[cfg_attr(
         unix,
         error("the {kind} token is missing. Add it in Settings or run `tocca auth {kind}`")
     )]
     #[cfg_attr(not(unix), error("the {kind} token is missing. Add it in Settings"))]
-    Missing { kind: TokenKind },
+    Missing { kind: Source },
     #[error("invalid {kind} token: {reason}")]
-    InvalidToken {
-        kind: TokenKind,
-        reason: &'static str,
-    },
+    InvalidToken { kind: Source, reason: &'static str },
     #[error("could not read the {kind} token from stdin")]
     Input {
-        kind: TokenKind,
+        kind: Source,
         #[source]
         source: io::Error,
     },
@@ -201,7 +159,7 @@ pub enum SecretError {
     #[cfg(target_os = "macos")]
     #[error("could not run /usr/bin/security for the {kind} token")]
     KeychainTool {
-        kind: TokenKind,
+        kind: Source,
         #[source]
         source: io::Error,
     },
@@ -209,7 +167,7 @@ pub enum SecretError {
     #[error("could not {operation} the {kind} token in the login Keychain: {detail}")]
     Keychain {
         operation: &'static str,
-        kind: TokenKind,
+        kind: Source,
         detail: String,
     },
     #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -217,7 +175,7 @@ pub enum SecretError {
         "could not run secret-tool for the {kind} token. Install libsecret-tools (Debian, Ubuntu) or libsecret (Fedora, Arch)"
     )]
     SecretTool {
-        kind: TokenKind,
+        kind: Source,
         #[source]
         source: io::Error,
     },
@@ -225,7 +183,7 @@ pub enum SecretError {
     #[error("could not {operation} the {kind} token in the Secret Service: {problem}")]
     SecretService {
         operation: &'static str,
-        kind: TokenKind,
+        kind: Source,
         problem: ServiceProblem,
     },
     #[cfg(windows)]
@@ -235,7 +193,7 @@ pub enum SecretError {
     #[error("could not {operation} the {kind} token in Windows Credential Manager: {detail}")]
     Credential {
         operation: &'static str,
-        kind: TokenKind,
+        kind: Source,
         detail: String,
     },
 }
@@ -263,7 +221,6 @@ impl SecretError {
     #[must_use]
     pub const fn category(&self) -> &'static str {
         match self {
-            Self::UnknownKind => "unknown_kind",
             Self::Missing { .. } => "missing",
             Self::InvalidToken { .. } => "invalid_token",
             Self::Input { .. } => "input",
@@ -297,7 +254,7 @@ impl SecretError {
 /// # Errors
 /// Returns a credential error if input is unreadable, invalid, or the write fails.
 #[cfg(unix)]
-pub fn authenticate(store: &dyn SecretStore, kind: TokenKind) -> Result<(), SecretError> {
+pub fn authenticate(store: &dyn SecretStore, kind: Source) -> Result<(), SecretError> {
     let input = ConfigBuilder::new()
         .input_file_path("/dev/stdin")
         .output_writer(io::stderr())
@@ -306,11 +263,7 @@ pub fn authenticate(store: &dyn SecretStore, kind: TokenKind) -> Result<(), Secr
 }
 
 #[cfg(unix)]
-fn read_and_store(
-    store: &dyn SecretStore,
-    kind: TokenKind,
-    input: Config,
-) -> Result<(), SecretError> {
+fn read_and_store(store: &dyn SecretStore, kind: Source, input: Config) -> Result<(), SecretError> {
     let prompt = format!("Enter {kind} token: ");
     let value = prompt_password_with_config(prompt, input)
         .map_err(|source| SecretError::Input { kind, source })?;
@@ -320,11 +273,11 @@ fn read_and_store(
 
 #[cfg(test)]
 #[derive(Default)]
-pub struct MemoryStore(RefCell<HashMap<TokenKind, SecretToken>>);
+pub struct MemoryStore(RefCell<HashMap<Source, SecretToken>>);
 
 #[cfg(test)]
 impl SecretStore for MemoryStore {
-    fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
+    fn read(&self, kind: Source) -> Result<SecretToken, SecretError> {
         let entries = self.0.borrow();
         let token = entries.get(&kind).ok_or(SecretError::Missing { kind })?;
         SecretToken::new(kind, token.expose_secret().to_owned())
@@ -352,15 +305,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case::jira("jira", TokenKind::Jira)]
-    #[case::github("github", TokenKind::GitHub)]
-    #[case::slack("slack", TokenKind::Slack)]
+    #[case::jira("jira", Source::Jira)]
+    #[case::github("github", Source::GitHub)]
+    #[case::slack("slack", Source::Slack)]
     fn missing_tokens_name_where_to_add_them(
         store: MemoryStore,
         #[case] account: &str,
-        #[case] kind: TokenKind,
+        #[case] kind: Source,
     ) {
-        assert_eq!(assert_ok!(account.parse::<TokenKind>()), kind);
+        assert_eq!(assert_ok!(account.parse::<Source>()), kind);
         let error = assert_err!(store.read(kind));
         assert_matches!(error, SecretError::Missing { kind: missing } if missing == kind);
         assert!(error.to_string().contains("Add it in Settings"));
@@ -372,12 +325,12 @@ mod tests {
     }
 
     #[rstest]
-    #[case::empty(TokenKind::Jira, "")]
-    #[case::contains_space(TokenKind::GitHub, "example token")]
-    #[case::contains_newline(TokenKind::Jira, "example\ntoken")]
-    #[case::slack_bot_token(TokenKind::Slack, "xoxb-fake")]
-    #[case::slack_missing_suffix(TokenKind::Slack, "xoxp-")]
-    fn rejects_invalid_tokens(#[case] kind: TokenKind, #[case] value: &str) {
+    #[case::empty(Source::Jira, "")]
+    #[case::contains_space(Source::GitHub, "example token")]
+    #[case::contains_newline(Source::Jira, "example\ntoken")]
+    #[case::slack_bot_token(Source::Slack, "xoxb-fake")]
+    #[case::slack_missing_suffix(Source::Slack, "xoxp-")]
+    fn rejects_invalid_tokens(#[case] kind: Source, #[case] value: &str) {
         let error = assert_err!(SecretToken::new(kind, value.to_owned()));
         assert_matches!(error, SecretError::InvalidToken { kind: invalid, .. } if invalid == kind);
     }
@@ -414,10 +367,7 @@ mod tests {
 
     #[test]
     fn formatting_redacts_the_token() {
-        let token = assert_ok!(SecretToken::new(
-            TokenKind::GitHub,
-            "test-fixture".to_owned()
-        ));
+        let token = assert_ok!(SecretToken::new(Source::GitHub, "test-fixture".to_owned()));
         assert_eq!(format!("{token:?}"), "[REDACTED]");
         assert_eq!(format!("{token:#?}"), "[REDACTED]");
     }
@@ -433,46 +383,34 @@ mod tests {
         };
         assert_ok!(read_and_store(
             &store,
-            TokenKind::Jira,
+            Source::Jira,
             input("jira-fixture\n")
         ));
         assert_ok!(read_and_store(
             &store,
-            TokenKind::GitHub,
+            Source::GitHub,
             input("github-fixture\n")
         ));
-        assert_ok!(read_and_store(
-            &store,
-            TokenKind::Slack,
-            input("xoxp-old\n")
-        ));
-        assert_ok!(read_and_store(
-            &store,
-            TokenKind::Slack,
-            input("xoxp-new\n")
-        ));
-        let error = assert_err!(read_and_store(
-            &store,
-            TokenKind::Slack,
-            input("xoxb-bot\n")
-        ));
+        assert_ok!(read_and_store(&store, Source::Slack, input("xoxp-old\n")));
+        assert_ok!(read_and_store(&store, Source::Slack, input("xoxp-new\n")));
+        let error = assert_err!(read_and_store(&store, Source::Slack, input("xoxb-bot\n")));
         assert_matches!(
             error,
             SecretError::InvalidToken {
-                kind: TokenKind::Slack,
+                kind: Source::Slack,
                 ..
             }
         );
         assert_eq!(
-            assert_ok!(store.read(TokenKind::Jira)).expose_secret(),
+            assert_ok!(store.read(Source::Jira)).expose_secret(),
             "jira-fixture"
         );
         assert_eq!(
-            assert_ok!(store.read(TokenKind::GitHub)).expose_secret(),
+            assert_ok!(store.read(Source::GitHub)).expose_secret(),
             "github-fixture"
         );
         assert_eq!(
-            assert_ok!(store.read(TokenKind::Slack)).expose_secret(),
+            assert_ok!(store.read(Source::Slack)).expose_secret(),
             "xoxp-new"
         );
     }

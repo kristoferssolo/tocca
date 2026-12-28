@@ -12,6 +12,7 @@
 mod context;
 mod pull_request;
 mod reviewer;
+mod source;
 mod thread;
 mod ticket;
 
@@ -24,6 +25,7 @@ pub use crate::domain::{
         Checks, PrRole, PrState, PullRequest, ReviewDecision, Staging, pull_request_url,
     },
     reviewer::{ReviewState, Reviewer, ReviewerChange, ReviewerOptions},
+    source::Source,
     thread::{Action, Mark, Thread, ThreadState, Wait, Waiting},
     ticket::{
         Attachment, Discussion, LinkDirection, LinkType, NewRelation, RELATES, RelatedTicket,

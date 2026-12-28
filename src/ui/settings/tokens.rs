@@ -1,8 +1,9 @@
-//! Per-service token management row in Settings: status, replace form, and
+//! Token management row in Settings: status, replace form, and
 //! connection test trigger.
 
 use crate::{
-    settings::{Service, TokenState},
+    domain::Source,
+    settings::TokenState,
     ui::{
         AppState,
         settings::{Row, state::TokenNote},
@@ -10,10 +11,10 @@ use crate::{
 };
 use dioxus::prelude::*;
 
-/// Whether `service`'s token is set, Replace, and Test connection. The
+/// Whether `source`'s token is set, Replace, and Test connection. The
 /// token is never shown; Replace takes a new one.
 #[component]
-pub(super) fn TokenRow(service: Service, state: TokenState) -> Element {
+pub(super) fn TokenRow(source: Source, state: TokenState) -> Element {
     let app = use_context::<AppState>();
     let settings = app.settings;
     let mut drafts = settings.token_drafts;
@@ -22,12 +23,12 @@ pub(super) fn TokenRow(service: Service, state: TokenState) -> Element {
     let can_save = use_memo(move || {
         drafts
             .read()
-            .get(&service)
+            .get(&source)
             .map(|value| !value.trim().is_empty())
     })();
-    let note = use_memo(move || settings.tokens.read().get(&service).cloned())();
+    let note = use_memo(move || settings.tokens.read().get(&source).cloned())();
     let busy = matches!(note, Some(TokenNote::Saving | TokenNote::Testing));
-    let id = format!("token-{}", service.name().to_lowercase());
+    let id = format!("token-{source}");
     let (status, replace) = match &state {
         TokenState::Set => ("Set", "Replace"),
         TokenState::Missing => ("Not set", "Add"),
@@ -35,7 +36,7 @@ pub(super) fn TokenRow(service: Service, state: TokenState) -> Element {
     };
     rsx! {
         Row {
-            label: service.token_label().to_owned(),
+            label: token_label(source).to_owned(),
             hint: None,
             control_id: can_save.map(|_| id.clone()),
             if let Some(valid) = can_save {
@@ -43,7 +44,7 @@ pub(super) fn TokenRow(service: Service, state: TokenState) -> Element {
                     class: "flex items-center gap-1.5",
                     onsubmit: move |event| {
                         event.prevent_default();
-                        settings.store_token(&app, service);
+                        settings.store_token(&app, source);
                     },
                     input {
                         id: "{id}",
@@ -52,14 +53,14 @@ pub(super) fn TokenRow(service: Service, state: TokenState) -> Element {
                         autocomplete: "off",
                         spellcheck: "false",
                         autofocus: true,
-                        placeholder: "Paste the {service.name()} token",
+                        placeholder: "Paste the {source.name()} token",
                         oninput: move |event| {
-                            drafts.write().insert(service, event.value());
+                            drafts.write().insert(source, event.value());
                         },
                         onkeydown: move |event| {
                             if event.key() == Key::Escape {
                                 event.stop_propagation();
-                                settings.replacing(service, false);
+                                settings.replacing(source, false);
                             }
                         },
                     }
@@ -72,7 +73,7 @@ pub(super) fn TokenRow(service: Service, state: TokenState) -> Element {
                     button {
                         r#type: "button",
                         class: "btn btn-small",
-                        onclick: move |_| settings.replacing(service, false),
+                        onclick: move |_| settings.replacing(source, false),
                         "Cancel"
                     }
                 }
@@ -86,14 +87,14 @@ pub(super) fn TokenRow(service: Service, state: TokenState) -> Element {
                     button {
                         r#type: "button",
                         class: "btn btn-small",
-                        onclick: move |_| settings.replacing(service, true),
+                        onclick: move |_| settings.replacing(source, true),
                         "{replace}"
                     }
                     button {
                         r#type: "button",
                         class: "btn btn-small",
                         disabled: busy || state != TokenState::Set,
-                        onclick: move |_| settings.test(service),
+                        onclick: move |_| settings.test(source),
                         if note == Some(TokenNote::Testing) {
                             "Testing…"
                         } else {
@@ -118,5 +119,14 @@ pub(super) fn TokenRow(service: Service, state: TokenState) -> Element {
                 Some(TokenNote::Testing) | None => rsx! {},
             }
         }
+    }
+}
+
+/// What the source calls its token
+const fn token_label(source: Source) -> &'static str {
+    match source {
+        Source::Jira => "API token",
+        Source::GitHub => "Personal access token",
+        Source::Slack => "User token",
     }
 }

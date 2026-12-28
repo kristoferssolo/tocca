@@ -10,12 +10,12 @@ use std::env;
 use std::process::ExitCode;
 use tocca::App;
 #[cfg(feature = "server")]
-use tocca::{Command, InvalidCommand, TokenKind, parse_command};
+use tocca::{Command, InvalidCommand, Source, parse_command};
 #[cfg(all(feature = "server", unix))]
 use tocca::{authenticate, open_store};
 
 #[cfg(all(feature = "server", unix))]
-fn run_auth(kind: TokenKind) -> ExitCode {
+fn run_auth(kind: Source) -> ExitCode {
     match open_store().and_then(|store| authenticate(&*store, kind)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -26,7 +26,7 @@ fn run_auth(kind: TokenKind) -> ExitCode {
 }
 
 #[cfg(all(feature = "server", not(unix)))]
-fn run_auth(kind: TokenKind) -> ExitCode {
+fn run_auth(kind: Source) -> ExitCode {
     eprintln!("`tocca auth` requires macOS or Linux. Add the {kind} token in Settings");
     ExitCode::FAILURE
 }

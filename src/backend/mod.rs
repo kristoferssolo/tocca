@@ -228,8 +228,7 @@ mod tests {
         backend::connect::{Tokens, connect},
         bench,
         config::Config,
-        domain::{Action, NewRelation, ThreadId, TicketKey},
-        store::Source,
+        domain::{Action, NewRelation, Source, ThreadId, TicketKey},
     };
     use claims::{assert_err, assert_ok, assert_some};
     use rstest::{fixture, rstest};

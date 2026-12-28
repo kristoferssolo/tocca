@@ -35,8 +35,8 @@ pub(super) fn SettingsSection(
         .filter(move |field| field.provider().is_none_or(|only| only == provider));
     rsx! {
         section { aria_labelledby: TITLE_ID,
-            if let (Some(service), Some(state)) = (section.service(), token) {
-                TokenRow { service, state }
+            if let (Some(source), Some(state)) = (section.source(), token) {
+                TokenRow { source, state }
             }
             for field in fields {
                 FieldRow {

@@ -42,5 +42,6 @@ pub use crate::ui::App;
 #[cfg(feature = "server")]
 pub use crate::{
     cli::{Command, InvalidCommand, parse_command},
-    config::{TokenKind, authenticate, open_store},
+    config::{authenticate, open_store},
+    domain::Source,
 };

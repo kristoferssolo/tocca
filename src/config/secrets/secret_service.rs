@@ -14,9 +14,12 @@
 
 #[cfg(target_os = "linux")]
 use crate::config::secrets::{SERVICE_VAR, service_name};
-use crate::config::secrets::{
-    SecretError, SecretStore, SecretToken, ServiceProblem, TokenKind,
-    tool::{self, Finished, ToolError},
+use crate::{
+    config::secrets::{
+        SecretError, SecretStore, SecretToken, ServiceProblem,
+        tool::{self, Finished, ToolError},
+    },
+    domain::Source,
 };
 #[cfg(target_os = "linux")]
 use std::env;
@@ -67,7 +70,7 @@ impl SecretService {
     fn run(
         &self,
         operation: &'static str,
-        kind: TokenKind,
+        kind: Source,
         args: &[&str],
         input: Option<Zeroizing<Vec<u8>>>,
     ) -> Result<Finished, SecretError> {
@@ -88,7 +91,7 @@ impl SecretService {
                 "service",
                 &self.service,
                 "account",
-                kind.account(),
+                kind.as_str(),
             ])
             .env("LC_ALL", "C");
         tool::run(&mut command, input, self.timeout).map_err(|error| match error {
@@ -98,7 +101,7 @@ impl SecretService {
     }
 
     /// Classify errors without forwarding the tool's output to the UI
-    fn failure(&self, operation: &'static str, kind: TokenKind, run: &Finished) -> SecretError {
+    fn failure(&self, operation: &'static str, kind: Source, run: &Finished) -> SecretError {
         let lower = String::from_utf8_lossy(&run.stderr).to_ascii_lowercase();
         // A whole word, since "blocked" and "unlocked" mean something else
         if lower
@@ -128,7 +131,7 @@ impl SecretService {
     /// An unanswered unlock prompt can give the same silent exit 1 as a
     /// missing item. Search without --unlock to see if the item still exists.
     /// Neither output stream is safe to show, even for a successful search.
-    fn missing_or_locked(&self, kind: TokenKind) -> SecretError {
+    fn missing_or_locked(&self, kind: Source) -> SecretError {
         match self.run("read", kind, &["search"], None) {
             Err(error) => error,
             Ok(run) if !run.status.success() => self.failure("read", kind, &run),
@@ -139,12 +142,7 @@ impl SecretService {
         }
     }
 
-    fn fail(
-        &self,
-        operation: &'static str,
-        kind: TokenKind,
-        problem: ServiceProblem,
-    ) -> SecretError {
+    fn fail(&self, operation: &'static str, kind: Source, problem: ServiceProblem) -> SecretError {
         self.failed.set(Some(problem));
         SecretError::SecretService {
             operation,
@@ -155,7 +153,7 @@ impl SecretService {
 }
 
 impl SecretStore for SecretService {
-    fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
+    fn read(&self, kind: Source) -> Result<SecretToken, SecretError> {
         let mut run = self.run("read", kind, &["lookup"], None)?;
         if !run.status.success() {
             if run.status.code() == Some(1) && run.stdout.is_empty() && run.stderr.is_empty() {
@@ -179,7 +177,7 @@ impl SecretStore for SecretService {
     /// from stdin until EOF, then reads it back to confirm
     fn write(&self, token: &SecretToken) -> Result<(), SecretError> {
         let kind = token.kind();
-        let label = format!("--label={} {} token", self.service, kind.account());
+        let label = format!("--label={} {} token", self.service, kind.as_str());
         let input = Zeroizing::new(token.expose_secret().as_bytes().to_vec());
         let run = self.run("store", kind, &["store", &label], Some(input))?;
         if !run.status.success() {
@@ -260,7 +258,7 @@ esac
         )
     }
 
-    fn token(kind: TokenKind, value: &str) -> SecretToken {
+    fn token(kind: Source, value: &str) -> SecretToken {
         assert_ok!(SecretToken::new(kind, value.to_owned()))
     }
 
@@ -270,7 +268,7 @@ esac
 
     #[rstest]
     fn the_token_goes_through_stdin_with_matching_attributes(dir: TempDir) {
-        assert_ok!(install(dir.path(), FAKE).write(&token(TokenKind::GitHub, "gho_secret")));
+        assert_ok!(install(dir.path(), FAKE).write(&token(Source::GitHub, "gho_secret")));
 
         assert_eq!(
             log(dir.path(), "args.log"),
@@ -287,22 +285,19 @@ esac
     #[rstest]
     fn writing_one_token_keeps_the_others(dir: TempDir) {
         let store = install(dir.path(), FAKE);
-        assert_ok!(store.write(&token(TokenKind::Jira, "jira-old")));
-        assert_ok!(store.write(&token(TokenKind::GitHub, "gho_kept")));
-        assert_ok!(store.write(&token(TokenKind::Jira, "jira-new")));
+        assert_ok!(store.write(&token(Source::Jira, "jira-old")));
+        assert_ok!(store.write(&token(Source::GitHub, "gho_kept")));
+        assert_ok!(store.write(&token(Source::Jira, "jira-new")));
 
         assert_eq!(
-            assert_ok!(store.read(TokenKind::Jira)).expose_secret(),
+            assert_ok!(store.read(Source::Jira)).expose_secret(),
             "jira-new"
         );
         assert_eq!(
-            assert_ok!(store.read(TokenKind::GitHub)).expose_secret(),
+            assert_ok!(store.read(Source::GitHub)).expose_secret(),
             "gho_kept"
         );
-        assert_matches!(
-            store.read(TokenKind::Slack),
-            Err(SecretError::Missing { .. })
-        );
+        assert_matches!(store.read(Source::Slack), Err(SecretError::Missing { .. }));
     }
 
     #[rstest]
@@ -310,7 +305,7 @@ esac
         let store = install(dir.path(), FAKE);
         assert_ok!(fs::write(dir.path().join("locked-jira"), ""));
         assert_matches!(
-            store.read(TokenKind::Jira),
+            store.read(Source::Jira),
             Err(SecretError::SecretService {
                 problem: ServiceProblem::Locked,
                 ..
@@ -330,11 +325,11 @@ esac
         let store = install(dir.path(), FAKE);
         assert_ok!(fs::write(dir.path().join("item-github"), item));
 
-        let error = assert_err!(store.read(TokenKind::GitHub));
+        let error = assert_err!(store.read(Source::GitHub));
         assert_matches!(
             error,
             SecretError::InvalidToken {
-                kind: TokenKind::GitHub,
+                kind: Source::GitHub,
                 ..
             }
         );
@@ -362,13 +357,13 @@ esac
     ) {
         let store = install(dir.path(), &failing(stderr));
 
-        let first = assert_err!(store.read(TokenKind::Jira));
-        let second = assert_err!(store.read(TokenKind::Slack));
+        let first = assert_err!(store.read(Source::Jira));
+        let second = assert_err!(store.read(Source::Slack));
 
         let runs = log(dir.path(), "args.log").lines().count();
         if let Some(expected) = expected {
             assert_matches!(first, SecretError::SecretService { problem, .. } if problem == expected);
-            assert_matches!(second, SecretError::SecretService { kind: TokenKind::Slack, problem, .. } if problem == expected);
+            assert_matches!(second, SecretError::SecretService { kind: Source::Slack, problem, .. } if problem == expected);
             assert_eq!(runs, 1, "a broken service is asked only once");
         } else {
             assert_matches!(
@@ -392,7 +387,7 @@ esac
     #[rstest]
     fn a_failed_store_never_echoes_the_token(dir: TempDir) {
         let store = install(dir.path(), "#!/bin/sh\ncat >&2\nexit 1\n");
-        let error = assert_err!(store.write(&token(TokenKind::Jira, "jira-secret")));
+        let error = assert_err!(store.write(&token(Source::Jira, "jira-secret")));
 
         assert_matches!(
             error,
@@ -411,8 +406,7 @@ esac
             "cat > \"$dir/item-$account\"",
             "cat > /dev/null; printf other > \"$dir/item-$account\"",
         );
-        let error =
-            assert_err!(install(dir.path(), &script).write(&token(TokenKind::Jira, "jira-x")));
+        let error = assert_err!(install(dir.path(), &script).write(&token(Source::Jira, "jira-x")));
         assert_matches!(
             error,
             SecretError::SecretService {
@@ -429,7 +423,7 @@ esac
             "tocca".to_owned(),
             Duration::from_secs(5),
         );
-        let error = assert_err!(store.read(TokenKind::Slack));
+        let error = assert_err!(store.read(Source::Slack));
         assert_matches!(error, SecretError::SecretTool { ref source, .. } if source.kind() == io::ErrorKind::NotFound);
     }
 
@@ -440,10 +434,10 @@ esac
         store.timeout = Duration::from_millis(200);
         let started = Instant::now();
 
-        let first = assert_err!(store.read(TokenKind::Jira));
+        let first = assert_err!(store.read(Source::Jira));
         // A second invocation would now fail with a missing tool.
         assert_ok!(fs::remove_file(&store.program));
-        let second = assert_err!(store.write(&token(TokenKind::Jira, "jira-x")));
+        let second = assert_err!(store.write(&token(Source::Jira, "jira-x")));
 
         assert!(
             started.elapsed() < Duration::from_secs(2),

@@ -1,13 +1,13 @@
 //! Command-line argument parsing
 
-use crate::config::TokenKind;
+use crate::domain::Source;
 use std::ffi::OsStr;
 
 /// Action selected from command-line arguments
 #[derive(Debug)]
 pub enum Command {
     Ui,
-    Auth(TokenKind),
+    Auth(Source),
 }
 
 /// Error returned when command-line arguments do not match any command
@@ -55,7 +55,7 @@ mod tests {
     #[test]
     fn auth_selects_the_source() {
         let command = assert_ok!(parse_command(["auth", "jira"].into_iter()));
-        assert_matches!(command, Command::Auth(TokenKind::Jira));
+        assert_matches!(command, Command::Auth(Source::Jira));
     }
 
     #[rstest]

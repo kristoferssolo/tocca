@@ -11,7 +11,6 @@ mod placements;
 mod reads;
 mod shared_prs;
 mod snapshot;
-mod source;
 mod standup;
 mod sync_state;
 mod time;
@@ -19,12 +18,14 @@ mod waits;
 
 #[cfg(test)]
 use crate::store::snapshot::StartupSnapshot;
-pub use crate::store::{
-    error::{Result, StoreError},
-    snapshot::SourceSyncWrite,
-    source::Source,
-    standup::{HeldStandup, StandupReport},
-    sync_state::SyncState,
+pub use crate::{
+    domain::Source,
+    store::{
+        error::{Result, StoreError},
+        snapshot::SourceSyncWrite,
+        standup::{HeldStandup, StandupReport},
+        sync_state::SyncState,
+    },
 };
 #[cfg(test)]
 use claims::assert_ok;

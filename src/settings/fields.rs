@@ -1,6 +1,6 @@
 //! Setting sections, input kinds, and field metadata for `config.toml`.
 
-use crate::settings::{Provider, Service};
+use crate::{domain::Source, settings::Provider};
 use serde::{Deserialize, Serialize};
 use strum::{EnumIter, IntoEnumIterator};
 
@@ -30,11 +30,11 @@ impl Section {
 
     /// The source whose token this section holds
     #[must_use]
-    pub const fn service(self) -> Option<Service> {
+    pub const fn source(self) -> Option<Source> {
         match self {
-            Self::Jira => Some(Service::Jira),
-            Self::GitHub => Some(Service::GitHub),
-            Self::Slack => Some(Service::Slack),
+            Self::Jira => Some(Source::Jira),
+            Self::GitHub => Some(Source::GitHub),
+            Self::Slack => Some(Source::Slack),
             Self::General | Self::Workflow | Self::Standup => None,
         }
     }

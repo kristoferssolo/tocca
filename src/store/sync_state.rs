@@ -1,4 +1,4 @@
-use crate::store::{Result, Source, Store, time::parse_timestamp};
+use crate::store::{Result, Source, Store, StoreError, time::parse_timestamp};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
@@ -56,7 +56,10 @@ impl Store {
 
         let mut states = HashMap::with_capacity(rows.len());
         for row in rows {
-            let source: Source = row.source.parse()?;
+            let source = row
+                .source
+                .parse()
+                .map_err(|_| StoreError::InvalidStoredSource { raw: row.source })?;
             let state = decode_sync_state(row.last_synced_at.as_deref(), row.last_error)?;
             states.insert(source, state);
         }

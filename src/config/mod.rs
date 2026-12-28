@@ -10,7 +10,7 @@ pub use crate::config::secrets::MemoryStore;
 pub use crate::config::secrets::authenticate;
 pub use crate::config::{
     form::{ConfigFile, SaveError, field_error},
-    secrets::{SecretError, SecretStore, SecretToken, TokenKind, open_store},
+    secrets::{SecretError, SecretStore, SecretToken, open_store},
 };
 use crate::{config::file::FileConfig, engine::WorkflowConfig, settings::Provider};
 use jiff::{

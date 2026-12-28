@@ -5,12 +5,12 @@ use crate::{
     backend::{
         AttachmentImages, Backend, FIXTURES_VAR, Live,
         connect::sources::{github_source, jira_client, jira_source, slack_source},
-        operations::source_name,
         with_credentials,
     },
-    config::{Config, ConfigError, SecretError, SecretStore, SecretToken, TokenKind},
+    config::{Config, ConfigError, SecretError, SecretStore, SecretToken},
+    domain::Source,
     sources::http_client,
-    store::{Source, Store},
+    store::Store,
     sync::{PollConfig, SyncService},
     text::capitalize,
 };
@@ -184,9 +184,9 @@ impl Tokens {
                 })
                 .ok()
         };
-        let jira = read(TokenKind::Jira);
-        let github = read(TokenKind::GitHub);
-        let slack = read(TokenKind::Slack);
+        let jira = read(Source::Jira);
+        let github = read(Source::GitHub);
+        let slack = read(Source::Slack);
         Self {
             jira,
             github,
@@ -205,7 +205,7 @@ impl Tokens {
     }
 }
 
-fn log_token_problem(kind: TokenKind, error: &SecretError) {
+fn log_token_problem(kind: Source, error: &SecretError) {
     if matches!(error, SecretError::Missing { .. }) {
         info!(source = %kind, "No token; this source will not sync");
     } else {
@@ -242,7 +242,7 @@ fn loaded_days(config: &Config, tokens: &Tokens) -> Vec<LoadedDays> {
     .into_iter()
     .filter(|(token, ..)| token.is_some())
     .map(|(_, source, days)| LoadedDays {
-        source: source_name(source).to_owned(),
+        source: source.name().to_owned(),
         days,
     })
     .collect()
@@ -350,7 +350,7 @@ async fn connect_with_store(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{bench, config::MemoryStore, store::Source};
+    use crate::{bench, config::MemoryStore};
     use claims::{assert_err, assert_ok, assert_some};
     use reqwest::Url;
     use rstest::{fixture, rstest};
@@ -378,7 +378,7 @@ mod tests {
         config
     }
 
-    fn secrets(tokens: &[(TokenKind, &str)]) -> MemoryStore {
+    fn secrets(tokens: &[(Source, &str)]) -> MemoryStore {
         let store = MemoryStore::default();
         for &(kind, value) in tokens {
             let token = assert_ok!(SecretToken::new(kind, value.to_owned()));
@@ -397,13 +397,13 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn missing_tokens_leave_their_sources_unconfigured(temp: TempDir) {
-        let tokens = Tokens::read(&secrets(&[(TokenKind::GitHub, "github-fixture")]));
+        let tokens = Tokens::read(&secrets(&[(Source::GitHub, "github-fixture")]));
         let live = live(connect(config(&temp.path().join("tocca.sqlite3")), tokens).await);
 
         assert_eq!(live.service.configured_sources(), [Source::GitHub]);
         assert_eq!(
             live.setup,
-            [TokenKind::Jira, TokenKind::Slack]
+            [Source::Jira, Source::Slack]
                 .map(|kind| capitalize(&SecretError::Missing { kind }.to_string()))
         );
     }
@@ -412,9 +412,9 @@ mod tests {
     #[tokio::test]
     async fn tokens_configure_every_source(temp: TempDir) {
         let tokens = Tokens::read(&secrets(&[
-            (TokenKind::Jira, "jira-fixture"),
-            (TokenKind::GitHub, "github-fixture"),
-            (TokenKind::Slack, "xoxp-fixture"),
+            (Source::Jira, "jira-fixture"),
+            (Source::GitHub, "github-fixture"),
+            (Source::Slack, "xoxp-fixture"),
         ]));
         let live = live(connect(config(&temp.path().join("tocca.sqlite3")), tokens).await);
 
@@ -440,14 +440,14 @@ mod tests {
     struct BrokenSecrets;
 
     impl SecretStore for BrokenSecrets {
-        fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
+        fn read(&self, kind: Source) -> Result<SecretToken, SecretError> {
             Err(match kind {
-                TokenKind::Jira => SecretError::Missing { kind },
-                TokenKind::GitHub => SecretError::InvalidToken {
+                Source::Jira => SecretError::Missing { kind },
+                Source::GitHub => SecretError::InvalidToken {
                     kind,
                     reason: "SECRET-REASON-MARKER",
                 },
-                TokenKind::Slack => SecretError::Input {
+                Source::Slack => SecretError::Input {
                     kind,
                     source: io::Error::other("SECRET-DETAIL-MARKER"),
                 },
@@ -556,7 +556,7 @@ mod tests {
             &first,
             1,
             Ok(config(&temp.path().join("tocca.sqlite3"))),
-            Tokens::read(&secrets(&[(TokenKind::GitHub, "github-fixture")])),
+            Tokens::read(&secrets(&[(Source::GitHub, "github-fixture")])),
         )
         .await;
 
@@ -646,9 +646,9 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config/minimal.toml");
         let cfg = config(&db_path);
         let secret_store = secrets(&[
-            (TokenKind::Jira, "jira-fixture"),
-            (TokenKind::GitHub, "github-fixture"),
-            (TokenKind::Slack, "xoxp-fixture"),
+            (Source::Jira, "jira-fixture"),
+            (Source::GitHub, "github-fixture"),
+            (Source::Slack, "xoxp-fixture"),
         ]);
 
         // Warmup
@@ -779,9 +779,9 @@ mod tests {
         cfg.slack.api_base = assert_ok!(Url::parse(&format!("{}/slack", server.uri())));
 
         let tokens = Tokens::read(&secrets(&[
-            (TokenKind::Jira, "jira-secret"),
-            (TokenKind::GitHub, "github-secret"),
-            (TokenKind::Slack, "xoxp-secret"),
+            (Source::Jira, "jira-secret"),
+            (Source::GitHub, "github-secret"),
+            (Source::Slack, "xoxp-secret"),
         ]));
         let live = live(connect(cfg, tokens).await);
         let report = assert_ok!(live.service.refresh().await);

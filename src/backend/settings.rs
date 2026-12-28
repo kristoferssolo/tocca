@@ -5,11 +5,10 @@ use crate::{
     backend::{self, with_credentials},
     config::{
         Config, ConfigError, ConfigFile, SaveError, SecretError, SecretStore, SecretToken,
-        TokenKind, default_database_path, field_error,
+        default_database_path, field_error,
     },
-    settings::{
-        Field, FieldError, Saved, Service, SettingsForm, SettingsView, TokenSaved, TokenState,
-    },
+    domain::Source,
+    settings::{Field, FieldError, Saved, SettingsForm, SettingsView, TokenSaved, TokenState},
     sources::{
         github::{GitHubClient, GitHubError},
         http_client,
@@ -19,6 +18,7 @@ use crate::{
     text::capitalize,
 };
 use std::{path::Path, sync::OnceLock, time::Duration};
+use strum::IntoEnumIterator;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -49,14 +49,6 @@ pub enum SettingsError {
     GitHub(#[from] GitHubError),
     #[error(transparent)]
     Slack(#[from] SlackError),
-}
-
-const fn token_kind(service: Service) -> TokenKind {
-    match service {
-        Service::Jira => TokenKind::Jira,
-        Service::GitHub => TokenKind::GitHub,
-        Service::Slack => TokenKind::Slack,
-    }
 }
 
 /// config.toml, the token states, and where the database is
@@ -92,11 +84,7 @@ fn unreadable(error: &ConfigError) -> SettingsView {
 }
 
 /// The settings at `path` while the app runs on the database at `running`
-fn view_of(
-    path: &Path,
-    tokens: Vec<(Service, TokenState)>,
-    running: Option<&Path>,
-) -> SettingsView {
+fn view_of(path: &Path, tokens: Vec<(Source, TokenState)>, running: Option<&Path>) -> SettingsView {
     let (form, revision, problems, configured) = match ConfigFile::read(path) {
         Err(error) => (
             SettingsForm::default(),
@@ -179,23 +167,21 @@ fn time_zones() -> Vec<String> {
 }
 
 /// Whether each source's token is in `store`, without passing any on
-fn token_states(store: &dyn SecretStore) -> Vec<(Service, TokenState)> {
-    Service::ALL
-        .into_iter()
-        .map(|service| (service, token_state(store, service)))
+fn token_states(store: &dyn SecretStore) -> Vec<(Source, TokenState)> {
+    Source::iter()
+        .map(|source| (source, token_state(store, source)))
         .collect()
 }
 
-fn unreadable_tokens(error: &SecretError) -> Vec<(Service, TokenState)> {
+fn unreadable_tokens(error: &SecretError) -> Vec<(Source, TokenState)> {
     let state = TokenState::Unreadable(capitalize(&error.to_string()));
-    Service::ALL
-        .into_iter()
-        .map(|service| (service, state.clone()))
+    Source::iter()
+        .map(|source| (source, state.clone()))
         .collect()
 }
 
-fn token_state(store: &dyn SecretStore, service: Service) -> TokenState {
-    match store.read(token_kind(service)) {
+fn token_state(store: &dyn SecretStore, source: Source) -> TokenState {
+    match store.read(source) {
         Ok(_) => TokenState::Set,
         Err(SecretError::Missing { .. }) => TokenState::Missing,
         Err(error) => TokenState::Unreadable(capitalize(&error.to_string())),
@@ -237,16 +223,16 @@ pub async fn save(revision: Option<u64>, form: &SettingsForm) -> Result<Saved, S
     })
 }
 
-/// Stores `token` for `service` in the platform credential store, then
+/// Stores `token` for `source` in the platform credential store, then
 /// restarts the backend so the source picks it up
 ///
 /// # Errors
 ///
 /// Fails for a malformed token or when the store refuses it. Messages never
 /// include the token.
-pub async fn store_token(service: Service, token: String) -> Result<TokenSaved, SettingsError> {
+pub async fn store_token(source: Source, token: String) -> Result<TokenSaved, SettingsError> {
     let token = Zeroizing::new(token);
-    let state = with_credentials(move |store| store_in(store, service, &token)).await?;
+    let state = with_credentials(move |store| store_in(store, source, &token)).await?;
     // A config file broken by hand keeps the running backend, which picks
     // the token up on the next successful restart.
     let inbox = match backend::restart().await {
@@ -258,15 +244,15 @@ pub async fn store_token(service: Service, token: String) -> Result<TokenSaved, 
 
 fn store_in(
     store: &dyn SecretStore,
-    service: Service,
+    source: Source,
     token: &Zeroizing<String>,
 ) -> Result<TokenState, SecretError> {
-    let token = SecretToken::new(token_kind(service), token.trim().to_owned())?;
+    let token = SecretToken::new(source, token.trim().to_owned())?;
     store.write(&token)?;
-    Ok(token_state(store, service))
+    Ok(token_state(store, source))
 }
 
-/// Signs in to `service` with its stored token and the connection settings
+/// Signs in to `source` with its stored token and the connection settings
 /// in `form`, through one read-only request
 ///
 /// # Errors
@@ -274,29 +260,26 @@ fn store_in(
 /// Fails when the form has problems, the token is missing, the source
 /// refuses the request, or it signs in as someone other than the settings
 /// name.
-pub async fn test_connection(
-    service: Service,
-    form: &SettingsForm,
-) -> Result<String, SettingsError> {
+pub async fn test_connection(source: Source, form: &SettingsForm) -> Result<String, SettingsError> {
     let file = ConfigFile::read(&Config::default_path()?)?;
     let config = match file.apply(form) {
         Ok((_, config)) => config,
         Err(SaveError::Invalid(_)) => return Err(SettingsError::Invalid),
         Err(other) => return Err(other.into()),
     };
-    let token = with_credentials(move |store| store.read(token_kind(service))).await?;
-    probe(service, &config, &token).await
+    let token = with_credentials(move |store| store.read(source)).await?;
+    probe(source, &config, &token).await
 }
 
-/// One cheap read-only request to `service` as `token`
+/// One cheap read-only request to `source` as `token`
 async fn probe(
-    service: Service,
+    source: Source,
     config: &Config,
     token: &SecretToken,
 ) -> Result<String, SettingsError> {
     let http = http_client()?;
-    let signed_in = match service {
-        Service::Jira => {
+    let signed_in = match source {
+        Source::Jira => {
             let jira = &config.jira;
             JiraClient::new(
                 http,
@@ -307,7 +290,7 @@ async fn probe(
             .signed_in_as()
             .await?
         }
-        Service::GitHub => {
+        Source::GitHub => {
             let github = &config.github;
             let login = GitHubClient::new(
                 http,
@@ -328,7 +311,7 @@ async fn probe(
             }
             login
         }
-        Service::Slack => {
+        Source::Slack => {
             let slack = &config.slack;
             let (user, user_id) = SlackClient::new(
                 http,
@@ -401,13 +384,13 @@ review_channel_id = \"C0123456789\"
 
         let state = assert_ok!(store_in(
             &store,
-            Service::Jira,
+            Source::Jira,
             &Zeroizing::new(" jira-fixture-secret \n".to_owned())
         ));
 
         assert_eq!(state, TokenState::Set);
         assert_eq!(
-            assert_ok!(store.read(TokenKind::Jira)).expose_secret(),
+            assert_ok!(store.read(Source::Jira)).expose_secret(),
             "jira-fixture-secret"
         );
         assert_eq!(assert_ok!(fs::read_to_string(&path)), CONFIG);
@@ -416,9 +399,9 @@ review_channel_id = \"C0123456789\"
         assert_eq!(
             view.tokens,
             [
-                (Service::Jira, TokenState::Set),
-                (Service::GitHub, TokenState::Missing),
-                (Service::Slack, TokenState::Missing),
+                (Source::Jira, TokenState::Set),
+                (Source::GitHub, TokenState::Missing),
+                (Source::Slack, TokenState::Missing),
             ]
         );
     }
@@ -428,14 +411,11 @@ review_channel_id = \"C0123456789\"
         let store = MemoryStore::default();
         let error = assert_err!(store_in(
             &store,
-            Service::Slack,
+            Source::Slack,
             &Zeroizing::new("xoxb-bot-fixture".to_owned())
         ));
         assert!(!error.to_string().contains("xoxb-bot-fixture"));
-        assert_matches!(
-            store.read(TokenKind::Slack),
-            Err(SecretError::Missing { .. })
-        );
+        assert_matches!(store.read(Source::Slack), Err(SecretError::Missing { .. }));
     }
 
     #[test]
@@ -472,7 +452,7 @@ review_channel_id = \"C0123456789\"
         config
     }
 
-    fn token(kind: TokenKind, value: &str) -> SecretToken {
+    fn token(kind: Source, value: &str) -> SecretToken {
         assert_ok!(SecretToken::new(kind, value.to_owned()))
     }
 
@@ -495,9 +475,9 @@ review_channel_id = \"C0123456789\"
 
         let signed_in = assert_ok!(
             probe(
-                Service::Jira,
+                Source::Jira,
                 &config(&server),
-                &token(TokenKind::Jira, "jira-fixture")
+                &token(Source::Jira, "jira-fixture")
             )
             .await
         );
@@ -518,16 +498,16 @@ review_channel_id = \"C0123456789\"
             .mount(&server)
             .await;
         let mut config = config(&server);
-        let token = token(TokenKind::GitHub, "github-fixture");
+        let token = token(Source::GitHub, "github-fixture");
 
-        let error = assert_err!(probe(Service::GitHub, &config, &token).await);
+        let error = assert_err!(probe(Source::GitHub, &config, &token).await);
         assert_eq!(
             error.to_string(),
             "Signed in as someone-else, but Login is example-reader"
         );
 
         "Someone-Else".clone_into(&mut config.github.login);
-        let signed_in = assert_ok!(probe(Service::GitHub, &config, &token).await);
+        let signed_in = assert_ok!(probe(Source::GitHub, &config, &token).await);
         assert_eq!(signed_in, "Signed in as someone-else");
     }
 
@@ -556,9 +536,9 @@ review_channel_id = \"C0123456789\"
             .await;
 
         let outcome = probe(
-            Service::Slack,
+            Source::Slack,
             &config(&server),
-            &token(TokenKind::Slack, "xoxp-fixture"),
+            &token(Source::Slack, "xoxp-fixture"),
         )
         .await
         .map_err(|error| error.to_string());
@@ -580,9 +560,9 @@ review_channel_id = \"C0123456789\"
 
         let error = assert_err!(
             probe(
-                Service::Jira,
+                Source::Jira,
                 &config(&server),
-                &token(TokenKind::Jira, "jira-fixture")
+                &token(Source::Jira, "jira-fixture")
             )
             .await
         );

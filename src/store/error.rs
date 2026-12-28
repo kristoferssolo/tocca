@@ -1,4 +1,4 @@
-use crate::store::Source;
+use crate::domain::Source;
 use sqlx::migrate::MigrateError;
 use std::io;
 use thiserror::Error;
