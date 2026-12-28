@@ -91,7 +91,7 @@ impl From<SlackError> for SourceError {
             _ => None,
         };
         let kind = error.failure_kind();
-        Self::from_error_with_retry_after(error, retry_after).with_kind(kind)
+        Self::from_error_with_retry_after(error, kind, retry_after)
     }
 }
 

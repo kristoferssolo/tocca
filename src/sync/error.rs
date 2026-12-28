@@ -57,11 +57,12 @@ impl SourceError {
     #[must_use]
     pub fn from_error_with_retry_after(
         error: impl StdError + Send + Sync + 'static,
+        kind: FailureKind,
         retry_after: Option<Duration>,
     ) -> Self {
         Self {
             message: error.to_string(),
-            kind: FailureKind::Other,
+            kind,
             retry_after,
             source: Some(Box::new(error)),
         }
@@ -100,7 +101,7 @@ impl From<JiraError> for SourceError {
             _ => None,
         };
         let kind = error.failure_kind();
-        Self::from_error_with_retry_after(error, retry_after).with_kind(kind)
+        Self::from_error_with_retry_after(error, kind, retry_after)
     }
 }
 
@@ -114,7 +115,7 @@ impl From<GitHubError> for SourceError {
             _ => None,
         };
         let kind = error.failure_kind();
-        Self::from_error_with_retry_after(error, retry_after).with_kind(kind)
+        Self::from_error_with_retry_after(error, kind, retry_after)
     }
 }
 
@@ -125,12 +126,7 @@ fn github_retry_after(
 ) -> Option<Duration> {
     let reset_wait =
         resets_at.map(|at| Duration::try_from(now.duration_until(at)).unwrap_or(Duration::ZERO));
-    match (retry_after, reset_wait) {
-        (Some(delay), Some(reset)) => Some(delay.max(reset)),
-        (Some(delay), None) => Some(delay),
-        (None, Some(reset)) => Some(reset),
-        (None, None) => None,
-    }
+    retry_after.max(reset_wait)
 }
 
 /// Errors returned by [`crate::sync::SyncService`] operations
@@ -212,7 +208,7 @@ pub type Result<T> = std::result::Result<T, SyncError>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claims::{assert_none, assert_ok, assert_some_eq};
+    use claims::{assert_ok, assert_some_eq};
     use rstest::rstest;
 
     #[test]
@@ -241,14 +237,6 @@ mod tests {
     ) {
         let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         let resets_at = resets_at.map(|raw| assert_ok!(raw.parse::<Timestamp>()));
-        let actual = github_retry_after(retry_after, resets_at, now);
-        match expected {
-            Some(duration) => {
-                assert_some_eq!(actual, duration);
-            }
-            None => {
-                assert_none!(actual);
-            }
-        }
+        assert_eq!(github_retry_after(retry_after, resets_at, now), expected);
     }
 }
