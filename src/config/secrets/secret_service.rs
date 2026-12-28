@@ -101,7 +101,11 @@ impl SecretService {
     /// Classify errors without forwarding the tool's output to the UI
     fn failure(&self, operation: &'static str, kind: TokenKind, run: &Finished) -> SecretError {
         let lower = String::from_utf8_lossy(&run.stderr).to_ascii_lowercase();
-        if lower.contains("locked") {
+        // A whole word, since "blocked" and "unlocked" mean something else
+        if lower
+            .split(|letter: char| !letter.is_ascii_alphanumeric())
+            .any(|word| word == "locked")
+        {
             return self.fail(operation, kind, ServiceProblem::Locked);
         }
         if [
@@ -366,6 +370,7 @@ esac
         "secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY",
         Some(ServiceProblem::Unavailable)
     )]
+    #[case::blocked("secret-tool: The operation was blocked", None)]
     #[case::other("secret-tool: Something unexpected", None)]
     fn failures_say_whether_the_service_is_usable(
         dir: TempDir,
