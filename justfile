@@ -112,14 +112,23 @@ build:
 bundle: licenses
     dx bundle --release
 
+crate_licenses := "target/licenses/CRATE-LICENSES.txt"
+
 # `--frozen` reads the licenses from the fetched crates alone, so the result does
-# not depend on a web service.
+# not depend on a web service. It takes about ten seconds, so it is skipped while
+# the file is newer than everything it is made from.
 # Collect the licenses of the crates in the released app
 [group("build")]
 licenses:
+    @for input in Cargo.toml Cargo.lock about.toml about.hbs mise.toml; do \
+        [[ {{ crate_licenses }} -nt "$input" ]] || exec just _generate-licenses; \
+    done
+
+[private]
+_generate-licenses:
     mkdir -p target/licenses
     cargo fetch --locked
-    cargo about generate --frozen --fail --features static-openssl --output-file target/licenses/CRATE-LICENSES.txt about.hbs
+    cargo about generate --frozen --fail --features static-openssl --output-file {{ crate_licenses }} about.hbs
 
 # The release workflow uploads what `just package` leaves here. The names have
 # no version, so links to the latest release keep working.
