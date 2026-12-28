@@ -90,9 +90,7 @@ impl SyncService {
                 .record_auto_transition(&key, merged_at, attempted_at)
                 .await?;
             self.inner
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+                .lock_state()
                 .record_auto_transition(key.clone(), merged_at);
 
             match self.perform_action(&action).await {
@@ -121,11 +119,7 @@ impl SyncService {
         {
             return Vec::new();
         }
-        let state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let state = self.inner.lock_state();
         snapshot
             .threads
             .iter()

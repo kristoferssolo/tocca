@@ -5,12 +5,12 @@ use crate::{
     store::Source,
     sync::{
         SyncService,
-        error::{Result, SourceError, SyncError},
+        error::{Result, SyncError},
         source::TicketLinker,
         state::InboxSnapshot,
     },
 };
-use std::{future::Future, sync::Arc};
+use std::sync::Arc;
 
 impl SyncService {
     /// The issue link types the Jira site has
@@ -21,7 +21,7 @@ impl SyncService {
     /// [`SyncError::ActionFailed`] when Jira fails or times out.
     pub async fn jira_link_types(&self) -> Result<Vec<LinkType>> {
         let linker = self.linker()?;
-        self.call_jira(linker.link_types()).await
+        self.call_source(Source::Jira, linker.link_types()).await
     }
 
     /// Adds `relation` from ticket `key` to ticket `other` in Jira, then
@@ -46,41 +46,30 @@ impl SyncService {
             return Err(SyncError::SelfRelation(key.clone()));
         }
         let linker = self.linker()?;
-        match relation {
+        let change = match relation {
             NewRelation::Link {
                 link_type,
-                direction,
-            } => {
-                let (from, to) = match direction {
-                    LinkDirection::Outward => (key, other),
-                    LinkDirection::Inward => (other, key),
-                };
-                self.call_jira(linker.link_tickets(from, to, link_type))
-                    .await?;
-            }
-            NewRelation::ChildOf => self.call_jira(linker.set_parent(key, other)).await?,
-            NewRelation::ParentOf => self.call_jira(linker.set_parent(other, key)).await?,
-        }
+                direction: LinkDirection::Outward,
+            } => linker.link_tickets(key, other, link_type),
+            NewRelation::Link {
+                link_type,
+                direction: LinkDirection::Inward,
+            } => linker.link_tickets(other, key, link_type),
+            NewRelation::ChildOf => linker.set_parent(key, other),
+            NewRelation::ParentOf => linker.set_parent(other, key),
+        };
+        self.call_source(Source::Jira, change).await?;
         if self.inner.sources.contains_key(&Source::Jira) {
             self.inner.refresh_selected(&[Source::Jira]).await?;
         }
         Ok(self.snapshot())
     }
 
-    pub(super) fn linker(&self) -> Result<Arc<dyn TicketLinker>> {
+    pub(super) fn linker(&self) -> Result<&dyn TicketLinker> {
         self.inner
             .ticket_linker
-            .as_ref()
-            .map(Arc::clone)
+            .as_deref()
             .ok_or(SyncError::SourceNotConfigured(Source::Jira))
-    }
-
-    /// Runs one Jira request within the source timeout.
-    pub(super) async fn call_jira<T>(
-        &self,
-        call: impl Future<Output = std::result::Result<T, SourceError>>,
-    ) -> Result<T> {
-        self.call_source(Source::Jira, call).await
     }
 }
 
@@ -91,7 +80,7 @@ mod tests {
         domain::{
             Context, Discussion, RelatedTicket, Relations, StatusCategory, Ticket, TicketLink,
         },
-        sync::{ContextSource, SourceFetch, SourceFuture, TicketLinker, tests::open_store},
+        sync::{ContextSource, SourceError, SourceFetch, SourceFuture, tests::open_store},
     };
     use claims::{assert_err, assert_matches, assert_ok, assert_some};
     use jiff::Timestamp;

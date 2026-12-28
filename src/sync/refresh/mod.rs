@@ -114,7 +114,7 @@ impl SyncServiceInner {
             .as_ref()
             .filter(|_| target_sources.contains(&Source::Jira))
             .map(|fetcher| {
-                let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let state = self.lock_state();
                 (Arc::clone(fetcher), state.added_ticket_keys())
             })
             .filter(|(_, keys)| !keys.is_empty());
@@ -190,10 +190,7 @@ impl SyncServiceInner {
             inputs.apply_refresh_updates(updates);
         });
         if let Some((moves, at)) = moves {
-            self.ticket_moves
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .observe(moves, at);
+            self.ticket_moves().observe(moves, at);
         }
 
         Ok(RefreshReport { outcomes, snapshot })
@@ -223,7 +220,7 @@ impl SyncServiceInner {
         let mut carried_marks = Vec::new();
         let mut moves = None;
         let mut key_buf = String::new();
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = self.lock_state();
         for (source, result) in fetched {
             match result {
                 Ok(fetch) => {
@@ -237,11 +234,7 @@ impl SyncServiceInner {
                         } else {
                             (Vec::new(), Vec::new())
                         };
-                        let ended = self
-                            .ticket_moves
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .ended_by_tocca(&fetch.contexts);
+                        let ended = self.ticket_moves().ended_by_tocca(&fetch.contexts);
                         let fetched = FetchedMoves {
                             left,
                             returned,

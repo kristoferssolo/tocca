@@ -126,6 +126,12 @@ impl SyncServiceInner {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn ticket_moves(&self) -> MutexGuard<'_, TicketMoves> {
+        self.ticket_moves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn current_snapshot(&self) -> Arc<InboxSnapshot> {
         Arc::clone(&self.watch_tx.borrow())
     }

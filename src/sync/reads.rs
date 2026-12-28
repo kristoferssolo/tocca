@@ -103,11 +103,7 @@ impl SyncService {
         let current = self.snapshot();
         let mut reads = Vec::new();
         {
-            let state = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let state = self.inner.lock_state();
             let mut key_buf = String::new();
             let mut seen = HashSet::new();
             for context in current.threads.iter().flat_map(|thread| &thread.contexts) {
@@ -138,12 +134,7 @@ impl SyncService {
     }
 
     fn read_since(&self) -> Timestamp {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .reads()
-            .since
+        self.inner.lock_state().reads().since
     }
 }
 

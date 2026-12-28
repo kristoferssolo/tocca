@@ -92,8 +92,7 @@ impl SyncService {
         let sharer = self
             .inner
             .review_sharer
-            .as_ref()
-            .map(Arc::clone)
+            .as_deref()
             .ok_or(SyncError::SourceNotConfigured(Source::Slack))?;
 
         let prs = self.build_share_payload(repo, numbers);

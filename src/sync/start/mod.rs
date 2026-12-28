@@ -57,7 +57,10 @@ impl SyncService {
             }));
         };
         let auto = if context.manual.is_some() {
-            self.stored_auto(context_key).unwrap_or(context.turn)
+            self.inner
+                .lock_state()
+                .context_mark(context_key)
+                .map_or(context.turn, |mark| mark.auto)
         } else {
             context.turn
         };
@@ -118,23 +121,12 @@ impl SyncService {
     /// up, so one that came later still asks. A failed save keeps the moves
     /// for the next refresh.
     pub(super) async fn follow_ticket_moves(&self) -> Result<Option<Arc<InboxSnapshot>>> {
-        if !self
-            .inner
-            .ticket_moves
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .has_seen()
-        {
+        if !self.inner.ticket_moves().has_seen() {
             return Ok(None);
         }
         let _transitions = self.inner.automatic_lock.lock().await;
         let _mutation = self.inner.mutation_lock.lock().await;
-        let seen = self
-            .inner
-            .ticket_moves
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take_seen();
+        let seen = self.inner.ticket_moves().take_seen();
         let current = self.snapshot();
         let asks = current.threads.iter().flat_map(|thread| {
             let seen_at = thread
@@ -156,11 +148,7 @@ impl SyncService {
         let handed_back = self.taken_up_before_return(&current.threads, &seen);
         let followed = self.save_followed_moves(marks, &handed_back).await;
         if followed.is_err() {
-            self.inner
-                .ticket_moves
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .restore(seen);
+            self.inner.ticket_moves().restore(seen);
         }
         followed
     }
@@ -179,11 +167,7 @@ impl SyncService {
         {
             return Vec::new();
         }
-        let state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let state = self.inner.lock_state();
         if !state.has_context_marks() {
             return Vec::new();
         }
@@ -267,22 +251,14 @@ impl SyncService {
     /// turn they were set over does not revive them. Returns the snapshot
     /// when any were forgotten.
     pub(super) async fn prune_context_marks(&self) -> Result<Option<Arc<InboxSnapshot>>> {
-        if !self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .has_context_marks()
-        {
+        if !self.inner.lock_state().has_context_marks() {
             return Ok(None);
         }
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
         let lapsed = self
             .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_state()
             .lapsed_context_marks(&current.threads);
         if lapsed.is_empty() {
             return Ok(None);
@@ -295,22 +271,13 @@ impl SyncService {
         })))
     }
 
-    fn current_thread(&self, thread_id: &ThreadId) -> Result<Arc<Thread>> {
+    pub(super) fn current_thread(&self, thread_id: &ThreadId) -> Result<Arc<Thread>> {
         self.snapshot()
             .threads
             .iter()
             .find(|thread| thread.id == *thread_id)
             .cloned()
             .ok_or_else(|| SyncError::UnknownThread(thread_id.clone()))
-    }
-
-    fn stored_auto(&self, context_key: &str) -> Option<Turn> {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .context_mark(context_key)
-            .map(|mark| mark.auto)
     }
 
     /// A mark set now. It dates from the latest message in the context when
@@ -330,32 +297,24 @@ impl SyncService {
         let transitioner = self
             .inner
             .ticket_transitioner
-            .as_ref()
-            .map(Arc::clone)
+            .as_deref()
             .ok_or(SyncError::SourceNotConfigured(Source::Jira))?;
         // Recorded first, as a poll may fetch the moved ticket before it returns
-        self.ticket_moves().begin(key.clone());
+        self.inner.ticket_moves().begin(key.clone());
         match self
-            .call_jira(transitioner.transition_ticket(key, to_status))
+            .call_source(Source::Jira, transitioner.transition_ticket(key, to_status))
             .await
         {
             Ok(()) => {
                 let finished_at = (self.inner.clock)();
-                self.ticket_moves().finish(key, finished_at);
+                self.inner.ticket_moves().finish(key, finished_at);
                 Ok(())
             }
             Err(error) => {
-                self.ticket_moves().abandon(key);
+                self.inner.ticket_moves().abandon(key);
                 Err(error)
             }
         }
-    }
-
-    fn ticket_moves(&self) -> MutexGuard<'_, TicketMoves> {
-        self.inner
-            .ticket_moves
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 

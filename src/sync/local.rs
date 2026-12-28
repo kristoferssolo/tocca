@@ -43,13 +43,9 @@ impl SyncService {
     pub async fn settle(&self, thread_id: &ThreadId) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let now = (self.inner.clock)();
-        let current = self.snapshot();
-        let thread_updated_at = current
-            .threads
-            .iter()
-            .find(|thread| thread.id == *thread_id)
-            .map(|thread| thread.updated_at);
-        let settled_at = thread_updated_at.map_or(now, |updated| now.max(updated));
+        let settled_at = self
+            .current_thread(thread_id)
+            .map_or(now, |thread| now.max(thread.updated_at));
         let mark = Mark::Settled { at: settled_at };
 
         self.inner.store.set_mark(thread_id, mark).await?;
@@ -78,14 +74,7 @@ impl SyncService {
     ) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let now = (self.inner.clock)();
-        let current = self.snapshot();
-        let Some(thread) = current
-            .threads
-            .iter()
-            .find(|thread| thread.id == *thread_id)
-        else {
-            return Err(SyncError::UnknownThread(thread_id.clone()));
-        };
+        let thread = self.current_thread(thread_id)?;
         let latest = thread.contexts.iter().filter_map(latest_activity).max();
         let wait = Wait {
             at: latest.map_or(now, |latest| latest.max(now)),
@@ -102,21 +91,15 @@ impl SyncService {
     /// does not revive them or their reminders. The rebuild already dropped
     /// them in memory, so nothing changes on screen.
     pub(super) async fn prune_waits(&self) -> Result<()> {
-        let state = || {
-            self.inner
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        };
-        if !state().has_lapsed_waits() {
+        if !self.inner.lock_state().has_lapsed_waits() {
             return Ok(());
         }
         // Waiting, snoozing, or resuming the same item under this lock
         // replaces the lapsed wait first, so its deletion never meets a newer one.
         let _mutation = self.inner.mutation_lock.lock().await;
-        let lapsed = state().take_lapsed_waits();
+        let lapsed = self.inner.lock_state().take_lapsed_waits();
         if let Err(error) = self.inner.store.clear_lapsed_waits(&lapsed).await {
-            state().restore_lapsed_waits(lapsed);
+            self.inner.lock_state().restore_lapsed_waits(lapsed);
             return Err(error.into());
         }
         Ok(())

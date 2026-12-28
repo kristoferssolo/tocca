@@ -40,10 +40,7 @@ impl SyncService {
         link: bool,
     ) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
-        let current = self.snapshot();
-        let Some(thread) = current.threads.iter().find(|thread| thread.id == *target) else {
-            return Err(SyncError::UnknownThread(target.clone()));
-        };
+        let thread = self.current_thread(target)?;
         let already_there = thread
             .contexts
             .iter()
@@ -59,11 +56,10 @@ impl SyncService {
         let fetcher = self
             .inner
             .ticket_fetcher
-            .as_ref()
-            .map(Arc::clone)
+            .as_deref()
             .ok_or(SyncError::SourceNotConfigured(Source::Jira))?;
         let ticket = self
-            .call_jira(fetcher.fetch_tickets(slice::from_ref(key)))
+            .call_source(Source::Jira, fetcher.fetch_tickets(slice::from_ref(key)))
             .await?
             .into_iter()
             .find(|ticket| ticket.key == *key)
@@ -73,7 +69,7 @@ impl SyncService {
         }
         if let Some(from) = link_from {
             let linker = self.linker()?;
-            self.call_jira(linker.link_tickets(&from, key, RELATES))
+            self.call_source(Source::Jira, linker.link_tickets(&from, key, RELATES))
                 .await?;
         }
 
@@ -84,12 +80,7 @@ impl SyncService {
         };
         // Keeps a refresh from replacing the Jira tickets in between
         let _refresh = self.inner.refresh_lock.lock().await;
-        let jira = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .jira_contexts_with(&ticket);
+        let jira = self.inner.lock_state().jira_contexts_with(&ticket);
         self.inner
             .store
             .add_ticket_placement(&context_key, &placement, &jira)
@@ -135,9 +126,7 @@ impl SyncService {
         }
         let added_at = self
             .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_state()
             .placement(context_key)
             .and_then(|placement| placement.added_at);
         // A ticket the user did not add has an item of its own unless moved
