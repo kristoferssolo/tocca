@@ -3,7 +3,7 @@ use crate::store::{
     time::{format_timestamp, parse_timestamp},
 };
 use jiff::Timestamp;
-use sqlx::SqliteExecutor;
+use sqlx::SqliteConnection;
 use std::collections::HashMap;
 
 impl Store {
@@ -44,51 +44,9 @@ impl Store {
         Ok(())
     }
 
-    /// Return when `(repo, number)` was shared to the review channel, if ever
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `number` exceeds `SQLite`'s signed 64-bit integer
-    /// range, the query fails, or the stored timestamp is malformed.
-    pub async fn shared_pr_at(&self, repo: &str, number: u64) -> Result<Option<Timestamp>> {
-        let pr_number = encode_pr_number(number)?;
-        let stored_at = sqlx::query_scalar!(
-            r#"
-            SELECT
-                shared_at
-            FROM
-                shared_prs
-            WHERE
-                repo = ?1
-                AND pr_number = ?2
-            "#,
-            repo,
-            pr_number,
-        )
-        .fetch_optional(&self.pool)
-        .await?;
-
-        stored_at
-            .as_deref()
-            .map(|raw| parse_timestamp("shared_prs.shared_at", raw))
-            .transpose()
-    }
-
-    /// Load all shared pull requests keyed by `(repo, number)` with their share time
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or any stored row is malformed.
-    pub async fn load_shared_prs(&self) -> Result<HashMap<(String, u64), Timestamp>> {
-        Self::load_shared_prs_with(&self.pool).await
-    }
-
-    pub(super) async fn load_shared_prs_with<'e, E>(
-        executor: E,
-    ) -> Result<HashMap<(String, u64), Timestamp>>
-    where
-        E: SqliteExecutor<'e>,
-    {
+    pub(super) async fn load_shared_prs_with(
+        conn: &mut SqliteConnection,
+    ) -> Result<HashMap<(String, u64), Timestamp>> {
         let rows = sqlx::query!(
             r#"
             SELECT
@@ -99,7 +57,7 @@ impl Store {
                 shared_prs
             "#
         )
-        .fetch_all(executor)
+        .fetch_all(conn)
         .await?;
 
         let mut shared = HashMap::with_capacity(rows.len());
@@ -123,45 +81,32 @@ fn decode_pr_number(number: i64) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{TempStore, open_temp_store};
-    use claims::{assert_err, assert_none, assert_ok, assert_some_eq};
-    use rstest::{fixture, rstest};
+    use crate::store::{Source, SourceSyncWrite, open_temp_store, ts};
+    use claims::{assert_err, assert_ok};
 
-    #[fixture]
-    async fn db() -> TempStore {
-        open_temp_store().await
-    }
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
-
-    #[rstest]
     #[tokio::test]
-    async fn records_queries_updates_and_loads_shared_prs(#[future] db: TempStore) {
-        let db = db.await;
+    async fn records_queries_updates_and_loads_shared_prs() {
+        let db = open_temp_store().await;
         let first_at = ts("2026-04-08T09:15:00Z");
         let second_at = ts("2026-04-08T10:30:00Z");
         let updated_at = ts("2026-04-08T11:45:00Z");
 
-        assert_none!(assert_ok!(db.store.shared_pr_at("acme/api", 42).await));
+        assert_eq!(db.store.saved().await.shared_prs, HashMap::new());
 
         assert_ok!(db.store.mark_pr_shared("acme/api", 42, first_at).await);
         assert_ok!(db.store.mark_pr_shared("acme/web", 7, second_at).await);
-        assert_some_eq!(
-            assert_ok!(db.store.shared_pr_at("acme/api", 42).await),
-            first_at
+        assert_eq!(
+            db.store
+                .saved()
+                .await
+                .shared_prs
+                .get(&("acme/api".to_owned(), 42)),
+            Some(&first_at)
         );
 
         assert_ok!(db.store.mark_pr_shared("acme/api", 42, updated_at).await);
-        assert_some_eq!(
-            assert_ok!(db.store.shared_pr_at("acme/api", 42).await),
-            updated_at
-        );
-
-        let all = assert_ok!(db.store.load_shared_prs().await);
         assert_eq!(
-            all,
+            db.store.saved().await.shared_prs,
             HashMap::from([
                 (("acme/api".to_owned(), 42), updated_at),
                 (("acme/web".to_owned(), 7), second_at),
@@ -169,22 +114,31 @@ mod tests {
         );
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn rejects_pr_numbers_outside_sqlite_i64_range(#[future] db: TempStore) {
-        let db = db.await;
+    async fn rejects_pr_numbers_outside_sqlite_i64_range() {
+        let db = open_temp_store().await;
         let too_large = u64::MAX;
+        let synced_at = ts("2026-04-08T09:00:00Z");
 
         let err = assert_err!(
             db.store
-                .mark_pr_shared("acme/api", too_large, ts("2026-04-08T09:00:00Z"))
+                .mark_pr_shared("acme/api", too_large, synced_at)
                 .await
         );
         assert!(matches!(err, StoreError::PrNumberOutOfRange { number } if number == too_large));
 
-        let lookup_err = assert_err!(db.store.shared_pr_at("acme/api", too_large).await);
+        let batch_err = assert_err!(
+            db.store
+                .save_refresh_batch(&[SourceSyncWrite::Succeeded {
+                    source: Source::Slack,
+                    contexts: None,
+                    shared_prs: &[("acme/api", too_large)],
+                    synced_at,
+                }])
+                .await
+        );
         assert!(matches!(
-            lookup_err,
+            batch_err,
             StoreError::PrNumberOutOfRange { number } if number == too_large
         ));
     }

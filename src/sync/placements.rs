@@ -460,7 +460,7 @@ mod tests {
 
         assert_eq!(error.to_string(), message);
         assert_eq!(setup.service.snapshot().revision, before.revision);
-        assert_eq!(assert_ok!(setup.store.load_placements().await).len(), 0);
+        assert_eq!(setup.store.saved().await.placements.len(), 0);
     }
 
     #[tokio::test]
@@ -498,7 +498,7 @@ mod tests {
         );
         let own = assert_ok!(setup.service.move_context("ticket:OPS-2", None).await);
         assert_eq!(items(&own), split);
-        assert_eq!(assert_ok!(setup.store.load_placements().await).len(), 0);
+        assert_eq!(setup.store.saved().await.placements.len(), 0);
 
         assert_ok!(
             setup
@@ -551,6 +551,6 @@ mod tests {
             error,
             SyncError::UnknownContext(_) | SyncError::UnknownThread(_)
         );
-        assert_eq!(assert_ok!(setup.store.load_placements().await).len(), 0);
+        assert_eq!(setup.store.saved().await.placements.len(), 0);
     }
 }

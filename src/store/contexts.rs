@@ -2,7 +2,7 @@ use crate::{
     domain::Context,
     store::{Result, Source, Store, StoreError},
 };
-use sqlx::{Sqlite, SqliteExecutor, Transaction};
+use sqlx::{Sqlite, SqliteConnection, Transaction};
 
 pub(super) struct SerializedContext {
     key: String,
@@ -10,45 +10,9 @@ pub(super) struct SerializedContext {
 }
 
 impl Store {
-    /// Atomically replace the cached context snapshot for `source`
-    ///
-    /// Validation and JSON serialization happen before opening the write
-    /// transaction so the `SQLite` write lock is held only for the single
-    /// delete and batch insert. If anything fails, the transaction rolls back
-    /// and the previous snapshot remains intact.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if any context does not belong to `source`, if JSON
-    /// serialization fails, or if the database transaction fails (including
-    /// duplicate context keys within the same snapshot).
-    pub async fn replace_contexts(&self, source: Source, contexts: &[Context]) -> Result<()> {
-        let rows = serialize_snapshot(source, contexts)?;
-        let source_name = source.as_str();
-
-        // Acquire the WAL write lock up front so concurrent syncs wait on
-        // busy_timeout instead of failing with SQLITE_BUSY_SNAPSHOT mid-write.
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        replace_contexts_in_tx(&mut tx, source_name, &rows).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Load all cached contexts across every source in a single query
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or a stored JSON payload cannot be
-    /// deserialized.
-    pub async fn load_contexts(&self) -> Result<Vec<Context>> {
-        let payloads = Self::load_context_payloads_with(&self.pool).await?;
-        decode_payloads(&payloads)
-    }
-
-    pub(super) async fn load_context_payloads_with<'e, E>(executor: E) -> Result<Vec<String>>
-    where
-        E: SqliteExecutor<'e>,
-    {
+    pub(super) async fn load_context_payloads_with(
+        conn: &mut SqliteConnection,
+    ) -> Result<Vec<String>> {
         Ok(sqlx::query_scalar!(
             r#"
             SELECT
@@ -57,33 +21,8 @@ impl Store {
                 cached_contexts
             "#
         )
-        .fetch_all(executor)
+        .fetch_all(conn)
         .await?)
-    }
-
-    /// Load all cached contexts for a single `source`
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or a stored JSON payload cannot be
-    /// deserialized.
-    pub async fn load_contexts_for_source(&self, source: Source) -> Result<Vec<Context>> {
-        let source_name = source.as_str();
-        let payloads = sqlx::query_scalar!(
-            r#"
-            SELECT
-                payload
-            FROM
-                cached_contexts
-            WHERE
-                source = ?1
-            "#,
-            source_name,
-        )
-        .fetch_all(&self.pool)
-        .await?;
-
-        decode_payloads(&payloads)
     }
 }
 
@@ -263,19 +202,24 @@ mod tests {
     use crate::{
         domain::{ChannelKind, Note, NoteId, StatusCategory, TicketKey},
         fixtures::builders,
-        store::{TempStore, open_temp_store},
+        store::{open_temp_store, ts},
     };
-    use claims::{assert_err, assert_ok, assert_ok_eq, assert_some};
-    use jiff::Timestamp;
-    use rstest::{fixture, rstest};
+    use claims::{assert_err, assert_ok, assert_some};
+    use rstest::rstest;
 
-    #[fixture]
-    async fn db() -> TempStore {
-        open_temp_store().await
-    }
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
+    fn contexts_for(contexts: &[Context], source: Source) -> Vec<Context> {
+        contexts
+            .iter()
+            .filter(|context| {
+                matches!(
+                    (source, context),
+                    (Source::Jira, Context::Ticket(_))
+                        | (Source::GitHub, Context::PullRequest(_))
+                        | (Source::Slack, Context::Slack(_))
+                )
+            })
+            .cloned()
+            .collect()
     }
 
     fn ticket(key: &str, summary: &str) -> Context {
@@ -355,10 +299,10 @@ mod tests {
         assert_eq!(decoded, [Context::PullRequest(current)]);
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn round_trips_contexts_across_sources_and_reopens_cleanly(#[future] db: TempStore) {
-        let db = db.await;
+    async fn round_trips_contexts_across_sources_and_reopens_cleanly() {
+        let db = open_temp_store().await;
+        let synced_at = ts("2026-04-08T10:00:00Z");
         let jira = vec![ticket("OPS-1", "Rotate queue keys")];
         let github = vec![pull_request("acme/worker", 42, "Fix retry jitter")];
         let slack = vec![slack_thread(
@@ -367,68 +311,78 @@ mod tests {
             "Can we deploy today?",
         )];
 
-        assert_ok!(db.store.replace_contexts(Source::Jira, &jira).await);
-        assert_ok!(db.store.replace_contexts(Source::GitHub, &github).await);
-        assert_ok!(db.store.replace_contexts(Source::Slack, &slack).await);
+        assert_ok!(
+            db.store
+                .save_sync_snapshot(Source::Jira, &jira, synced_at)
+                .await
+        );
+        assert_ok!(
+            db.store
+                .save_sync_snapshot(Source::GitHub, &github, synced_at)
+                .await
+        );
+        assert_ok!(
+            db.store
+                .save_sync_snapshot(Source::Slack, &slack, synced_at)
+                .await
+        );
 
-        let all = assert_ok!(db.store.load_contexts().await);
+        let all = db.store.saved().await.contexts;
         assert_eq!(all.len(), 3);
         assert!(all.contains(&jira[0]));
         assert!(all.contains(&github[0]));
         assert!(all.contains(&slack[0]));
 
-        assert_ok_eq!(db.store.load_contexts_for_source(Source::Jira).await, jira);
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(Source::GitHub).await,
-            github
-        );
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(Source::Slack).await,
-            slack
-        );
+        assert_eq!(contexts_for(&all, Source::Jira), jira);
+        assert_eq!(contexts_for(&all, Source::GitHub), github);
+        assert_eq!(contexts_for(&all, Source::Slack), slack);
 
         db.store.close().await;
         let reopened = assert_ok!(Store::open(&db.path).await);
-        assert_eq!(assert_ok!(reopened.load_contexts().await).len(), 3);
+        assert_eq!(reopened.saved().await.contexts.len(), 3);
         reopened.close().await;
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn replacing_one_source_preserves_other_sources_and_supports_empty_clear(
-        #[future] db: TempStore,
-    ) {
-        let db = db.await;
+    async fn replacing_one_source_preserves_other_sources_and_supports_empty_clear() {
+        let db = open_temp_store().await;
+        let synced_at = ts("2026-04-08T10:00:00Z");
         let jira_v1 = vec![
             ticket("OPS-1", "First version"),
             ticket("OPS-2", "Second ticket"),
         ];
         let github = vec![pull_request("acme/api", 9, "Add rate limiter")];
 
-        assert_ok!(db.store.replace_contexts(Source::Jira, &jira_v1).await);
-        assert_ok!(db.store.replace_contexts(Source::GitHub, &github).await);
+        assert_ok!(
+            db.store
+                .save_sync_snapshot(Source::Jira, &jira_v1, synced_at)
+                .await
+        );
+        assert_ok!(
+            db.store
+                .save_sync_snapshot(Source::GitHub, &github, synced_at)
+                .await
+        );
 
         let jira_v2 = vec![ticket("OPS-3", "Fresh snapshot")];
-        assert_ok!(db.store.replace_contexts(Source::Jira, &jira_v2).await);
-
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(Source::Jira).await,
-            jira_v2
-        );
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(Source::GitHub).await,
-            github
+        assert_ok!(
+            db.store
+                .save_sync_snapshot(Source::Jira, &jira_v2, synced_at)
+                .await
         );
 
-        assert_ok!(db.store.replace_contexts(Source::Jira, &[]).await);
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(Source::Jira).await,
-            Vec::new()
+        let saved = db.store.saved().await.contexts;
+        assert_eq!(contexts_for(&saved, Source::Jira), jira_v2);
+        assert_eq!(contexts_for(&saved, Source::GitHub), github);
+
+        assert_ok!(
+            db.store
+                .save_sync_snapshot(Source::Jira, &[], synced_at)
+                .await
         );
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(Source::GitHub).await,
-            github
-        );
+        let saved = db.store.saved().await.contexts;
+        assert_eq!(contexts_for(&saved, Source::Jira), Vec::new());
+        assert_eq!(contexts_for(&saved, Source::GitHub), github);
     }
 
     #[rstest]
@@ -446,102 +400,35 @@ mod tests {
     )]
     #[tokio::test]
     async fn rejects_mismatched_context_source_without_touching_existing_snapshot(
-        #[future] db: TempStore,
         #[case] target_source: Source,
         #[case] bad_context: Context,
     ) {
-        let db = db.await;
+        let db = open_temp_store().await;
+        let synced_at = ts("2026-04-08T10:00:00Z");
         let original = match target_source {
             Source::Jira => vec![ticket("OPS-10", "Keep me")],
             Source::GitHub => vec![pull_request("acme/api", 10, "Keep me")],
             Source::Slack => vec![slack_thread("C10", "1712570000.000010", "Keep me")],
         };
 
-        assert_ok!(db.store.replace_contexts(target_source, &original).await);
+        assert_ok!(
+            db.store
+                .save_sync_snapshot(target_source, &original, synced_at)
+                .await
+        );
         let error = assert_err!(
             db.store
-                .replace_contexts(target_source, &[bad_context])
+                .save_sync_snapshot(target_source, &[bad_context], synced_at)
                 .await
         );
         assert!(matches!(error, StoreError::ContextSourceMismatch { .. }));
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(target_source).await,
-            original
-        );
+        assert_eq!(db.store.saved().await.contexts, original);
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn failed_replace_on_duplicate_key_rolls_back_and_keeps_old_snapshot(
-        #[future] db: TempStore,
-    ) {
-        let db = db.await;
-        let original = vec![
-            ticket("OPS-10", "Original first"),
-            ticket("OPS-11", "Original second"),
-        ];
-        assert_ok!(db.store.replace_contexts(Source::Jira, &original).await);
-
-        let duplicate_batch = vec![
-            ticket("OPS-20", "New row"),
-            ticket("OPS-20", "Duplicate key forces constraint failure"),
-        ];
-        assert_err!(
-            db.store
-                .replace_contexts(Source::Jira, &duplicate_batch)
-                .await
-        );
-
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(Source::Jira).await,
-            original
-        );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn failed_replace_from_database_abort_rolls_back_and_keeps_old_snapshot(
-        #[future] db: TempStore,
-    ) {
-        let db = db.await;
-        let original = vec![ticket("OPS-30", "Must survive failed replace")];
-        assert_ok!(db.store.replace_contexts(Source::Jira, &original).await);
-
-        assert_ok!(
-            sqlx::query!(
-                r#"
-                CREATE TRIGGER abort_broken_context
-                BEFORE INSERT ON cached_contexts
-                WHEN NEW.context_key = 'ticket:OPS-999'
-                BEGIN
-                    SELECT RAISE(ABORT, 'simulated mid-transaction failure');
-                END
-                "#
-            )
-            .execute(&db.store.pool)
-            .await
-        );
-
-        let failing_batch = vec![
-            ticket("OPS-31", "First row inserts before abort"),
-            ticket("OPS-999", "Triggers abort mid-batch"),
-        ];
-        assert_err!(
-            db.store
-                .replace_contexts(Source::Jira, &failing_batch)
-                .await
-        );
-
-        assert_eq!(
-            assert_ok!(db.store.load_contexts_for_source(Source::Jira).await),
-            original
-        );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn concurrent_source_replacements_on_wal_database_succeed(#[future] db: TempStore) {
-        let db = db.await;
+    async fn concurrent_source_replacements_on_wal_database_succeed() {
+        let db = open_temp_store().await;
+        let synced_at = ts("2026-04-08T10:00:00Z");
         let jira_store = db.store.clone();
         let github_store = db.store.clone();
         let slack_store = db.store.clone();
@@ -549,7 +436,9 @@ mod tests {
         let jira_task = tokio::spawn(async move {
             for round in 0_u32..8 {
                 let batch = vec![ticket(&format!("OPS-{round}"), "Jira update")];
-                jira_store.replace_contexts(Source::Jira, &batch).await?;
+                jira_store
+                    .save_sync_snapshot(Source::Jira, &batch, synced_at)
+                    .await?;
             }
             Ok::<_, StoreError>(())
         });
@@ -557,7 +446,7 @@ mod tests {
             for round in 0_u64..8 {
                 let batch = vec![pull_request("acme/api", round, "PR update")];
                 github_store
-                    .replace_contexts(Source::GitHub, &batch)
+                    .save_sync_snapshot(Source::GitHub, &batch, synced_at)
                     .await?;
             }
             Ok::<_, StoreError>(())
@@ -569,7 +458,9 @@ mod tests {
                     &format!("171257000{round}.000001"),
                     "Ping",
                 )];
-                slack_store.replace_contexts(Source::Slack, &batch).await?;
+                slack_store
+                    .save_sync_snapshot(Source::Slack, &batch, synced_at)
+                    .await?;
             }
             Ok::<_, StoreError>(())
         });
@@ -577,6 +468,6 @@ mod tests {
         assert_ok!(assert_ok!(jira_task.await));
         assert_ok!(assert_ok!(github_task.await));
         assert_ok!(assert_ok!(slack_task.await));
-        assert_eq!(assert_ok!(db.store.load_contexts().await).len(), 3);
+        assert_eq!(db.store.saved().await.contexts.len(), 3);
     }
 }

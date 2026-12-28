@@ -603,7 +603,13 @@ mod tests {
         assert_some_eq!(gh.last_synced_at, initial_at);
         assert_some_eq!(gh.last_error.as_deref(), "GitHub rate limit exceeded");
         assert_eq!(
-            assert_ok!(store.load_contexts_for_source(Source::GitHub).await).len(),
+            store
+                .saved()
+                .await
+                .contexts
+                .iter()
+                .filter(|context| matches!(context, Context::PullRequest(_)))
+                .count(),
             1
         );
     }

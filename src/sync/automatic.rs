@@ -330,7 +330,7 @@ mod tests {
 
         assert_eq!(transitions.load(Ordering::SeqCst), 1);
         assert_eq!(
-            assert_ok!(store.load_auto_transitions().await),
+            store.saved().await.auto_transitions,
             HashMap::from([(key(), merged_at)])
         );
         let thread = only_thread(&report);
@@ -369,7 +369,7 @@ mod tests {
 
         assert_eq!(transitions.load(Ordering::SeqCst), 1);
         assert_eq!(
-            assert_ok!(store.load_auto_transitions().await),
+            store.saved().await.auto_transitions,
             HashMap::from([(key(), merged_at)])
         );
         let thread = only_thread(&report);

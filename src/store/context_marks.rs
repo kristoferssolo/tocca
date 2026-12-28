@@ -5,7 +5,7 @@ use crate::{
         time::{format_timestamp, parse_timestamp},
     },
 };
-use sqlx::SqliteExecutor;
+use sqlx::{SqliteConnection, SqliteExecutor};
 use std::{collections::HashMap, str::FromStr};
 
 impl Store {
@@ -112,21 +112,9 @@ impl Store {
         Ok(outcome.rows_affected() > 0)
     }
 
-    /// Load every stored [`ContextMark`] keyed by context key
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or a stored row is malformed.
-    pub async fn load_context_marks(&self) -> Result<HashMap<String, ContextMark>> {
-        Self::load_context_marks_with(&self.pool).await
-    }
-
-    pub(super) async fn load_context_marks_with<'e, E>(
-        executor: E,
-    ) -> Result<HashMap<String, ContextMark>>
-    where
-        E: SqliteExecutor<'e>,
-    {
+    pub(super) async fn load_context_marks_with(
+        conn: &mut SqliteConnection,
+    ) -> Result<HashMap<String, ContextMark>> {
         let rows = sqlx::query!(
             r#"
             SELECT
@@ -138,7 +126,7 @@ impl Store {
                 context_marks
             "#
         )
-        .fetch_all(executor)
+        .fetch_all(conn)
         .await?;
         let mut marks = HashMap::with_capacity(rows.len());
         for row in rows {
@@ -164,26 +152,22 @@ mod tests {
     use super::*;
     use crate::{
         domain::{ContextStatus, Turn},
-        store::{TempStore, open_temp_store},
+        store::{open_temp_store, ts},
     };
     use claims::{assert_err, assert_ok, assert_ok_eq};
-    use jiff::Timestamp;
-    use rstest::{fixture, rstest};
-
-    #[fixture]
-    async fn db() -> TempStore {
-        open_temp_store().await
-    }
+    use rstest::rstest;
 
     fn mark(status: ContextStatus, auto: Turn, at: &str) -> ContextMark {
-        let at: Timestamp = assert_ok!(at.parse());
-        ContextMark { status, auto, at }
+        ContextMark {
+            status,
+            auto,
+            at: ts(at),
+        }
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn sets_overwrites_and_clears_context_marks(#[future] db: TempStore) {
-        let db = db.await;
+    async fn sets_overwrites_and_clears_context_marks() {
+        let db = open_temp_store().await;
         let waiting = mark(ContextStatus::Waiting, Turn::Done, "2026-12-14T09:00:00Z");
         let done = mark(ContextStatus::Done, Turn::Mine, "2026-12-14T10:00:00.5Z");
         let review = mark(ContextStatus::NeedsReply, Turn::New, "2026-12-14T11:00:00Z");
@@ -192,7 +176,7 @@ mod tests {
         assert_ok!(db.store.set_context_mark("pr:acme/api#7", review).await);
         assert_ok!(db.store.set_context_mark("slack:C1/1.0", done).await);
         assert_eq!(
-            assert_ok!(db.store.load_context_marks().await),
+            db.store.saved().await.context_marks,
             HashMap::from([
                 ("slack:C1/1.0".to_owned(), done),
                 ("pr:acme/api#7".to_owned(), review),
@@ -202,7 +186,7 @@ mod tests {
         assert_ok_eq!(db.store.clear_context_mark("slack:C1/1.0").await, true);
         assert_ok_eq!(db.store.clear_context_mark("slack:C1/1.0").await, false);
         assert_eq!(
-            assert_ok!(db.store.load_context_marks().await),
+            db.store.saved().await.context_marks,
             HashMap::from([("pr:acme/api#7".to_owned(), review)])
         );
     }

@@ -6,7 +6,7 @@ use crate::{
     },
 };
 use jiff::Timestamp;
-use sqlx::SqliteExecutor;
+use sqlx::SqliteConnection;
 
 #[derive(Debug)]
 struct NoteRow {
@@ -121,50 +121,7 @@ impl Store {
         Ok(outcome.rows_affected() > 0)
     }
 
-    /// List every note attached to `thread_id`, oldest first
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or any stored note row is malformed.
-    pub async fn list_notes_for_thread(&self, thread_id: &ThreadId) -> Result<Vec<Note>> {
-        let thread_id = thread_id.as_str();
-        let rows = sqlx::query_as!(
-            NoteRow,
-            r#"
-            SELECT
-                id,
-                thread_id,
-                text,
-                created_at
-            FROM
-                notes
-            WHERE
-                thread_id = ?1
-            ORDER BY
-                created_at ASC,
-                id ASC
-            "#,
-            thread_id,
-        )
-        .fetch_all(&self.pool)
-        .await?;
-
-        rows.into_iter().map(Note::try_from).collect()
-    }
-
-    /// List all notes across all threads (including standalone notes), oldest first
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or any stored note row is malformed.
-    pub async fn list_notes(&self) -> Result<Vec<Note>> {
-        Self::list_notes_with(&self.pool).await
-    }
-
-    pub(super) async fn list_notes_with<'e, E>(executor: E) -> Result<Vec<Note>>
-    where
-        E: SqliteExecutor<'e>,
-    {
+    pub(super) async fn list_notes_with(conn: &mut SqliteConnection) -> Result<Vec<Note>> {
         let rows = sqlx::query_as!(
             NoteRow,
             r#"
@@ -180,7 +137,7 @@ impl Store {
                 id ASC
             "#
         )
-        .fetch_all(executor)
+        .fetch_all(conn)
         .await?;
 
         rows.into_iter().map(Note::try_from).collect()
@@ -192,28 +149,17 @@ mod tests {
     use super::*;
     use crate::{
         domain::TicketKey,
-        store::{TempStore, open_temp_store},
+        store::{open_temp_store, ts},
     };
     use claims::{assert_none, assert_ok, assert_ok_eq, assert_some, assert_some_eq};
-    use rstest::{fixture, rstest};
-
-    #[fixture]
-    async fn db() -> TempStore {
-        open_temp_store().await
-    }
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
 
     fn ticket_thread(key: &str) -> ThreadId {
         ThreadId::for_ticket(&assert_some!(TicketKey::parse(key)))
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn creates_lists_by_thread_and_lists_all_in_chronological_order(#[future] db: TempStore) {
-        let db = db.await;
+    async fn creates_and_lists_notes_in_chronological_order() {
+        let db = open_temp_store().await;
         let thread_a = ticket_thread("OPS-10");
         let thread_b = ThreadId::for_slack_thread("C01TEAM", "1712500000.000100");
 
@@ -255,24 +201,15 @@ mod tests {
         );
 
         assert_ne!(first_a.id, second_a.id);
-        assert_ok_eq!(
-            db.store.list_notes_for_thread(&thread_a).await,
-            vec![first_a.clone(), second_a.clone()]
-        );
-        assert_ok_eq!(
-            db.store.list_notes_for_thread(&thread_b).await,
-            vec![only_b.clone()]
-        );
-        assert_ok_eq!(
-            db.store.list_notes().await,
+        assert_eq!(
+            db.store.saved().await.notes,
             vec![first_a, standalone, only_b, second_a]
         );
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn edits_and_deletes_notes(#[future] db: TempStore) {
-        let db = db.await;
+    async fn edits_and_deletes_notes() {
+        let db = open_temp_store().await;
         let thread = ticket_thread("OPS-42");
 
         let created = assert_ok!(
@@ -289,7 +226,7 @@ mod tests {
             }
         );
 
-        assert_ok_eq!(db.store.list_notes_for_thread(&thread).await, vec![updated]);
+        assert_eq!(db.store.saved().await.notes, vec![updated]);
 
         let missing_id = NoteId("00000000000000000000000000000000".to_owned());
         assert_none!(assert_ok!(db.store.edit_note(&missing_id, "Ignored").await));
@@ -297,6 +234,6 @@ mod tests {
 
         assert_ok_eq!(db.store.delete_note(&created.id).await, true);
         assert_ok_eq!(db.store.delete_note(&created.id).await, false);
-        assert_ok_eq!(db.store.list_notes().await, Vec::new());
+        assert_eq!(db.store.saved().await.notes, Vec::new());
     }
 }

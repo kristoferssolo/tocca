@@ -6,7 +6,7 @@ use crate::{
     },
 };
 use jiff::Timestamp;
-use sqlx::SqliteExecutor;
+use sqlx::SqliteConnection;
 use std::collections::HashMap;
 
 impl Store {
@@ -49,21 +49,9 @@ impl Store {
         Ok(())
     }
 
-    /// Load the latest attempted merge time for each ticket
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or any stored row is malformed.
-    pub async fn load_auto_transitions(&self) -> Result<HashMap<TicketKey, Timestamp>> {
-        Self::load_auto_transitions_with(&self.pool).await
-    }
-
-    pub(super) async fn load_auto_transitions_with<'e, E>(
-        executor: E,
-    ) -> Result<HashMap<TicketKey, Timestamp>>
-    where
-        E: SqliteExecutor<'e>,
-    {
+    pub(super) async fn load_auto_transitions_with(
+        conn: &mut SqliteConnection,
+    ) -> Result<HashMap<TicketKey, Timestamp>> {
         let rows = sqlx::query!(
             r#"
             SELECT
@@ -73,7 +61,7 @@ impl Store {
                 auto_transitions
             "#
         )
-        .fetch_all(executor)
+        .fetch_all(conn)
         .await?;
 
         let mut attempts = HashMap::with_capacity(rows.len());
@@ -92,23 +80,12 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{TempStore, open_temp_store};
+    use crate::store::{open_temp_store, ts};
     use claims::{assert_ok, assert_some};
-    use rstest::{fixture, rstest};
 
-    #[fixture]
-    async fn db() -> TempStore {
-        open_temp_store().await
-    }
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
-
-    #[rstest]
     #[tokio::test]
-    async fn records_replaces_and_loads_attempts(#[future] db: TempStore) {
-        let db = db.await;
+    async fn records_replaces_and_loads_attempts() {
+        let db = open_temp_store().await;
         let tower = assert_some!(TicketKey::parse("OPS-42"));
         let bridge = assert_some!(TicketKey::parse("OPS-7"));
         let later_merge = ts("2026-04-09T08:00:00Z");
@@ -138,7 +115,7 @@ mod tests {
         );
 
         assert_eq!(
-            assert_ok!(db.store.load_auto_transitions().await),
+            db.store.saved().await.auto_transitions,
             HashMap::from([(tower, later_merge), (bridge, ts("2026-04-08T10:00:00Z"))])
         );
     }

@@ -654,7 +654,7 @@ mod tests {
         let thread = only_thread(&setup.service.snapshot());
         assert_eq!(thread.state, ThreadState::Todo);
         assert_eq!(statuses(&thread), [(Turn::New, None), (Turn::New, None)]);
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
 
         setup.refuse.store(false, Ordering::SeqCst);
         let thread = only_thread(&assert_ok!(setup.service.start(&id).await));
@@ -696,13 +696,13 @@ mod tests {
             slack_status(&thread),
             (Turn::Mine, Some(ContextStatus::NeedsReply), false)
         );
-        let marks = assert_ok!(setup.store.load_context_marks().await);
+        let marks = setup.store.saved().await.context_marks;
         assert_eq!(marks.len(), 1);
 
         // The next refresh sees no move and marks nothing again
         let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
         assert_eq!(statuses(&only_thread(&report.snapshot)), statuses(&thread));
-        assert_eq!(assert_ok!(setup.store.load_context_marks().await), marks);
+        assert_eq!(setup.store.saved().await.context_marks, marks);
     }
 
     #[tokio::test]
@@ -723,7 +723,7 @@ mod tests {
         let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(slack_status(&thread), (Turn::New, None, true));
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
     }
 
     #[tokio::test]
@@ -743,7 +743,7 @@ mod tests {
             slack_status(&only_thread(&report.snapshot)),
             (Turn::New, None, true)
         );
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
     }
 
     #[tokio::test]
@@ -760,7 +760,7 @@ mod tests {
             slack_status(&only_thread(&report.snapshot)),
             (Turn::New, None, true)
         );
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
 
         // After Start, only its own marks hold and a new ask still asks
         assert_ok!(setup.service.start(&ThreadId::for_ticket(&key())).await);
@@ -795,7 +795,7 @@ mod tests {
         let thread = only_thread(&report.snapshot);
         assert_eq!(slack_status(&thread), (Turn::New, None, true));
         assert_eq!(thread.state, ThreadState::Todo);
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
     }
 
     #[tokio::test]
@@ -902,7 +902,7 @@ mod tests {
         let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(slack_status(&thread), (Turn::New, None, true));
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
     }
 
     #[tokio::test]
@@ -938,7 +938,7 @@ mod tests {
         let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(statuses(&thread).last().copied(), Some((Turn::New, None)));
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
     }
 
     #[tokio::test]
@@ -956,7 +956,7 @@ mod tests {
             setup.service.set_context_status(&context_key, None).await
         ));
         assert_eq!(statuses(&thread).last().copied(), Some((Turn::Done, None)));
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
 
         let error = assert_err!(
             setup
@@ -1076,7 +1076,7 @@ mod tests {
             let report = assert_ok!(service.refresh_source(Source::Slack).await);
             assert_eq!(statuses(&report.snapshot), expected);
         }
-        let marks = assert_ok!(store.load_context_marks().await);
+        let marks = store.saved().await.context_marks;
         let keys = marks.keys().collect::<Vec<_>>();
         assert_eq!(
             keys,

@@ -372,7 +372,14 @@ mod tests {
                 url: Some("https://github.example.test/acme/api/pull/99".to_owned()),
             }]]
         );
-        assert_some_eq!(assert_ok!(store.shared_pr_at("acme/api", 99).await), now);
+        assert_some_eq!(
+            store
+                .saved()
+                .await
+                .shared_prs
+                .get(&("acme/api".to_owned(), 99)),
+            &now
+        );
     }
 
     #[tokio::test]
@@ -422,11 +429,9 @@ mod tests {
             .map(|post| post.iter().map(|pr| pr.number).collect::<Vec<_>>())
             .collect::<Vec<_>>();
         assert_eq!(posted, [[10, 11]]);
+        let shared = store.saved().await.shared_prs;
         for number in [10, 11] {
-            assert_some_eq!(
-                assert_ok!(store.shared_pr_at("acme/api", number).await),
-                now
-            );
+            assert_some_eq!(shared.get(&("acme/api".to_owned(), number)), &now);
         }
         assert!(
             outcome
@@ -469,6 +474,12 @@ mod tests {
             }
         ));
         assert_eq!(slack_fetches.load(Ordering::SeqCst), 0);
-        assert_none!(assert_ok!(store.shared_pr_at("acme/api", 77).await));
+        assert_none!(
+            store
+                .saved()
+                .await
+                .shared_prs
+                .get(&("acme/api".to_owned(), 77))
+        );
     }
 }

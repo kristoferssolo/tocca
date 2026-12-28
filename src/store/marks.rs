@@ -5,7 +5,7 @@ use crate::{
         time::{format_timestamp, parse_timestamp},
     },
 };
-use sqlx::SqliteExecutor;
+use sqlx::SqliteConnection;
 use std::collections::HashMap;
 
 const MARK_KIND_SNOOZED: &str = "snoozed";
@@ -20,7 +20,7 @@ impl Store {
     /// Returns an error if the database write fails.
     pub async fn set_mark(&self, thread_id: &ThreadId, mark: Mark) -> Result<()> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        Self::clear_wait_with(&mut *tx, thread_id).await?;
+        Self::clear_wait_with(&mut tx, thread_id).await?;
         let thread_id = thread_id.as_str();
         let (kind, timestamp) = encode_mark(mark);
 
@@ -54,7 +54,7 @@ impl Store {
     /// Returns an error if the database delete fails.
     pub async fn clear_mark(&self, thread_id: &ThreadId) -> Result<bool> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let waits = Self::clear_wait_with(&mut *tx, thread_id).await?;
+        let waits = Self::clear_wait_with(&mut tx, thread_id).await?;
         let thread_id = thread_id.as_str();
         let outcome = sqlx::query!(
             r#"
@@ -72,19 +72,9 @@ impl Store {
         Ok(outcome.rows_affected() > 0 || waits > 0)
     }
 
-    /// Load all stored thread marks keyed by [`ThreadId`]
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or a stored mark row is malformed.
-    pub async fn load_marks(&self) -> Result<HashMap<ThreadId, Mark>> {
-        Self::load_marks_with(&self.pool).await
-    }
-
-    pub(super) async fn load_marks_with<'e, E>(executor: E) -> Result<HashMap<ThreadId, Mark>>
-    where
-        E: SqliteExecutor<'e>,
-    {
+    pub(super) async fn load_marks_with(
+        conn: &mut SqliteConnection,
+    ) -> Result<HashMap<ThreadId, Mark>> {
         let rows = sqlx::query!(
             r#"
             SELECT
@@ -95,7 +85,7 @@ impl Store {
                 thread_marks
             "#
         )
-        .fetch_all(executor)
+        .fetch_all(conn)
         .await?;
 
         let mut marks = HashMap::with_capacity(rows.len());
@@ -130,20 +120,10 @@ mod tests {
     use super::*;
     use crate::{
         domain::TicketKey,
-        store::{TempStore, open_temp_store},
+        store::{open_temp_store, ts},
     };
     use claims::{assert_err, assert_ok, assert_ok_eq, assert_some};
-    use jiff::Timestamp;
-    use rstest::{fixture, rstest};
-
-    #[fixture]
-    async fn db() -> TempStore {
-        open_temp_store().await
-    }
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
+    use rstest::rstest;
 
     fn ticket_thread(key: &str) -> ThreadId {
         ThreadId::for_ticket(&assert_some!(TicketKey::parse(key)))
@@ -153,20 +133,21 @@ mod tests {
     #[case::snoozed(Mark::Snoozed { until: ts("2026-04-10T09:00:00Z") })]
     #[case::settled(Mark::Settled { at: ts("2026-04-08T15:30:00.123456789Z") })]
     #[tokio::test]
-    async fn round_trips_marks(#[future] db: TempStore, #[case] mark: Mark) {
-        let db = db.await;
+    async fn round_trips_marks(#[case] mark: Mark) {
+        let db = open_temp_store().await;
         let thread_id = ticket_thread("OPS-101");
 
         assert_ok!(db.store.set_mark(&thread_id, mark).await);
 
-        let marks = assert_ok!(db.store.load_marks().await);
-        assert_eq!(marks, HashMap::from([(thread_id, mark)]));
+        assert_eq!(
+            db.store.saved().await.marks,
+            HashMap::from([(thread_id, mark)])
+        );
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn overwrites_and_clears_marks(#[future] db: TempStore) {
-        let db = db.await;
+    async fn overwrites_and_clears_marks() {
+        let db = open_temp_store().await;
         let first_thread = ticket_thread("OPS-201");
         let second_thread = ThreadId::for_pull_request("acme/api", 17);
 
@@ -181,9 +162,8 @@ mod tests {
         assert_ok!(db.store.set_mark(&second_thread, snoozed).await);
         assert_ok!(db.store.set_mark(&first_thread, settled).await);
 
-        let marks = assert_ok!(db.store.load_marks().await);
         assert_eq!(
-            marks,
+            db.store.saved().await.marks,
             HashMap::from([
                 (first_thread.clone(), settled),
                 (second_thread.clone(), snoozed),
@@ -193,8 +173,10 @@ mod tests {
         assert_ok_eq!(db.store.clear_mark(&first_thread).await, true);
         assert_ok_eq!(db.store.clear_mark(&first_thread).await, false);
 
-        let remaining = assert_ok!(db.store.load_marks().await);
-        assert_eq!(remaining, HashMap::from([(second_thread, snoozed)]));
+        assert_eq!(
+            db.store.saved().await.marks,
+            HashMap::from([(second_thread, snoozed)])
+        );
     }
 
     #[rstest]

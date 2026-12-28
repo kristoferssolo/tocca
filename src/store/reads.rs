@@ -10,16 +10,6 @@ use sqlx::SqliteConnection;
 use std::collections::HashMap;
 
 impl Store {
-    /// Load what the user has read
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or a stored time is malformed.
-    pub async fn load_reads(&self) -> Result<ReadState> {
-        let mut conn = self.pool.acquire().await?;
-        Self::load_reads_with(&mut conn).await
-    }
-
     pub(super) async fn load_reads_with(conn: &mut SqliteConnection) -> Result<ReadState> {
         let since = sqlx::query_scalar!(
             r#"
@@ -154,26 +144,15 @@ impl Store {
 mod tests {
     use crate::{
         domain::{ReadMark, ReadState},
-        store::{TempStore, open_temp_store},
+        store::{open_temp_store, ts},
     };
-    use claims::{assert_ok, assert_ok_eq};
+    use claims::assert_ok;
     use jiff::{SignedDuration, Timestamp};
-    use rstest::{fixture, rstest};
     use std::collections::HashMap;
 
-    #[fixture]
-    async fn db() -> TempStore {
-        open_temp_store().await
-    }
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
-
-    #[rstest]
     #[tokio::test]
-    async fn a_new_store_counts_everything_before_it_as_read(#[future] db: TempStore) {
-        let reads = assert_ok!(db.await.store.load_reads().await);
+    async fn a_new_store_counts_everything_before_it_as_read() {
+        let reads = open_temp_store().await.store.saved().await.reads;
         let age = Timestamp::now().duration_since(reads.since);
         assert!(
             age >= SignedDuration::ZERO && age < SignedDuration::from_mins(1),
@@ -182,10 +161,9 @@ mod tests {
         assert_eq!(reads.contexts, HashMap::new());
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn reads_and_unreads_contexts(#[future] db: TempStore) {
-        let db = db.await;
+    async fn reads_and_unreads_contexts() {
+        let db = open_temp_store().await;
         assert_ok!(db.store.set_read_since(ts("2026-12-14T08:00:00Z")).await);
         let read = ts("2026-12-14T10:00:00.5Z");
         let reads = [
@@ -193,7 +171,7 @@ mod tests {
             ("ticket:OPS-7".to_owned(), read),
         ];
         assert_ok!(db.store.mark_read(&reads).await);
-        let since = assert_ok!(db.store.load_reads().await).since;
+        let since = db.store.saved().await.reads.since;
 
         // Marking unread keeps when it was read, and a context never read
         // starts from `since`
@@ -203,8 +181,8 @@ mod tests {
                 .mark_unread(&["ticket:OPS-7".to_owned(), never_read.clone()], since)
                 .await
         );
-        assert_ok_eq!(
-            db.store.load_reads().await,
+        assert_eq!(
+            db.store.saved().await.reads,
             ReadState {
                 since,
                 contexts: HashMap::from([
@@ -241,7 +219,7 @@ mod tests {
         );
         let later = ts("2026-12-14T11:00:00Z");
         assert_ok!(db.store.mark_read(&[(never_read.clone(), later)]).await);
-        let reads = assert_ok!(db.store.load_reads().await);
+        let reads = db.store.saved().await.reads;
         assert_eq!(
             (
                 reads.contexts.get("ticket:OPS-7").copied(),

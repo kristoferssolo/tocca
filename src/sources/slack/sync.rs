@@ -218,7 +218,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(texts, ["Do you have a minute, @lin?"]);
 
-        let shared = assert_ok!(store.load_shared_prs().await);
+        let shared = store.saved().await.shared_prs;
         assert_eq!(shared.len(), 3);
         for (repo, number) in [
             ("northwind/billing-api", 365),

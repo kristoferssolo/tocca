@@ -216,7 +216,7 @@ mod tests {
         store::{Source, Store},
         sync::{ContextSource, SourceError, SourceFetch},
     };
-    use claims::{assert_none, assert_ok, assert_ok_eq, assert_some};
+    use claims::{assert_none, assert_ok, assert_some};
     use rstest::rstest;
     use std::{
         collections::HashMap,
@@ -301,7 +301,7 @@ mod tests {
         let after_delete = assert_some!(sub.next_change().await);
         assert_eq!(after_delete.revision, 6);
         assert_eq!(after_delete.threads[0].contexts.len(), 1);
-        assert_eq!(assert_ok!(store.list_notes().await), Vec::new());
+        assert_eq!(store.saved().await.notes, Vec::new());
     }
 
     fn message(from_me: bool, at: Timestamp, text: &str) -> Message {
@@ -418,7 +418,7 @@ mod tests {
         assert_none!(thread.contexts[1].manual);
         assert_some!(thread.contexts[1].ask);
         assert_some!(thread.contexts[1].unread);
-        assert!(assert_ok!(store.load_context_marks().await).is_empty());
+        assert!(store.saved().await.context_marks.is_empty());
     }
 
     #[tokio::test]
@@ -433,7 +433,7 @@ mod tests {
 
         let unchanged = assert_ok!(service.refresh().await);
         assert_eq!(unchanged.snapshot.threads[0].state, ThreadState::Waiting);
-        assert_eq!(assert_ok!(store.load_waits().await).len(), 1);
+        assert_eq!(store.saved().await.waits.len(), 1);
 
         messages.lock().expect("lock").push(message(
             false,
@@ -444,7 +444,7 @@ mod tests {
         let thread = &replied.snapshot.threads[0];
         assert_eq!(thread.state, ThreadState::Inbox);
         assert_eq!(thread.waiting, None);
-        assert_ok_eq!(store.load_waits().await, HashMap::new());
+        assert_eq!(store.saved().await.waits, HashMap::new());
     }
 
     #[tokio::test]
@@ -488,14 +488,14 @@ mod tests {
         assert_ok!(service.wait(&thread_id, None).await);
         let snoozed = assert_ok!(service.snooze(&thread_id, until).await);
         assert_eq!(snoozed.threads[0].state, ThreadState::Snoozed { until });
-        assert_ok_eq!(store.load_waits().await, HashMap::new());
+        assert_eq!(store.saved().await.waits, HashMap::new());
 
         let waited = assert_ok!(service.wait(&thread_id, None).await);
         assert_eq!(waited.threads[0].state, ThreadState::Waiting);
-        assert_ok_eq!(store.load_marks().await, HashMap::new());
+        assert_eq!(store.saved().await.marks, HashMap::new());
 
         let resumed = assert_ok!(service.clear_mark(&thread_id).await);
         assert_eq!(resumed.threads[0].state, ThreadState::Inbox);
-        assert_ok_eq!(store.load_waits().await, HashMap::new());
+        assert_eq!(store.saved().await.waits, HashMap::new());
     }
 }
