@@ -11,7 +11,7 @@ use crate::{
         send_eval,
         shortcuts::keymap::Command,
         sidebars::{
-            Fold, Panel, use_panel_shown,
+            Fold, Panel, UnreadMark, use_panel_shown,
             work::{Moves, Shelves},
         },
         view::{self, Section},
@@ -351,10 +351,7 @@ fn PinItem(thread: Arc<Thread>) -> Element {
                         span { class: "nav-pin-key", "{key}" }
                     }
                     span { class: "nav-pin-title",
-                        if unread {
-                            span { class: "new-dot", "aria-hidden": "true" }
-                            span { class: "sr-only", "Unread: " }
-                        }
+                        UnreadMark { unread }
                         "{thread.title}"
                     }
                 }

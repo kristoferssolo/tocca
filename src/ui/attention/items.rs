@@ -3,10 +3,7 @@
 
 use crate::{
     domain::{Thread, ThreadId, ThreadState},
-    ui::{
-        attention::requests::Request,
-        view::{self, ContextIcon},
-    },
+    ui::{attention::requests::Request, view},
 };
 use jiff::Timestamp;
 use std::{cmp::Reverse, collections::HashMap, sync::Arc};
@@ -28,24 +25,6 @@ impl Item {
             .first()
             .map_or(self.thread.updated_at, |step| step.at)
     }
-
-    /// The source of its first step, else the item's first source
-    #[must_use]
-    pub fn icon(&self) -> Option<ContextIcon> {
-        self.steps
-            .first()
-            .map(|step| step.icon)
-            .or_else(|| thread_icon(&self.thread))
-    }
-}
-
-/// The icon of an item's first source
-#[must_use]
-pub fn thread_icon(thread: &Thread) -> Option<ContextIcon> {
-    thread
-        .contexts
-        .first()
-        .map(|entry| ContextIcon::for_context(&entry.context))
 }
 
 /// The items of `threads` that are the user's move, with `requests` as their

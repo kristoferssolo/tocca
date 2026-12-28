@@ -8,7 +8,7 @@ use crate::{
         icons::{Glyph, Icon},
         navigator::{self, Blocker, Details, Entry, Fact, Opens, RailView, Side, Tone},
         outline::PinButton,
-        sidebars::Panel,
+        sidebars::{Panel, UnreadMark},
         time,
         view::{self, ContextIcon},
     },
@@ -146,10 +146,7 @@ fn EntryButton(entry: Entry, current: bool, age: Option<String>) -> Element {
             }
             span { class: "rail-entry-text",
                 b {
-                    if unread {
-                        span { class: "new-dot", "aria-hidden": "true" }
-                        span { class: "sr-only", "Unread: " }
-                    }
+                    UnreadMark { unread }
                     "{title}"
                 }
                 if !detail.is_empty() {

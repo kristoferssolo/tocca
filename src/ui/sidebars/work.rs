@@ -6,7 +6,7 @@ use crate::{
     ui::{
         AppState,
         attention::{
-            items::{Item, thread_icon},
+            items::Item,
             requests::{Kind, Request},
             selection::{row_id, step_id},
         },
@@ -14,7 +14,7 @@ use crate::{
         navigator::SETTLED_PAGE,
         outline::is_marked,
         shortcuts::keymap::Command,
-        sidebars::Fold,
+        sidebars::{Fold, UnreadMark},
         snooze::{MenuKind, SnoozeMenu},
         time,
         view::{self, ContextIcon, Shelf},
@@ -97,13 +97,24 @@ pub(super) fn Shelves() -> Element {
     }
 }
 
-/// The glyph and color that say what a step is about
-const fn step_mark(kind: &Kind, icon: ContextIcon) -> (&'static str, Option<Glyph>) {
-    match kind {
-        Kind::FixChecks => ("text-pr-closed", Some(Glyph::CircleX)),
-        Kind::FollowUp => ("text-blue", Some(Glyph::Bell)),
-        _ => (icon.app_class(), None),
+/// The color and glyph that say what a step is about
+fn step_mark(step: &Request) -> (&'static str, Glyph) {
+    match step.kind {
+        Kind::FixChecks => ("text-pr-closed", Glyph::CircleX),
+        Kind::FollowUp => ("text-blue", Glyph::Bell),
+        _ => (step.icon.app_class(), step.icon.into()),
     }
+}
+
+/// The color and glyph of an item's first source
+fn thread_mark(thread: &Thread) -> (&'static str, Glyph) {
+    thread
+        .contexts
+        .first()
+        .map_or(("text-muted", Glyph::List), |entry| {
+            let icon = ContextIcon::for_context(&entry.context);
+            (icon.app_class(), icon.into())
+        })
 }
 
 /// An item that is the user's move: its title, and how many steps it asks
@@ -115,17 +126,10 @@ fn MoveRow(item: Item, age: String) -> Element {
     let shown = use_shown(&id);
     let selected = use_memo(move || state.attention.selected_request().map(|step| step.id))();
     let current = selected.filter(|_| shown);
-    let (tint, glyph) = item.steps.first().map_or_else(
-        || {
-            item.icon().map_or(("text-muted", Glyph::List), |icon| {
-                (icon.app_class(), icon.into())
-            })
-        },
-        |step| {
-            let (tint, glyph) = step_mark(&step.kind, step.icon);
-            (tint, glyph.unwrap_or_else(|| step.icon.into()))
-        },
-    );
+    let (tint, glyph) = item
+        .steps
+        .first()
+        .map_or_else(|| thread_mark(&item.thread), step_mark);
     let aside = match item.steps.len() {
         0 | 1 => age,
         count => format!("{count} steps"),
@@ -211,10 +215,7 @@ fn StepRow(step: Request, shown: bool, current: bool, age: String) -> Element {
                 state.open_menu(at.x, at.y, view::readable_keys(&thread, [context]), unread);
             },
             span { class: "min-w-0 flex-1 truncate",
-                if unread {
-                    span { class: "new-dot", "aria-hidden": "true" }
-                    span { class: "sr-only", "Unread: " }
-                }
+                UnreadMark { unread }
                 "{label}"
                 if let Some(place) = place {
                     span { class: "side-place", " {place}" }
@@ -284,10 +285,7 @@ fn RowBar(
                     Icon { glyph }
                 }
                 span { class: "min-w-0 flex-1 truncate",
-                    if unread {
-                        span { class: "new-dot", "aria-hidden": "true" }
-                        span { class: "sr-only", "Unread: " }
-                    }
+                    UnreadMark { unread }
                     "{thread.title}"
                 }
                 span { class: "side-aside", "{aside}" }
@@ -417,9 +415,7 @@ fn shelf_aside(thread: &Thread, shelf: Shelf, now: Timestamp, zone: &TimeZone) -
 #[component]
 fn ShelfRow(thread: Arc<Thread>, unfolded: bool, aside: String) -> Element {
     let shown = use_shown(&thread.id);
-    let (tint, glyph) = thread_icon(&thread).map_or(("text-muted", Glyph::List), |icon| {
-        (icon.app_class(), icon.into())
-    });
+    let (tint, glyph) = thread_mark(&thread);
     rsx! {
         li {
             class: "side-item",

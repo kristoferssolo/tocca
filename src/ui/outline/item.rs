@@ -12,6 +12,7 @@ use crate::{
             tabs::{TabButton, TabDrag, tab_id},
         },
         shortcuts::keymap::Command,
+        sidebars::UnreadMark,
         snooze::{MenuKind, SnoozeMenu},
         time,
         view::{self, StartKind, Tab},
@@ -72,10 +73,7 @@ pub(super) fn WorkItem(thread: Arc<Thread>, reviews: bool, source_in_header: boo
                     span {
                         class: "work-title",
                         class: if unread { "work-title-unread" },
-                        if unread {
-                            span { class: "new-dot", "aria-hidden": "true" }
-                            span { class: "sr-only", "Unread: " }
-                        }
+                        UnreadMark { unread }
                         "{title}"
                     }
                     if reading.is_none() {
