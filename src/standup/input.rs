@@ -2,14 +2,14 @@ use crate::{
     domain::{Context, Thread, ThreadState, Turn},
     standup::{
         context::{MyWork, Scope, blocker_detail, blocking_detail, my_work},
-        references::{Redactor, ThreadReference, ticket_projects},
+        references::{redact, ticket_projects},
         reported::Reported,
         window::MeetingWindow,
     },
 };
 use jiff::Timestamp;
 use serde::Serialize;
-use std::borrow::Borrow;
+use std::{borrow::Borrow, collections::BTreeSet};
 
 /// Evidence for one reported thread, with source references removed
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -34,30 +34,12 @@ pub struct StandupFacts {
     pub blockers: Vec<Fact>,
 }
 
-/// Redacted facts for drafting, alongside the original source references for the UI
+/// Redacted facts for drafting and what they report as done
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StandupInput {
-    facts: StandupFacts,
-    references: Vec<ThreadReference>,
-    reports: Reported,
-}
-
-impl StandupInput {
-    #[must_use]
-    pub const fn facts(&self) -> &StandupFacts {
-        &self.facts
-    }
-
-    #[must_use]
-    pub fn references(&self) -> &[ThreadReference] {
-        &self.references
-    }
-
+    pub facts: StandupFacts,
     /// What the facts report as done, for later standups to leave out
-    #[must_use]
-    pub const fn reports(&self) -> &Reported {
-        &self.reports
-    }
+    pub reports: Reported,
 }
 
 /// Summarize the current threads and the work finished in the reporting window.
@@ -80,10 +62,7 @@ pub fn build_input(
     let mut input = StandupInput::default();
     let mut talk = Vec::new();
     for thread in sorted {
-        let mut redactor = Redactor::new(thread, &projects);
-        if add_thread(&mut input, &mut talk, thread, &scope, window, &mut redactor) {
-            input.references.push(redactor.finish(thread));
-        }
+        add_thread(&mut input, &mut talk, thread, &scope, window, &projects);
     }
     input.facts.settled.append(&mut talk);
     input
@@ -97,25 +76,24 @@ fn add_thread(
     thread: &Thread,
     scope: &Scope<'_>,
     window: &MeetingWindow,
-    redactor: &mut Redactor<'_>,
-) -> bool {
+    projects: &BTreeSet<&str>,
+) {
     if matches!(thread.state, ThreadState::Snoozed { .. }) {
-        return false;
+        return;
     }
     let finished = scope.finished(thread);
-    let has_finished = !finished.is_empty();
-    if has_finished {
+    if !finished.is_empty() {
         let (outcomes, said): (Vec<_>, Vec<_>) =
             finished.iter().partition(|finished| finished.outcome);
-        let mut details = redacted_details(outcomes.iter().map(|done| &done.detail), redactor);
+        let mut details = redacted_details(outcomes.iter().map(|done| &done.detail), projects);
         details.extend(redacted_details(
             said.iter().map(|said| &said.detail),
-            redactor,
+            projects,
         ));
         let fact = Fact {
-            title: redactor.text(&thread.title),
+            title: redact(&thread.title, projects),
             details,
-            notes: redacted_notes(thread, window.recent_end, redactor),
+            notes: redacted_notes(thread, window.recent_end, projects),
         };
         if outcomes.is_empty() {
             talk.push(fact);
@@ -127,18 +105,18 @@ fn add_thread(
             input.reports.extend(finished.covers);
         }
     }
-    let is_open = !matches!(thread.state, ThreadState::Settled { .. });
     // Both run, as merged work can still have open parts
-    let has_open = is_open && add_open_work(&mut input.facts, thread, window.now, redactor);
-    has_finished || has_open
+    if !matches!(thread.state, ThreadState::Settled { .. }) {
+        add_open_work(&mut input.facts, thread, window.now, projects);
+    }
 }
 
 fn add_open_work(
     facts: &mut StandupFacts,
     thread: &Thread,
     now: Timestamp,
-    redactor: &mut Redactor<'_>,
-) -> bool {
+    projects: &BTreeSet<&str>,
+) {
     let mut in_progress = Vec::new();
     let mut up_next = Vec::new();
     let mut blockers = thread
@@ -161,63 +139,40 @@ fn add_open_work(
             blockers.extend(ticket.unresolved_blockers().map(blocking_detail));
         }
     }
-    let reported = !in_progress.is_empty() || !up_next.is_empty() || !blockers.is_empty();
-    if !reported {
-        return false;
+    if in_progress.is_empty() && up_next.is_empty() && blockers.is_empty() {
+        return;
     }
-    let title = redactor.text(&thread.title);
-    let notes = redacted_notes(thread, now, redactor);
-    if blockers.is_empty() {
-        if !in_progress.is_empty() {
-            facts.in_progress.push(Fact {
-                title,
-                details: redacted_details(&in_progress, redactor),
-                notes,
-            });
-        } else if !up_next.is_empty() {
-            facts.up_next.push(Fact {
-                title,
-                details: redacted_details(&up_next, redactor),
-                notes,
-            });
-        }
-    } else {
-        if !in_progress.is_empty() {
-            facts.in_progress.push(Fact {
-                title: title.clone(),
-                details: redacted_details(&in_progress, redactor),
-                notes: notes.clone(),
-            });
-        } else if !up_next.is_empty() {
-            facts.up_next.push(Fact {
-                title: title.clone(),
-                details: redacted_details(&up_next, redactor),
-                notes: notes.clone(),
-            });
-        }
-        facts.blockers.push(Fact {
-            title,
-            details: redacted_details(&blockers, redactor),
-            notes,
-        });
+    let title = redact(&thread.title, projects);
+    let notes = redacted_notes(thread, now, projects);
+    let fact = |details: &[String]| Fact {
+        title: title.clone(),
+        details: redacted_details(details, projects),
+        notes: notes.clone(),
+    };
+    if !in_progress.is_empty() {
+        facts.in_progress.push(fact(&in_progress));
+    } else if !up_next.is_empty() {
+        facts.up_next.push(fact(&up_next));
     }
-    true
+    if !blockers.is_empty() {
+        facts.blockers.push(fact(&blockers));
+    }
 }
 
 fn redacted_details<'a>(
     details: impl IntoIterator<Item = &'a String>,
-    redactor: &mut Redactor<'_>,
+    projects: &BTreeSet<&str>,
 ) -> Vec<String> {
     let mut out = details
         .into_iter()
-        .map(|detail| redactor.text(detail))
+        .map(|detail| redact(detail, projects))
         .collect::<Vec<_>>();
     out.sort_unstable();
     out.dedup();
     out
 }
 
-fn redacted_notes(thread: &Thread, end: Timestamp, redactor: &mut Redactor<'_>) -> Vec<String> {
+fn redacted_notes(thread: &Thread, end: Timestamp, projects: &BTreeSet<&str>) -> Vec<String> {
     let mut notes = thread
         .contexts
         .iter()
@@ -229,7 +184,7 @@ fn redacted_notes(thread: &Thread, end: Timestamp, redactor: &mut Redactor<'_>) 
     notes.sort_unstable_by_key(|note| (note.created_at, &note.id));
     notes
         .into_iter()
-        .map(|note| redactor.text(&note.text))
+        .map(|note| redact(&note.text, projects))
         .filter(|text| !text.is_empty())
         .collect()
 }
@@ -244,7 +199,7 @@ mod tests {
             ReviewDecision, StatusCategory, ThreadContext, ThreadId, TicketKey, Waiting,
         },
         fixtures::builders,
-        standup::{RULES, SourceReference, render_prompt},
+        standup::{RULES, render_prompt},
     };
     use claims::{assert_ok, assert_some};
     use rstest::{fixture, rstest};
@@ -330,7 +285,7 @@ mod tests {
         context.turn = turn;
         thread.state = state;
         let input = build_input(&[thread], &window, &Reported::default());
-        let facts = input.facts();
+        let facts = &input.facts;
         assert_eq!(
             [
                 facts.settled.len(),
@@ -360,7 +315,7 @@ mod tests {
             )),
         )];
         let input = build_input(&[thread], &window, &Reported::default());
-        let facts = input.facts();
+        let facts = &input.facts;
         assert_eq!(facts.in_progress.len(), 1);
         assert_eq!(
             assert_some!(facts.blockers.first()).details,
@@ -389,7 +344,7 @@ mod tests {
             build_input(&[thread, earlier], &window, &Reported::default())
         );
         assert_eq!(
-            assert_some!(ordered.facts().in_progress.first()).title,
+            assert_some!(ordered.facts.in_progress.first()).title,
             "Check import errors",
         );
     }
@@ -420,7 +375,7 @@ mod tests {
             .contexts
             .push(pull_request(&thread, PrState::Open, Turn::Theirs));
         let input = build_input(&[thread], &window, &Reported::default());
-        let facts = input.facts();
+        let facts = &input.facts;
         assert_eq!(facts.in_progress.len(), 1);
         assert_eq!(
             assert_some!(facts.blockers.first()).details,
@@ -468,7 +423,7 @@ mod tests {
             number: 42,
         }];
         let input = build_input(&[thread], &window, &Reported::default());
-        let facts = input.facts();
+        let facts = &input.facts;
         assert_eq!(
             assert_some!(facts.in_progress.first()).details,
             [format!(
@@ -491,7 +446,7 @@ mod tests {
             .push(pull_request(&thread, PrState::Open, Turn::Theirs));
         let input = build_input(&[thread], &window, &Reported::default());
         assert_eq!(
-            assert_some!(input.facts().blockers.first()).details,
+            assert_some!(input.facts.blockers.first()).details,
             ["My pull request is pending review: Avoid retrying after validation errors"],
         );
     }
@@ -529,7 +484,7 @@ mod tests {
         });
         let input = build_input(&[thread], &window, &Reported::default());
         assert_eq!(
-            assert_some!(input.facts().blockers.first()).details,
+            assert_some!(input.facts.blockers.first()).details,
             expected
         );
     }
@@ -547,16 +502,9 @@ mod tests {
         };
         let input = build_input(&[thread], &window, &Reported::default());
         assert_eq!(
-            assert_some!(input.facts().settled.first()).details,
+            assert_some!(input.facts.settled.first()).details,
             ["My pull request was merged: Avoid retrying after validation errors"],
         );
-        assert!(assert_some!(input.references().first()).sources.contains(
-            &SourceReference::PullRequest {
-                repo: "studio/app".to_owned(),
-                number: 42,
-                url: "https://github.example.test/studio/app/pull/42".to_owned(),
-            },
-        ));
     }
 
     fn my_slack_reply(channel: &str, text: &str, at: Timestamp) -> ThreadContext {
@@ -592,7 +540,7 @@ mod tests {
         let input = build_input(&[chat, merged], &window, &Reported::default());
         assert_eq!(
             input
-                .facts()
+                .facts
                 .settled
                 .iter()
                 .map(|fact| fact.details.as_slice())
@@ -618,10 +566,10 @@ mod tests {
         };
         let first = build_input(slice::from_ref(&thread), &window, &Reported::default());
         assert_eq!(
-            first.reports().iter().collect::<Vec<_>>(),
+            first.reports.iter().collect::<Vec<_>>(),
             ["pr:studio/app#42 merged", "ticket:APP-8 done"],
         );
-        let repeated = build_input(slice::from_ref(&thread), &window, first.reports());
+        let repeated = build_input(slice::from_ref(&thread), &window, &first.reports);
         assert_eq!(repeated, StandupInput::default());
 
         let mut follow_up = pull_request(&thread, PrState::Merged, Turn::Done);
@@ -630,9 +578,9 @@ mod tests {
             "Log each retry".clone_into(&mut pr.title);
         }
         thread.contexts.push(follow_up);
-        let next = build_input(&[thread], &window, first.reports());
+        let next = build_input(&[thread], &window, &first.reports);
         assert_eq!(
-            assert_some!(next.facts().settled.first()).details,
+            assert_some!(next.facts.settled.first()).details,
             ["My pull request was merged: Log each retry"],
         );
     }
@@ -646,13 +594,12 @@ mod tests {
             .contexts
             .push(pull_request(&thread, PrState::Merged, Turn::Done));
         let input = build_input(&[thread], &window, &Reported::default());
-        let facts = input.facts();
+        let facts = &input.facts;
         assert_eq!(
             assert_some!(facts.settled.first()).details,
             ["My pull request was merged: Avoid retrying after validation errors"],
         );
         assert_eq!(facts.in_progress.len(), 1);
-        assert_eq!(input.references().len(), 1);
     }
 
     #[rstest]
@@ -679,18 +626,5 @@ mod tests {
             assert_ok!(render_prompt("Keep it short.\n", &input)),
             format!("Keep it short.\n\n{RULES}\n{data}"),
         );
-        let references = assert_some!(input.references().first());
-        assert_eq!(references.thread_id, thread.id);
-        for source in [
-            SourceReference::Ticket {
-                key: assert_some!(TicketKey::parse("APP-8")),
-                url: "https://jira.example.test/browse/APP-8".to_owned(),
-            },
-            SourceReference::Mention("app-8".to_owned()),
-            SourceReference::Mention("PR #42".to_owned()),
-            SourceReference::Url("https://example.test/secret".to_owned()),
-        ] {
-            assert!(references.sources.contains(&source));
-        }
     }
 }

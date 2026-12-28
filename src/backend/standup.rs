@@ -245,7 +245,7 @@ where
             raw: error.raw,
         },
     };
-    Ok((draft, input.reports().clone()))
+    Ok((draft, input.reports))
 }
 
 #[cfg(test)]
