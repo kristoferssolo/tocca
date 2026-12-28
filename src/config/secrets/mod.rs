@@ -1,5 +1,7 @@
 #[cfg(unix)]
 use rpassword::{Config, ConfigBuilder, prompt_password_with_config};
+#[cfg(test)]
+use std::{cell::RefCell, collections::HashMap};
 use std::{ffi::OsString, fmt, io, str::FromStr};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -317,30 +319,32 @@ fn read_and_store(
 }
 
 #[cfg(test)]
+#[derive(Default)]
+pub struct MemoryStore(RefCell<HashMap<TokenKind, SecretToken>>);
+
+#[cfg(test)]
+impl SecretStore for MemoryStore {
+    fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
+        let entries = self.0.borrow();
+        let token = entries.get(&kind).ok_or(SecretError::Missing { kind })?;
+        SecretToken::new(kind, token.expose_secret().to_owned())
+    }
+
+    fn write(&self, token: &SecretToken) -> Result<(), SecretError> {
+        let copy = SecretToken::new(token.kind(), token.expose_secret().to_owned())?;
+        self.0.borrow_mut().insert(token.kind(), copy);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use claims::{assert_err, assert_ok};
     use rstest::{fixture, rstest};
+    use std::assert_matches;
     #[cfg(unix)]
     use std::os::unix::ffi::OsStringExt;
-    use std::{assert_matches, cell::RefCell, collections::HashMap};
-
-    #[derive(Default)]
-    struct MemoryStore(RefCell<HashMap<TokenKind, SecretToken>>);
-
-    impl SecretStore for MemoryStore {
-        fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
-            let entries = self.0.borrow();
-            let token = entries.get(&kind).ok_or(SecretError::Missing { kind })?;
-            SecretToken::new(kind, token.expose_secret().to_owned())
-        }
-
-        fn write(&self, token: &SecretToken) -> Result<(), SecretError> {
-            let copy = SecretToken::new(token.kind(), token.expose_secret().to_owned())?;
-            self.0.borrow_mut().insert(token.kind(), copy);
-            Ok(())
-        }
-    }
 
     #[fixture]
     fn store() -> MemoryStore {

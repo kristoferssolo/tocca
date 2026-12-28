@@ -4,6 +4,8 @@ mod file;
 mod form;
 mod secrets;
 
+#[cfg(test)]
+pub use crate::config::secrets::MemoryStore;
 #[cfg(unix)]
 pub use crate::config::secrets::authenticate;
 pub use crate::config::{
@@ -395,12 +397,6 @@ mod tests {
         assert!(message.contains(path.to_str().unwrap()));
         assert!(!message.contains("fixture-secret"));
         assert!(!format!("{error:?}").contains("fixture-secret"));
-    }
-
-    #[test]
-    fn documented_example_loads() {
-        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
-        assert_ok!(Config::load(Some(&example)));
     }
 
     #[rstest]

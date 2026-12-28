@@ -362,30 +362,17 @@ pub(super) fn shared_http_client() -> Result<Client, reqwest::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{bench, store::Source};
+    use crate::{bench, config::MemoryStore, store::Source};
     use claims::{assert_err, assert_ok, assert_some};
     use reqwest::Url;
     use rstest::{fixture, rstest};
     use serde_json::json;
-    use std::{assert_matches, collections::HashMap, fs, time::Instant};
+    use std::{assert_matches, fs, time::Instant};
     use tempfile::{TempDir, tempdir};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{header, method, path},
     };
-
-    struct MemorySecrets(HashMap<TokenKind, &'static str>);
-
-    impl SecretStore for MemorySecrets {
-        fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
-            let value = self.0.get(&kind).ok_or(SecretError::Missing { kind })?;
-            SecretToken::new(kind, (*value).to_owned())
-        }
-
-        fn write(&self, _token: &SecretToken) -> Result<(), SecretError> {
-            Ok(())
-        }
-    }
 
     #[fixture]
     fn temp() -> TempDir {
@@ -400,8 +387,13 @@ mod tests {
         config
     }
 
-    fn secrets(tokens: &[(TokenKind, &'static str)]) -> MemorySecrets {
-        MemorySecrets(tokens.iter().copied().collect())
+    fn secrets(tokens: &[(TokenKind, &str)]) -> MemoryStore {
+        let store = MemoryStore::default();
+        for &(kind, value) in tokens {
+            let token = assert_ok!(SecretToken::new(kind, value.to_owned()));
+            assert_ok!(store.write(&token));
+        }
+        store
     }
 
     fn live(backend: Backend) -> Live {

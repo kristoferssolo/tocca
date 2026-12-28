@@ -276,20 +276,6 @@ esac
     }
 
     #[rstest]
-    fn a_written_token_reads_back_byte_for_byte(dir: TempDir) {
-        let store = install(dir.path(), FAKE);
-        let value = "xoxp-1-2-3-fixture";
-        assert_ok!(store.write(&token(TokenKind::Slack, value)));
-
-        let item = assert_ok!(fs::read(dir.path().join("item-slack")));
-        assert_eq!(item, value.as_bytes());
-        assert_eq!(
-            assert_ok!(store.read(TokenKind::Slack)).expose_secret(),
-            value
-        );
-    }
-
-    #[rstest]
     fn the_token_goes_through_stdin_with_matching_attributes(dir: TempDir) {
         assert_ok!(install(dir.path(), FAKE).write(&token(TokenKind::GitHub, "gho_secret")));
 
@@ -297,6 +283,10 @@ esac
             log(dir.path(), "args.log"),
             "store --label=tocca github token application tocca service tocca account github\n\
              lookup application tocca service tocca account github\n"
+        );
+        assert_eq!(
+            assert_ok!(fs::read(dir.path().join("item-github"))),
+            b"gho_secret"
         );
         assert_eq!(log(dir.path(), "locale.log"), "C\nC\n");
     }

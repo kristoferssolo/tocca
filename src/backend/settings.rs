@@ -373,11 +373,12 @@ async fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::MemoryStore;
     use claims::{assert_err, assert_ok};
     use reqwest::Url;
     use rstest::{fixture, rstest};
     use serde_json::json;
-    use std::{assert_matches, cell::RefCell, collections::HashMap, fs};
+    use std::{assert_matches, fs};
     use tempfile::TempDir;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
@@ -398,23 +399,6 @@ login = \"example-reader\"
 user_id = \"U9876543210\"
 review_channel_id = \"C0123456789\"
 ";
-
-    #[derive(Default)]
-    struct MemoryStore(RefCell<HashMap<TokenKind, String>>);
-
-    impl SecretStore for MemoryStore {
-        fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
-            let value = self.0.borrow().get(&kind).cloned();
-            SecretToken::new(kind, value.ok_or(SecretError::Missing { kind })?)
-        }
-
-        fn write(&self, token: &SecretToken) -> Result<(), SecretError> {
-            self.0
-                .borrow_mut()
-                .insert(token.kind(), token.expose_secret().to_owned());
-            Ok(())
-        }
-    }
 
     #[fixture]
     fn dir() -> TempDir {
