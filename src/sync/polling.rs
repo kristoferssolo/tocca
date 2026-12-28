@@ -17,23 +17,15 @@ use tokio::{
 /// to wait for the task to finish cleanly.
 #[derive(Debug)]
 pub struct PollHandle {
-    shutdown: watch::Sender<bool>,
-    task: Option<JoinHandle<()>>,
+    shutdown: watch::Sender<()>,
+    task: JoinHandle<()>,
 }
 
 impl PollHandle {
     /// Stop the background poller and await its clean shutdown
-    pub async fn stop(mut self) {
-        let _ = self.shutdown.send(true);
-        if let Some(task) = self.task.take() {
-            let _ = task.await;
-        }
-    }
-}
-
-impl Drop for PollHandle {
-    fn drop(&mut self) {
-        let _ = self.shutdown.send(true);
+    pub async fn stop(self) {
+        drop(self.shutdown);
+        let _ = self.task.await;
     }
 }
 
@@ -80,12 +72,11 @@ impl SyncService {
     /// [`PollHandle::stop`].
     #[must_use]
     pub fn start_polling(&self, interval: Duration) -> PollHandle {
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (shutdown_tx, shutdown_rx) = watch::channel(());
         let service = self.clone();
-        let task = spawn(run_poll_loop(service, interval, shutdown_rx));
         PollHandle {
             shutdown: shutdown_tx,
-            task: Some(task),
+            task: spawn(run_poll_loop(service, interval, shutdown_rx)),
         }
     }
 }
@@ -93,7 +84,7 @@ impl SyncService {
 async fn run_poll_loop(
     service: SyncService,
     interval: Duration,
-    mut shutdown_rx: watch::Receiver<bool>,
+    mut shutdown_rx: watch::Receiver<()>,
 ) {
     let started = Instant::now();
     let mut schedules = service
@@ -112,11 +103,6 @@ async fn run_poll_loop(
 
     if schedules.is_empty() {
         info!("No source is set up; nothing to poll");
-        while !*shutdown_rx.borrow() {
-            if shutdown_rx.changed().await.is_err() {
-                break;
-            }
-        }
         return;
     }
     info!(
@@ -125,11 +111,7 @@ async fn run_poll_loop(
         "Polling started"
     );
 
-    loop {
-        if *shutdown_rx.borrow() {
-            break;
-        }
-
+    while shutdown_rx.has_changed().is_ok() {
         let Some(earliest) = schedules.values().map(|schedule| schedule.next_due).min() else {
             break;
         };
@@ -139,11 +121,7 @@ async fn run_poll_loop(
             let wait = earliest.saturating_duration_since(now);
             tokio::select! {
                 () = time::sleep(wait) => {}
-                changed = shutdown_rx.changed() => {
-                    if changed.is_err() || *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
+                _ = shutdown_rx.changed() => {}
             }
             continue;
         }
