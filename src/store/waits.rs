@@ -57,58 +57,36 @@ impl Store {
         Ok(())
     }
 
-    /// Clear each lapsed [`Wait`], given by its thread and when it was set,
-    /// returning how many existed. A wait set again since stays.
+    /// Clear each lapsed [`Wait`], given by its thread and when it was set.
+    /// A wait set again since stays.
     ///
     /// # Errors
     ///
     /// Returns an error if a database delete or the transaction fails.
-    pub async fn clear_lapsed_waits(&self, lapsed: &[(ThreadId, Timestamp)]) -> Result<u64> {
-        match lapsed {
-            [] => Ok(0),
-            [(thread_id, waited_at)] => {
-                let thread_id = thread_id.as_str();
-                let waited_at = format_timestamp(*waited_at);
-                let outcome = sqlx::query!(
-                    r#"
-                    DELETE FROM
-                        thread_waits
-                    WHERE
-                        thread_id = ?1
-                        AND waited_at = ?2
-                    "#,
-                    thread_id,
-                    waited_at,
-                )
-                .execute(&self.pool)
-                .await?;
-                Ok(outcome.rows_affected())
-            }
-            _ => {
-                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-                let mut removed: u64 = 0;
-                for (thread_id, waited_at) in lapsed {
-                    let thread_id = thread_id.as_str();
-                    let waited_at = format_timestamp(*waited_at);
-                    let outcome = sqlx::query!(
-                        r#"
-                        DELETE FROM
-                            thread_waits
-                        WHERE
-                            thread_id = ?1
-                            AND waited_at = ?2
-                        "#,
-                        thread_id,
-                        waited_at,
-                    )
-                    .execute(&mut *tx)
-                    .await?;
-                    removed = removed.saturating_add(outcome.rows_affected());
-                }
-                tx.commit().await?;
-                Ok(removed)
-            }
+    pub async fn clear_lapsed_waits(&self, lapsed: &[(ThreadId, Timestamp)]) -> Result<()> {
+        if lapsed.is_empty() {
+            return Ok(());
         }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for (thread_id, waited_at) in lapsed {
+            let thread_id = thread_id.as_str();
+            let waited_at = format_timestamp(*waited_at);
+            sqlx::query!(
+                r#"
+                DELETE FROM
+                    thread_waits
+                WHERE
+                    thread_id = ?1
+                    AND waited_at = ?2
+                "#,
+                thread_id,
+                waited_at,
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     pub(super) async fn clear_wait_with<'e, E>(executor: E, thread_id: &ThreadId) -> Result<u64>
@@ -269,11 +247,10 @@ mod tests {
         assert_ok!(db.store.set_wait(&again, &renewed).await);
 
         let old_at = wait(None).at;
-        assert_ok_eq!(
+        assert_ok!(
             db.store
                 .clear_lapsed_waits(&[(lapsed, old_at), (again.clone(), old_at)])
-                .await,
-            1
+                .await
         );
         assert_ok_eq!(
             db.store.load_waits().await,

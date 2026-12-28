@@ -47,15 +47,10 @@ pub enum SourceSyncWrite<'a> {
     Failed { source: Source, error: &'a str },
 }
 
-enum ContextsWrite {
-    Unchanged,
-    Replace(Vec<SerializedContext>),
-}
-
 enum PreparedWrite<'a> {
     Succeeded {
         source_name: &'static str,
-        contexts: ContextsWrite,
+        contexts: Option<Vec<SerializedContext>>,
         shared_json: Option<String>,
         stored_at: String,
     },
@@ -183,10 +178,9 @@ impl Store {
                     shared_prs,
                     synced_at,
                 } => {
-                    let contexts = match contexts {
-                        Some(slice) => ContextsWrite::Replace(serialize_snapshot(source, slice)?),
-                        None => ContextsWrite::Unchanged,
-                    };
+                    let contexts = contexts
+                        .map(|slice| serialize_snapshot(source, slice))
+                        .transpose()?;
                     let shared_json = serialize_shared_prs(shared_prs)?;
                     prepared.push(PreparedWrite::Succeeded {
                         source_name: source.as_str(),
@@ -210,7 +204,7 @@ impl Store {
                     shared_json,
                     stored_at,
                 } => {
-                    if let ContextsWrite::Replace(rows) = contexts {
+                    if let Some(rows) = contexts {
                         replace_contexts_in_tx(&mut tx, source_name, &rows).await?;
                     }
                     Self::upsert_sync_success_in_tx(&mut tx, source_name, &stored_at).await?;

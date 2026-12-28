@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                CREATE TRIGGER abort_broken_context\n                BEFORE INSERT ON cached_contexts\n                WHEN NEW.context_key = 'ticket:OPS-999'\n                BEGIN\n                    SELECT RAISE(ABORT, 'simulated mid-transaction failure');\n                END\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "b4a0d6be181cfd245a166d4149c7bd6f3d2dd4b679c61d6da905b83c1134ea8f"
+}

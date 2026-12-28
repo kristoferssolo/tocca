@@ -3,34 +3,10 @@ use crate::{
     store::{Result, Source, Store, StoreError},
 };
 use sqlx::{Sqlite, SqliteExecutor, Transaction};
-use std::fmt::Write as _;
 
 pub(super) struct SerializedContext {
     key: String,
     payload: String,
-}
-
-fn context_key(context: &Context) -> String {
-    match context {
-        Context::Ticket(ticket) => ticket.key.as_str().to_owned(),
-        Context::PullRequest(pr) => {
-            let mut key = String::with_capacity(pr.repo.len().saturating_add(10));
-            let _ = write!(key, "{}#{}", pr.repo, pr.number);
-            key
-        }
-        Context::Slack(thread) => {
-            let mut key = String::with_capacity(
-                thread
-                    .channel_id
-                    .len()
-                    .saturating_add(1)
-                    .saturating_add(thread.thread_ts.len()),
-            );
-            let _ = write!(key, "{}/{}", thread.channel_id, thread.thread_ts);
-            key
-        }
-        Context::Note(note) => note.id.0.clone(),
-    }
 }
 
 impl Store {
@@ -243,7 +219,7 @@ pub(super) fn serialize_snapshot(
     for context in contexts {
         validate_context_source(source, context)?;
         rows.push(SerializedContext {
-            key: context_key(context),
+            key: context.key(),
             payload: serde_json::to_string(context)?,
         });
     }
@@ -536,7 +512,7 @@ mod tests {
                 r#"
                 CREATE TRIGGER abort_broken_context
                 BEFORE INSERT ON cached_contexts
-                WHEN NEW.context_key = 'OPS-999'
+                WHEN NEW.context_key = 'ticket:OPS-999'
                 BEGIN
                     SELECT RAISE(ABORT, 'simulated mid-transaction failure');
                 END

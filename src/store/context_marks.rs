@@ -24,18 +24,15 @@ impl Store {
     ///
     /// Returns an error if any database write or transaction commit fails.
     pub async fn set_context_marks(&self, marks: &[(String, ContextMark)]) -> Result<()> {
-        match marks {
-            [] => Ok(()),
-            [(key, mark)] => self.set_context_mark(key, *mark).await,
-            _ => {
-                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-                for (key, mark) in marks {
-                    Self::set_context_mark_with(&mut *tx, key, *mark).await?;
-                }
-                tx.commit().await?;
-                Ok(())
-            }
+        if marks.is_empty() {
+            return Ok(());
         }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for (key, mark) in marks {
+            Self::set_context_mark_with(&mut *tx, key, *mark).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn set_context_mark_with<'e, E>(
@@ -86,21 +83,15 @@ impl Store {
     ///
     /// Returns an error if any database delete or transaction commit fails.
     pub async fn clear_context_marks(&self, keys: &[String]) -> Result<()> {
-        match keys {
-            [] => Ok(()),
-            [key] => {
-                self.clear_context_mark(key).await?;
-                Ok(())
-            }
-            _ => {
-                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-                for key in keys {
-                    Self::clear_context_mark_with(&mut *tx, key).await?;
-                }
-                tx.commit().await?;
-                Ok(())
-            }
+        if keys.is_empty() {
+            return Ok(());
         }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for key in keys {
+            Self::clear_context_mark_with(&mut *tx, key).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn clear_context_mark_with<'e, E>(executor: E, context_key: &str) -> Result<bool>
