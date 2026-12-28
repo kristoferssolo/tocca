@@ -250,12 +250,10 @@ fn write_temporary(path: &Path, text: &str) -> io::Result<PathBuf> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    // Private until it has the permissions of the file it replaces, so nobody
-    // else can open it in between
+    // Private from the start, so nobody else can open it before it has the
+    // permissions of the file it replaces. A new config.toml stays private.
     #[cfg(unix)]
-    if replaced.is_some() {
-        options.mode(0o600);
-    }
+    options.mode(0o600);
     let mut file = options.open(&temporary)?;
     let written = file.write_all(text.as_bytes());
     #[cfg(unix)]
@@ -653,6 +651,11 @@ review_channel_id = \"C0123456789\"
         let config = assert_ok!(ConfigFile::save(&path, None, &filled));
         assert_eq!(config.github.login, "example-reader");
         assert_eq!(form_of(&path), filled);
+        #[cfg(unix)]
+        {
+            let mode = assert_ok!(fs::metadata(&path)).permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[rstest]
@@ -680,7 +683,7 @@ review_channel_id = \"C0123456789\"
         let target = write(&dir, MINIMAL);
         assert_ok!(fs::set_permissions(
             &target,
-            fs::Permissions::from_mode(0o600)
+            fs::Permissions::from_mode(0o640)
         ));
         let link = dir.path().join("link.toml");
         assert_ok!(std::os::unix::fs::symlink(&target, &link));
@@ -697,7 +700,7 @@ review_channel_id = \"C0123456789\"
         );
         assert!(assert_ok!(fs::read_to_string(&target)).contains("poll_interval_seconds = 90"));
         let mode = assert_ok!(fs::metadata(&target)).permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(mode & 0o777, 0o640);
     }
 
     #[rstest]
