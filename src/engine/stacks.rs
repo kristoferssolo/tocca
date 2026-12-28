@@ -1,7 +1,7 @@
 //! Finds stacks among the user's open pull requests, so a stack can be shared
 //! for review in one post.
 
-use crate::domain::{Action, Context, PrRole, PrState, PullRequest, ThreadId};
+use crate::domain::{Action, Context, PrRole, PrState, PullRequest, ReviewerChange, ThreadId};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
@@ -59,6 +59,7 @@ pub(super) fn build_stack_actions<'a>(
                 repo,
                 numbers,
                 share: true,
+                reviewers: ReviewerChange::default(),
             },
         )
     } else {
@@ -311,6 +312,7 @@ mod tests {
             repo: REPO.to_owned(),
             numbers: vec![1, 2, 3],
             share: true,
+            reviewers: ReviewerChange::default(),
         });
         for number in 1..=3 {
             assert_eq!(actions.get(&(REPO, number)), expected.as_ref());

@@ -211,6 +211,7 @@ pub fn pull_request(
         checks: Checks::Passing,
         review: ReviewDecision::Pending,
         unanswered: Vec::new(),
+        reviewers: Vec::new(),
         reviewed_at: None,
         approved_by_me: false,
         my_reviewed_at: None,

@@ -5,6 +5,7 @@ mod graphql;
 mod markdown;
 mod model;
 mod ready;
+mod reviewers;
 
 pub use crate::sources::github::error::GitHubError;
 use crate::{
@@ -453,7 +454,9 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Checks, Message, Person, PrState, ReviewDecision, Staging, TicketKey};
+    use crate::domain::{
+        Checks, Message, Person, PrState, ReviewDecision, ReviewState, Staging, TicketKey,
+    };
     use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
@@ -688,6 +691,20 @@ mod tests {
             pull_requests[0].reviewed_at,
             Some(assert_ok!("2026-07-26T11:00:00Z".parse())),
             "the latest review by someone else, not the user's own or a pending one"
+        );
+        let reviewers = pull_requests[0]
+            .reviewers
+            .iter()
+            .map(|reviewer| (reviewer.person.name.as_str(), reviewer.state))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reviewers,
+            [
+                ("moss-tern", ReviewState::Waiting),
+                ("Reed Heron", ReviewState::Approved),
+                ("Dune Lark", ReviewState::Approved),
+            ],
+            "someone asked again waits; the user, a bot, and a team are left out"
         );
         assert_eq!(
             pull_requests[0].unanswered[0],

@@ -2,10 +2,15 @@
 //! quick actions inside an expanded work item.
 
 use crate::{
-    domain::{Action, Checks, ContextStatus, Placed, PrRole, PrState, PullRequest, ReviewDecision},
+    domain::{
+        Action, Checks, Context, ContextStatus, Placed, PrRole, PrState, PullRequest,
+        ReviewDecision,
+    },
     ui::{
         AppState,
+        detail::reviewers::ContextActions,
         icons::{Glyph, Icon},
+        state::PrKey,
         time,
         view::{self, ContextIcon},
     },
@@ -114,7 +119,8 @@ pub(super) fn ContextHeader(
     status: String,
     manual: Option<ContextStatus>,
     done: bool,
-    actions: Vec<Action>,
+    /// The context with its one-click fixes, unless the caller shows them
+    fixes: Option<(Context, Vec<Action>)>,
     show_icon: bool,
     show_done: bool,
     /// Opens the add-link form, for a ticket
@@ -158,7 +164,9 @@ pub(super) fn ContextHeader(
                     quick: view::QuickDone::new(manual, done),
                 }
             }
-            ActionButtons { actions }
+            if let Some((context, actions)) = fixes {
+                ContextActions { context, actions }
+            }
             if let Some(mut linking) = linking {
                 button {
                     r#type: "button",
@@ -178,7 +186,7 @@ pub(super) fn ContextHeader(
 
 /// One-click fixes, the first of which leads.
 #[component]
-pub fn ActionButtons(actions: Vec<Action>) -> Element {
+pub(super) fn ActionButtons(actions: Vec<Action>) -> Element {
     rsx! {
         for (index, action) in actions.into_iter().enumerate() {
             ActionButton { action, primary: index == 0 }
@@ -188,17 +196,30 @@ pub fn ActionButtons(actions: Vec<Action>) -> Element {
 
 /// Applies a one-click fix.
 #[component]
-fn ActionButton(action: ReadSignal<Action>, primary: bool) -> Element {
+pub(super) fn ActionButton(
+    action: ReadSignal<Action>,
+    primary: bool,
+    /// What the button does beyond its label
+    #[props(default)]
+    tip: String,
+    /// Replaces the action's own label
+    #[props(default)]
+    label: Option<String>,
+    /// The pull request whose picked reviewers the action carries
+    #[props(default)]
+    from: Option<PrKey>,
+) -> Element {
     let state = use_context::<AppState>();
     let pending = use_memo(move || state.pending_action.read().as_ref() == Some(&*action.read()))();
-    let label = view::action_label(&action.read());
+    let label = label.unwrap_or_else(|| view::action_label(&action.read()));
     rsx! {
         button {
             r#type: "button",
             class: "btn btn-small",
             class: if primary { "btn-primary" },
+            "data-tip": (!tip.is_empty()).then_some(tip),
             disabled: pending,
-            onclick: move |_| state.perform(action.read().clone()),
+            onclick: move |_| state.perform(action.read().clone(), from.clone()),
             if pending {
                 "{label}…"
             } else {

@@ -1,4 +1,6 @@
-use crate::domain::{Awaited, AwaitedKind, Context, ThreadContext, ThreadId, TicketKey, Turn};
+use crate::domain::{
+    Awaited, AwaitedKind, Context, ReviewerChange, ThreadContext, ThreadId, TicketKey, Turn,
+};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +21,17 @@ pub enum Action {
         repo: String,
         numbers: Vec<u64>,
         share: bool,
+        /// Who to ask for a review of each. The engine offers no change; the
+        /// user's choice fills it in.
+        #[serde(default, skip_serializing_if = "ReviewerChange::is_empty")]
+        reviewers: ReviewerChange,
+    },
+    /// Change who is asked to review the user's open pull request. Built from
+    /// the user's choice, never offered by the engine.
+    ChangeReviewers {
+        repo: String,
+        number: u64,
+        change: ReviewerChange,
     },
 }
 
@@ -198,7 +211,9 @@ impl Thread {
             Action::ShareStack { repo, numbers } => {
                 *repo == pr.repo && numbers.contains(&pr.number)
             }
-            Action::TransitionTicket { .. } | Action::MarkReady { .. } => false,
+            Action::TransitionTicket { .. }
+            | Action::MarkReady { .. }
+            | Action::ChangeReviewers { .. } => false,
         })
     }
 }

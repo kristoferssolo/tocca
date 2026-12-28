@@ -1,7 +1,7 @@
 use crate::{
     domain::{
-        Action, Context, PrRole, PrState, PullRequest, Staging, StatusCategory, Thread, ThreadId,
-        Ticket,
+        Action, Context, PrRole, PrState, PullRequest, ReviewerChange, Staging, StatusCategory,
+        Thread, ThreadId, Ticket,
     },
     engine::{Input, stacks::StackActions},
 };
@@ -253,6 +253,7 @@ pub(super) fn ready_actions(
             repo: pr.repo.clone(),
             numbers: vec![pr.number],
             share: !is_shared(pr, shared_for_review, key_buf),
+            reviewers: ReviewerChange::default(),
         });
     }
     actions
@@ -334,8 +335,8 @@ mod tests {
             Action, Context,
             PrRole::{Author, Reviewer},
             PrState::{self, Closed, Draft, Merged, Open},
-            PullRequest, ReadState, Staging, StatusCategory, ThreadId, ThreadState, TicketKey,
-            Turn,
+            PullRequest, ReadState, ReviewerChange, Staging, StatusCategory, ThreadId, ThreadState,
+            TicketKey, Turn,
         },
         engine::{
             Input, WorkflowConfig, build_threads,
@@ -461,6 +462,7 @@ mod tests {
             repo: repo(),
             numbers: vec![number],
             share,
+            reviewers: ReviewerChange::default(),
         };
         let (actions, offers) = match state {
             Draft => (Vec::new(), vec![ready(1, false), ready(2, true)]),
@@ -493,6 +495,7 @@ mod tests {
                 repo: "example/blocks".to_owned(),
                 numbers: vec![1],
                 share: !shared,
+                reviewers: ReviewerChange::default(),
             }]
         );
         assert_eq!(thread.actions, []);

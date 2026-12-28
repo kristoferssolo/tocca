@@ -5,7 +5,7 @@ use crate::{
     domain::{Action, ContextStatus, NoteId, ThreadId},
     ui::{
         TOAST_TIMER_SCRIPT, error_message, shortcuts,
-        state::{AppState, Starting},
+        state::{AppState, PrKey, Starting},
         view::{self, Section, Undo},
     },
 };
@@ -248,13 +248,20 @@ impl AppState {
         });
     }
 
-    pub(in crate::ui) fn perform(mut self, action: Action) {
+    /// Runs `action`, chosen on pull request `from` when it carries the
+    /// reviewers picked there
+    pub(in crate::ui) fn perform(mut self, action: Action, from: Option<PrKey>) {
         if self.pending_action.peek().is_some() {
             return;
         }
         self.pending_action.set(Some(action.clone()));
+        let sent = from.and_then(|from| self.reviewers.sent_from(from));
         spawn_forever(async move {
-            self.finish(api::perform_action(action).await);
+            if self.finish(api::perform_action(action).await)
+                && let Some(sent) = sent
+            {
+                self.reviewers.forget(sent);
+            }
             self.pending_action.set(None);
         });
     }

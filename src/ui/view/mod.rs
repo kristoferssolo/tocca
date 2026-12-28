@@ -6,6 +6,7 @@ mod feedback;
 mod groups;
 mod reading;
 mod relations;
+mod reviewers;
 mod search;
 mod step;
 mod tabs;
@@ -29,6 +30,7 @@ pub use crate::ui::view::{
         LinkForm, MoveTarget, RelationChoice, RelationRow, TicketForm, can_link_added,
         move_targets, relation_choices, relation_rows, thread_blocked_by,
     },
+    reviewers::{Picks, ReviewerChoice, ReviewerRow, takes_usual},
     search::SearchQuery,
     step::{StartKind, next_step, start_kind},
     tabs::{Tab, active_tab, move_tab, order_tabs, step_tab, tab_readable_keys, tabs},

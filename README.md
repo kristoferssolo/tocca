@@ -59,7 +59,7 @@ settings (keeping comments) and restarts the sources. See
   Windows Credential Manager, or Linux Secret Service (requires `secret-tool`
   from `libsecret-tools` on Debian/Ubuntu or `libsecret` on Fedora/Arch, plus
   an unlocked service such as GNOME Keyring).
-  Marking drafts ready needs a GitHub token that can write to pull requests;
+  Marking drafts ready and asking for reviews need a GitHub token that can write to pull requests;
   everything else on GitHub only reads. There is no plaintext fallback, and tokens never go into `config.toml` or
   SQLite.
 
@@ -83,6 +83,12 @@ the item's name above a step to open all its sources at once.
 On your own draft pull request, "Mark ready and share" marks it ready for
 review on GitHub and posts it to the review channel in one step. A stack with
 drafts can go out together in one post, bottom first.
+
+The same button asks for reviews. It starts with the people you asked on at
+least half of your last ten pull requests with review requests in that
+repository; the arrow beside it opens the list to change them. Open pull
+requests show how many reviewers approved, and changes to that list go to
+GitHub only when you press "Update reviewers".
 
 ## Keybindings
 

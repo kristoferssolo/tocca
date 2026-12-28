@@ -137,6 +137,56 @@
                   "name": null
                 },
                 "submittedAt": null
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "loom-bot"
+                },
+                "submittedAt": "2026-07-26T10:00:00Z"
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "dune-lark",
+                  "name": "Dune Lark"
+                },
+                "submittedAt": "2026-07-26T09:00:00Z"
+              }
+            ]
+          },
+          "latestOpinionatedReviews": {
+            "nodes": [
+              {
+                "state": "APPROVED",
+                "author": {
+                  "login": "reed-heron"
+                }
+              },
+              {
+                "state": "CHANGES_REQUESTED",
+                "author": {
+                  "login": "moss-tern"
+                }
+              },
+              {
+                "state": "APPROVED",
+                "author": {
+                  "login": "dune-lark"
+                }
+              }
+            ]
+          },
+          "reviewRequests": {
+            "nodes": [
+              {
+                "requestedReviewer": {
+                  "login": "moss-tern",
+                  "name": null
+                }
+              },
+              {
+                "requestedReviewer": {}
               }
             ]
           }

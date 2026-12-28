@@ -4,11 +4,14 @@ use crate::sources::github::{
 };
 use jiff::Timestamp;
 use reqwest::{
-    Client, StatusCode, Url,
+    Client, Method, RequestBuilder, StatusCode, Url,
     header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, RETRY_AFTER},
     redirect,
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use serde_json::value::RawValue;
 use std::time::Duration;
 
@@ -71,10 +74,31 @@ impl GraphQlClient {
         segments: impl IntoIterator<Item = &'a str>,
         query: &[(&str, &str)],
     ) -> Result<T, GitHubError> {
-        let response = self
+        let request = self
             .http
             .get(api_url(&self.api_base, segments)?)
-            .query(query)
+            .query(query);
+        self.rest(request).await
+    }
+
+    /// Sends a REST change with a JSON `body` to the path `segments`, encoded
+    /// as in [`Self::get`]
+    pub async fn send(
+        &self,
+        method: Method,
+        segments: &[&str],
+        body: &(impl Serialize + Sync),
+    ) -> Result<(), GitHubError> {
+        let request = self
+            .http
+            .request(method, api_url(&self.api_base, segments.iter().copied())?)
+            .json(body);
+        let _: IgnoredAny = self.rest(request).await?;
+        Ok(())
+    }
+
+    async fn rest<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, GitHubError> {
+        let response = request
             .header(AUTHORIZATION, self.authorization.clone())
             .header(ACCEPT, "application/vnd.github+json")
             .send()

@@ -876,6 +876,30 @@
       left: 0;
     }
   }
+  /* Who to ask for a review. The list scrolls under its filter. */
+  .reviewer-filter {
+    width: 100%;
+    margin-bottom: 4px;
+    padding: 5px 8px 7px;
+    border-bottom: 1px solid var(--color-line);
+    outline: none;
+  }
+  .reviewer-filter::placeholder {
+    color: var(--color-muted);
+  }
+  .reviewer-list {
+    max-height: 264px;
+    overflow-y: auto;
+  }
+  .reviewer-row {
+    align-items: center;
+    gap: 8px;
+  }
+  .reviewer-tick {
+    display: inline-flex;
+    flex: none;
+    width: 14px;
+  }
   .snooze-when {
     margin-left: auto;
     color: var(--color-muted);

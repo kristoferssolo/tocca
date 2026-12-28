@@ -1,6 +1,7 @@
 use crate::{
     domain::{
-        Checks, Message, Person, PrRole, PrState, PullRequest, ReviewDecision, Staging, TicketKey,
+        Checks, Message, Person, PrRole, PrState, PullRequest, ReviewDecision, ReviewState,
+        Reviewer, Staging, TicketKey,
     },
     mrkdwn::push_escaped,
     sources::github::{GitHubError, markdown},
@@ -18,6 +19,11 @@ pub struct PullRequestNode {
     pub review_threads: Option<Page<ReviewThread>>,
     /// Each reviewer's latest review, fetched with the review threads
     latest_reviews: Option<ReviewConnection>,
+    /// Each reviewer's latest approval or request for changes, which stands
+    /// when they only comment afterwards
+    latest_opinionated_reviews: Option<OpinionConnection>,
+    /// Who still has to review, or review again
+    review_requests: Option<RequestConnection>,
     /// The user's latest review that was not only a comment, fetched for
     /// others' pull requests
     my_verdict: Option<VerdictConnection>,
@@ -90,6 +96,16 @@ impl PullRequestNode {
             .max();
         let ticket = TicketKey::find_in(&self.head_ref_name, ticket_projects)
             .or_else(|| TicketKey::find_in(&self.title, ticket_projects));
+        let reviewers = if role == PrRole::Author {
+            reviewers(
+                login,
+                self.review_requests,
+                self.latest_opinionated_reviews,
+                self.latest_reviews.as_ref(),
+            )
+        } else {
+            Vec::new()
+        };
         let (unanswered, reviewed_at) = if role == PrRole::Author {
             let unanswered = threads
                 .into_iter()
@@ -130,6 +146,7 @@ impl PullRequestNode {
             checks,
             review,
             unanswered,
+            reviewers,
             reviewed_at,
             approved_by_me,
             my_reviewed_at,
@@ -191,6 +208,9 @@ enum Status {
 pub struct Actor {
     login: String,
     name: Option<String>,
+    /// Only fetched where bots are told apart
+    #[serde(rename = "__typename")]
+    kind: Option<String>,
 }
 
 impl Actor {
@@ -198,20 +218,28 @@ impl Actor {
         self.login.eq_ignore_ascii_case(login)
     }
 
-    fn person(actor: Option<Self>) -> Person {
+    fn is_bot(&self) -> bool {
+        self.kind.as_deref() == Some("Bot")
+    }
+
+    pub fn person(actor: Option<Self>) -> Person {
         actor.map_or_else(
             || Person {
                 id: "ghost".to_owned(),
                 name: "Deleted GitHub user".to_owned(),
             },
-            |actor| Person {
-                name: actor
-                    .name
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| actor.login.clone()),
-                id: actor.login,
-            },
+            |actor| person(actor.login, actor.name),
         )
+    }
+}
+
+/// A GitHub user, called by their login when they set no name
+fn person(login: String, name: Option<String>) -> Person {
+    Person {
+        name: name
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| login.clone()),
+        id: login,
     }
 }
 
@@ -321,6 +349,92 @@ struct Review {
     author: Option<Actor>,
     /// `None` while the review is pending
     submitted_at: Option<Timestamp>,
+}
+
+#[derive(Deserialize)]
+struct OpinionConnection {
+    nodes: Option<Vec<Option<Opinion>>>,
+}
+
+#[derive(Deserialize)]
+struct Opinion {
+    author: Option<Actor>,
+    state: VerdictState,
+}
+
+#[derive(Deserialize)]
+struct RequestConnection {
+    nodes: Option<Vec<Option<ReviewRequest>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewRequest {
+    requested_reviewer: Option<RequestedReviewer>,
+}
+
+/// A user, or empty for a team or a bot
+#[derive(Deserialize)]
+struct RequestedReviewer {
+    login: Option<String>,
+    name: Option<String>,
+}
+
+/// The people in a review of the user's pull request: those asked first, then
+/// those who reviewed and were not asked again. Bots and `login` are left out.
+fn reviewers(
+    login: &str,
+    requests: Option<RequestConnection>,
+    opinions: Option<OpinionConnection>,
+    reviews: Option<&ReviewConnection>,
+) -> Vec<Reviewer> {
+    let mut found = requests
+        .and_then(|requests| requests.nodes)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|request| {
+            let RequestedReviewer { login, name } = request.requested_reviewer?;
+            Some(Reviewer {
+                person: person(login?, name),
+                state: ReviewState::Waiting,
+            })
+        })
+        .collect::<Vec<_>>();
+    let opinions = opinions
+        .and_then(|opinions| opinions.nodes)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect::<Vec<_>>();
+    let reviewed = reviews
+        .and_then(|reviews| reviews.nodes.as_ref())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|review| review.submitted_at.is_some())
+        .filter_map(|review| review.author.as_ref())
+        .filter(|author| !author.is(login) && !author.is_bot());
+    for author in reviewed {
+        if found.iter().any(|reviewer| author.is(&reviewer.person.id)) {
+            continue;
+        }
+        let opinion = opinions.iter().find(|opinion| {
+            opinion
+                .author
+                .as_ref()
+                .is_some_and(|by| by.is(&author.login))
+        });
+        found.push(Reviewer {
+            person: person(author.login.clone(), author.name.clone()),
+            state: match opinion.map(|opinion| &opinion.state) {
+                Some(VerdictState::Approved) => ReviewState::Approved,
+                Some(VerdictState::ChangesRequested) => ReviewState::ChangesRequested,
+                Some(VerdictState::Dismissed) | None => ReviewState::Commented,
+            },
+        });
+    }
+    found
 }
 
 #[derive(Deserialize)]

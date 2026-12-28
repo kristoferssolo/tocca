@@ -2,8 +2,8 @@
 
 use crate::{
     domain::{
-        Action, ChannelKind, Context, PrState, PullRequest, ReviewDecision, StatusCategory, Thread,
-        ThreadContext, ThreadId, ThreadState, TicketKey, Turn, Waiting,
+        Action, ChannelKind, Context, PrState, PullRequest, ReviewDecision, ReviewerChange,
+        StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, TicketKey, Turn, Waiting,
     },
     fixtures::builders::{
         Clock, ORG, dace, me, message, mine, pull_request, slack, thread, ticket,
@@ -88,6 +88,7 @@ pub(super) fn vat_rounding(at: Clock, key: &TicketKey) -> Thread {
             repo: format!("{ORG}/ledger-api"),
             numbers: vec![214],
             share: true,
+            reviewers: ReviewerChange::default(),
         }],
         ..thread(
             ThreadId::for_ticket(key),

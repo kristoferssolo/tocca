@@ -63,6 +63,7 @@ pub fn pull_request(repo: &str, idx: u64, comments: u32, at: Timestamp) -> PullR
         checks: Checks::Passing,
         review: ReviewDecision::Pending,
         unanswered,
+        reviewers: Vec::new(),
         reviewed_at: None,
         approved_by_me: false,
         my_reviewed_at: None,

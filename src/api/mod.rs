@@ -14,7 +14,8 @@ pub use crate::api::standup::{
 #[cfg(feature = "server")]
 use crate::backend;
 use crate::domain::{
-    Action, ContextStatus, LinkType, NewRelation, Note, NoteId, Thread, ThreadId, TicketKey,
+    Action, ContextStatus, LinkType, NewRelation, Note, NoteId, ReviewerOptions, Thread, ThreadId,
+    TicketKey,
 };
 use dioxus::prelude::*;
 use jiff::Timestamp;
@@ -219,6 +220,21 @@ pub async fn perform_action(action: Action) -> Result<Inbox, ServerFnError> {
         .perform_action(&action)
         .await
         .map_err(backend::failed("perform_action"))
+}
+
+/// Who the user can ask to review pull requests of `repo`, an `owner/name`,
+/// with the people they usually ask there first
+///
+/// # Errors
+///
+/// Fails when GitHub is not set up or does not answer.
+#[post("/api/reviewers")]
+pub async fn reviewer_options(repo: String) -> Result<ReviewerOptions, ServerFnError> {
+    backend::shared()
+        .await
+        .reviewer_options(&repo)
+        .await
+        .map_err(backend::failed("reviewer_options"))
 }
 
 /// Sets whose move one conversation is by hand, or with `None` hands it back

@@ -65,6 +65,9 @@ fn for_each_signal(
             }
             Action::ShareStack { repo, numbers } => write_numbered(buf, "share", repo, numbers),
             Action::MarkReady { repo, numbers, .. } => write_numbered(buf, "ready", repo, numbers),
+            Action::ChangeReviewers { repo, number, .. } => {
+                let _ = write!(buf, "reviewers {repo}#{number}");
+            }
         }
         if !visit(buf.as_str()) {
             return false;

@@ -39,8 +39,10 @@ impl SyncService {
     /// - [`Action::ShareStack`] does the same with every member of the stack in
     ///   one post.
     /// - [`Action::MarkReady`] marks drafts ready via the configured draft
-    ///   finisher, shares them the same way when asked to, and refreshes
-    ///   [`Source::GitHub`] and [`Source::Slack`].
+    ///   finisher, asks the chosen reviewers, shares them the same way when
+    ///   asked to, and refreshes [`Source::GitHub`] and [`Source::Slack`].
+    /// - [`Action::ChangeReviewers`] asks or withdraws reviewers of an open
+    ///   pull request and refreshes [`Source::GitHub`].
     ///
     /// # Errors
     ///
@@ -61,7 +63,13 @@ impl SyncService {
                 repo,
                 numbers,
                 share,
-            } => self.finish_drafts(repo, numbers, *share).await,
+                reviewers,
+            } => self.finish_drafts(repo, numbers, *share, reviewers).await,
+            Action::ChangeReviewers {
+                repo,
+                number,
+                change,
+            } => self.update_reviewers(repo, *number, change).await,
         }
     }
 
@@ -124,7 +132,7 @@ impl SyncService {
             .collect()
     }
 
-    async fn finish_action_refresh(&self, source: Source) -> Result<ActionOutcome> {
+    pub(super) async fn finish_action_refresh(&self, source: Source) -> Result<ActionOutcome> {
         if !self.inner.sources.contains_key(&source) {
             return Ok(ActionOutcome {
                 source,

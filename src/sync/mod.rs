@@ -19,6 +19,7 @@ mod polling;
 mod reads;
 mod ready;
 mod refresh;
+mod reviewers;
 mod snooze;
 mod source;
 mod start;
@@ -36,8 +37,8 @@ pub use crate::sync::{
     error::{Result, SourceError, SyncError},
     polling::{PollConfig, PollHandle},
     source::{
-        ContextSource, DraftFinisher, PullRequestRef, ReviewSharer, SharePullRequest, SourceFetch,
-        TicketFetcher, TicketLinker, TicketTransitioner,
+        ContextSource, DraftFinisher, PullRequestRef, ReviewRequester, ReviewSharer,
+        SharePullRequest, SourceFetch, TicketFetcher, TicketLinker, TicketTransitioner,
     },
     state::{InboxSnapshot, InboxSubscription},
 };
@@ -46,8 +47,8 @@ use crate::{
     sync::{
         refresh::RefreshSlot,
         source::{
-            ErasedContextSource, ErasedDraftFinisher, ErasedReviewSharer, ErasedTicketFetcher,
-            ErasedTicketLinker, ErasedTicketTransitioner,
+            ErasedContextSource, ErasedDraftFinisher, ErasedReviewRequester, ErasedReviewSharer,
+            ErasedTicketFetcher, ErasedTicketLinker, ErasedTicketTransitioner,
         },
         start::TicketMoves,
         state::{CachedInputs, RebuildConfig},
@@ -135,6 +136,7 @@ struct SyncServiceInner {
     ticket_fetcher: Option<Arc<dyn ErasedTicketFetcher>>,
     review_sharer: Option<Arc<dyn ErasedReviewSharer>>,
     draft_finisher: Option<Arc<dyn ErasedDraftFinisher>>,
+    review_requester: Option<Arc<dyn ErasedReviewRequester>>,
     clock: Arc<ClockFn>,
     state: StdMutex<CachedInputs>,
     watch_tx: watch::Sender<Arc<InboxSnapshot>>,
