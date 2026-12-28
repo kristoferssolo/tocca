@@ -312,7 +312,7 @@ async fn probe(
             let login = GitHubClient::new(
                 http,
                 token.expose_secret(),
-                github.api_base.as_str(),
+                &github.api_base,
                 github.organization.clone(),
                 github.login.clone(),
                 Vec::new(),

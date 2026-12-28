@@ -17,7 +17,7 @@ use crate::{
 };
 use dioxus::logger::tracing::debug;
 use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use tokio::{join, try_join};
@@ -54,7 +54,7 @@ impl GitHubClient {
     pub fn new(
         http: Client,
         token: &str,
-        api_base: &str,
+        api_base: &Url,
         organization: String,
         login: String,
         ticket_projects: Vec<String>,
@@ -451,10 +451,11 @@ mod tests {
     }
 
     fn client(api_base: &str) -> GitHubClient {
+        let api_base = assert_ok!(Url::parse(api_base));
         assert_ok!(GitHubClient::new(
             assert_ok!(http_client()),
             "fixture-token",
-            api_base,
+            &api_base,
             "paper-grove".to_owned(),
             "fern-owl".to_owned(),
             vec!["APP".to_owned()],

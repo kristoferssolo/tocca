@@ -111,6 +111,7 @@ mod tests {
     use super::*;
     use crate::sources::http_client;
     use claims::{assert_err, assert_ok};
+    use reqwest::Url;
     use rstest::rstest;
     use serde_json::{Value, json};
     use std::assert_matches;
@@ -166,7 +167,7 @@ mod tests {
         let client = assert_ok!(GitHubClient::new(
             assert_ok!(http_client()),
             "fixture-token",
-            &server.uri(),
+            &assert_ok!(Url::parse(&server.uri())),
             "paper-grove".to_owned(),
             "fern-owl".to_owned(),
             Vec::new(),

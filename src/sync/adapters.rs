@@ -223,7 +223,7 @@ mod tests {
         let client = assert_ok!(GitHubClient::new(
             assert_ok!(http_client()),
             "test-token",
-            &server.uri(),
+            &assert_ok!(Url::parse(&server.uri())),
             "acme".to_owned(),
             "dev".to_owned(),
             vec!["OPS".to_owned()],

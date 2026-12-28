@@ -38,7 +38,7 @@ pub(super) fn github_source(
     GitHubClient::new(
         http,
         token.expose_secret(),
-        api_base.as_str(),
+        api_base,
         organization.clone(),
         login.clone(),
         config.jira.project_prefixes.clone(),

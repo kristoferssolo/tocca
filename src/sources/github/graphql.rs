@@ -25,16 +25,8 @@ pub struct GraphQlClient {
 }
 
 impl GraphQlClient {
-    pub fn new(http: Client, token: &str, api_base: &str) -> Result<Self, GitHubError> {
-        let mut api_base = Url::parse(api_base).map_err(|_| GitHubError::InvalidApiBase)?;
-        if !matches!(api_base.scheme(), "http" | "https")
-            || api_base.query().is_some()
-            || api_base.fragment().is_some()
-            || !api_base.username().is_empty()
-            || api_base.password().is_some()
-        {
-            return Err(GitHubError::InvalidApiBase);
-        }
+    pub fn new(http: Client, token: &str, api_base: &Url) -> Result<Self, GitHubError> {
+        let mut api_base = api_base.clone();
         api_base
             .path_segments_mut()
             .map_err(|()| GitHubError::InvalidApiBase)?
