@@ -45,23 +45,16 @@ impl Conversation {
         self.is_im || self.is_mpim
     }
 
-    /// Whether it is a channel that `channels` lists by name or id. DMs and
-    /// group DMs never are. `channels` are expected to be lowercased.
-    pub fn is_listed_in(&self, channels: &[String]) -> bool {
-        if channels.is_empty() || self.is_direct() {
-            return false;
-        }
-        let mut lower_name = None;
-        channels.iter().any(|channel| {
-            self.id.eq_ignore_ascii_case(channel)
-                || self.name.as_deref().is_some_and(|name| {
-                    if name.is_ascii() && channel.is_ascii() {
-                        name.eq_ignore_ascii_case(channel)
-                    } else {
-                        lower_name.get_or_insert_with(|| name.to_lowercase()) == channel
-                    }
-                })
-        })
+    /// Whether `entries`, which are expected to be lowercased, list it by id
+    /// or channel name. Group DMs never are. Slack sends no name for a DM, so
+    /// the caller checks the other person's with [`lists`].
+    pub fn is_listed_in(&self, entries: &[String]) -> bool {
+        !self.is_mpim
+            && (lists(entries, &self.id)
+                || self
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| lists(entries, name)))
     }
 
     /// The name to show: the channel name, the group DM's handles, or, for a
@@ -75,6 +68,13 @@ impl Conversation {
             (_, None) => self.id.clone(),
         }
     }
+}
+
+/// Whether `entries`, which are expected to be lowercased, contain `value` in
+/// any case
+pub fn lists(entries: &[String], value: &str) -> bool {
+    let value = value.to_lowercase();
+    entries.contains(&value)
 }
 
 /// Turns `mpdm-ada--lin--sam-1` into `ada, lin, sam`. A name without that
@@ -134,16 +134,20 @@ mod tests {
     #[case::name(&["Proj-Billing"], &["C0BILLING"])]
     #[case::private_channel_id(&["G0INFRA"], &["G0INFRA"])]
     #[case::part_of_a_name(&["billing", "infra"], &[])]
-    #[case::direct_messages(&["D0ADA", "C0MPDM", "mpdm-ada--lin--sam-1"], &[])]
-    fn only_channels_are_listed_by_name_or_id(
-        #[case] channels: &[&str],
+    #[case::direct_message_id(&["d0ada"], &["D0ADA"])]
+    #[case::group(&["C0MPDM", "mpdm-ada--lin--sam-1"], &[])]
+    fn channels_and_direct_messages_are_listed_but_groups_are_not(
+        #[case] entries: &[&str],
         #[case] expected: &[&str],
     ) {
-        let channels = channels.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let entries = entries
+            .iter()
+            .map(|entry| entry.to_lowercase())
+            .collect::<Vec<_>>();
         let conversations = conversations();
         let listed = conversations
             .iter()
-            .filter(|conversation| conversation.is_listed_in(&channels))
+            .filter(|conversation| conversation.is_listed_in(&entries))
             .map(|conversation| conversation.id.as_str())
             .collect::<Vec<_>>();
         assert_eq!(listed, expected);

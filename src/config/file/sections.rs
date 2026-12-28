@@ -189,7 +189,7 @@ impl Slack {
         {
             checks.invalid(
                 "slack.excluded_channels",
-                "expected channel names or IDs without spaces",
+                "expected channel names, DM names, or IDs without spaces",
             );
         }
         Some(SlackConfig {

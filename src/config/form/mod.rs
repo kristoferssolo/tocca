@@ -561,7 +561,7 @@ review_channel_id = \"C0123456789\"
     #[case::bad_excluded_channel(
         Field::SlackExcludedChannels,
         "fun, team lunch",
-        "Expected channel names or IDs"
+        "Expected channel names, DM names, or IDs"
     )]
     #[case::duplicate_day(
         Field::StandupWeekdays,
