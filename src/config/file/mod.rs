@@ -132,7 +132,7 @@ impl FileConfig {
             slack: slack?,
             workflow,
             staging_workflow,
-            auto_settle: self.auto_settle.into(),
+            auto_settle_on_merge: self.auto_settle.on_merge.unwrap_or(true),
             poll_interval: Duration::from_secs(poll_seconds),
             database_path: database_path?,
             standup: standup?,

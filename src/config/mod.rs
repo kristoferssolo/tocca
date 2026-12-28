@@ -42,7 +42,8 @@ pub struct Config {
     /// runs on a repository's default branch mark merged code as on staging.
     /// `None` leaves staging untracked.
     pub staging_workflow: Option<String>,
-    pub auto_settle: AutoSettleConfig,
+    /// Settle a thread once its pull requests merge and its tickets move on
+    pub auto_settle_on_merge: bool,
     pub poll_interval: Duration,
     pub database_path: PathBuf,
     pub standup: StandupConfig,
@@ -78,19 +79,6 @@ pub struct SlackConfig {
     /// Names without `#`, or ids, of channels and DMs whose messages stay out
     /// of the inbox
     pub excluded_channels: Vec<String>,
-}
-
-/// When threads settle without the user marking them
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AutoSettleConfig {
-    /// Settle a thread once its pull requests merge and its tickets move on
-    pub on_merge: bool,
-}
-
-impl Default for AutoSettleConfig {
-    fn default() -> Self {
-        Self { on_merge: true }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -277,7 +265,7 @@ mod tests {
         assert_eq!(config.workflow.review, "Peer review");
         assert_eq!(config.workflow.after_merge, "Verify");
         assert_eq!(config.staging_workflow.as_deref(), Some("main.yml"));
-        assert_eq!(config.auto_settle, AutoSettleConfig { on_merge: false });
+        assert!(!config.auto_settle_on_merge);
         assert_eq!(config.poll_interval, Duration::from_secs(45));
         assert_eq!(
             config.database_path,
@@ -308,7 +296,7 @@ mod tests {
         assert_eq!(config.slack.excluded_channels, Vec::<String>::new());
         assert_eq!(config.workflow, WorkflowConfig::default());
         assert_eq!(config.staging_workflow, None);
-        assert_eq!(config.auto_settle, AutoSettleConfig { on_merge: true });
+        assert!(config.auto_settle_on_merge);
         assert_eq!(config.poll_interval, Duration::from_secs(300));
         assert_eq!(config.database_path, assert_ok!(default_database_path()));
         assert_eq!(

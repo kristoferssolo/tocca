@@ -1,6 +1,6 @@
 use crate::{
     config::{
-        AutoSettleConfig, GitHubConfig, JiraConfig, SlackConfig, StandupConfig,
+        GitHubConfig, JiraConfig, SlackConfig, StandupConfig,
         file::{
             Checks,
             validate::{http_url, is_email, is_slack_id, nonblank, positive_days, resolve_path},
@@ -263,16 +263,7 @@ fn status(
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AutoSettle {
-    on_merge: Option<bool>,
-}
-
-impl From<AutoSettle> for AutoSettleConfig {
-    fn from(settings: AutoSettle) -> Self {
-        let defaults = Self::default();
-        Self {
-            on_merge: settings.on_merge.unwrap_or(defaults.on_merge),
-        }
-    }
+    pub(super) on_merge: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]

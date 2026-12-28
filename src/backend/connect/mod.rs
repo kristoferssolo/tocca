@@ -296,7 +296,7 @@ async fn connect_with_store(
     let mut builder = SyncService::builder(store.clone())
         .jira_projects(config.jira.project_prefixes.iter().cloned())
         .workflow(config.workflow.clone())
-        .auto_settle_on_merge(config.auto_settle.on_merge);
+        .auto_settle_on_merge(config.auto_settle_on_merge);
     if jira.is_some() || github.is_some() || slack.is_some() {
         match shared_http_client() {
             Ok(http) => {
