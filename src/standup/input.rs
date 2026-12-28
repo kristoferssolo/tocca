@@ -566,7 +566,7 @@ mod tests {
         };
         let first = build_input(slice::from_ref(&thread), &window, &Reported::default());
         assert_eq!(
-            first.reports.iter().collect::<Vec<_>>(),
+            first.reports.iter().map(String::as_str).collect::<Vec<_>>(),
             ["pr:studio/app#42 merged", "ticket:APP-8 done"],
         );
         let repeated = build_input(slice::from_ref(&thread), &window, &first.reports);

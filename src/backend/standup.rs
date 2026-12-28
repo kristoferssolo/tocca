@@ -83,7 +83,7 @@ impl Backend {
         .await?;
         let id = live
             .store
-            .record_standup_draft(now, period, reports.iter())
+            .record_standup_draft(now, period, reports.iter().map(String::as_str))
             .await
             .map_err(SyncError::from)?;
         Ok(DraftedStandup { id, draft, period })
@@ -234,17 +234,7 @@ where
         .collect::<Reported>();
     let input = build_input(threads, &window, &reported);
     let reply = run(render_prompt(instructions, &input)?).await?;
-    let draft = match parse_reply(reply) {
-        Ok(draft) => StandupDraft::Items {
-            since_last_meeting: draft.since_last_meeting,
-            next_work: draft.next_work,
-            blockers: draft.blockers,
-        },
-        Err(error) => StandupDraft::Unparsed {
-            problem: error.kind.to_string(),
-            raw: error.raw,
-        },
-    };
+    let draft = parse_reply(reply);
     Ok((draft, input.reports))
 }
 
@@ -514,6 +504,6 @@ mod tests {
         } else {
             vec![]
         };
-        assert_eq!(reports.iter().collect::<Vec<_>>(), expected);
+        assert_eq!(reports.iter().map(String::as_str).collect::<Vec<_>>(), expected);
     }
 }
