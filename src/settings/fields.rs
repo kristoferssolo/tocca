@@ -2,9 +2,10 @@
 
 use crate::settings::{Provider, Service};
 use serde::{Deserialize, Serialize};
+use strum::{EnumIter, IntoEnumIterator};
 
 /// A group of settings, in the order the screen lists them
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumIter)]
 pub enum Section {
     General,
     Jira,
@@ -15,15 +16,6 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
-        Self::General,
-        Self::Jira,
-        Self::GitHub,
-        Self::Slack,
-        Self::Workflow,
-        Self::Standup,
-    ];
-
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
@@ -49,9 +41,7 @@ impl Section {
 
     /// The settings in this section, in screen order
     pub fn fields(self) -> impl Iterator<Item = Field> {
-        Field::ALL
-            .into_iter()
-            .filter(move |field| field.section() == self)
+        Field::iter().filter(move |field| field.section() == self)
     }
 }
 
@@ -80,7 +70,9 @@ pub enum Kind {
 }
 
 /// One setting in config.toml
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, EnumIter,
+)]
 pub enum Field {
     PollInterval,
     MentionNames,
@@ -330,39 +322,6 @@ mod meta {
 }
 
 impl Field {
-    pub const ALL: [Self; 30] = [
-        Self::PollInterval,
-        Self::MentionNames,
-        Self::DatabasePath,
-        Self::JiraSiteUrl,
-        Self::JiraAccountEmail,
-        Self::JiraProjectPrefixes,
-        Self::JiraDoneWithinDays,
-        Self::GitHubApiBase,
-        Self::GitHubOrganization,
-        Self::GitHubLogin,
-        Self::GitHubMergedWithinDays,
-        Self::SlackApiBase,
-        Self::SlackUserId,
-        Self::SlackReviewChannelId,
-        Self::SlackLookbackDays,
-        Self::SlackExcludedChannels,
-        Self::ReviewStatus,
-        Self::AfterMergeStatus,
-        Self::StartStatus,
-        Self::StagingWorkflow,
-        Self::AutoSettleOnMerge,
-        Self::StandupWeekdays,
-        Self::StandupLocalTime,
-        Self::StandupTimeZone,
-        Self::StandupProvider,
-        Self::StandupClaudePath,
-        Self::StandupModel,
-        Self::StandupCodexPath,
-        Self::StandupCodexModel,
-        Self::StandupPrompt,
-    ];
-
     const fn meta(self) -> FieldMeta {
         match self {
             Self::PollInterval => meta::POLL_INTERVAL,
@@ -408,39 +367,7 @@ impl Field {
     #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
         let key = key.split_once('[').map_or(key, |(base, _)| base);
-        match key {
-            "poll_interval_seconds" => Some(Self::PollInterval),
-            "mention_names" => Some(Self::MentionNames),
-            "database_path" => Some(Self::DatabasePath),
-            "jira.site_url" => Some(Self::JiraSiteUrl),
-            "jira.account_email" => Some(Self::JiraAccountEmail),
-            "jira.project_prefixes" => Some(Self::JiraProjectPrefixes),
-            "jira.done_within_days" => Some(Self::JiraDoneWithinDays),
-            "github.api_base" => Some(Self::GitHubApiBase),
-            "github.organization" => Some(Self::GitHubOrganization),
-            "github.login" => Some(Self::GitHubLogin),
-            "github.merged_within_days" => Some(Self::GitHubMergedWithinDays),
-            "slack.api_base" => Some(Self::SlackApiBase),
-            "slack.user_id" => Some(Self::SlackUserId),
-            "slack.review_channel_id" => Some(Self::SlackReviewChannelId),
-            "slack.lookback_days" => Some(Self::SlackLookbackDays),
-            "slack.excluded_channels" => Some(Self::SlackExcludedChannels),
-            "workflow.review_status" => Some(Self::ReviewStatus),
-            "workflow.after_merge_status" => Some(Self::AfterMergeStatus),
-            "workflow.start_status" => Some(Self::StartStatus),
-            "workflow.staging_workflow" => Some(Self::StagingWorkflow),
-            "auto_settle.on_merge" => Some(Self::AutoSettleOnMerge),
-            "standup.weekdays" => Some(Self::StandupWeekdays),
-            "standup.local_time" => Some(Self::StandupLocalTime),
-            "standup.time_zone" => Some(Self::StandupTimeZone),
-            "standup.provider" => Some(Self::StandupProvider),
-            "standup.claude_path" => Some(Self::StandupClaudePath),
-            "standup.model" => Some(Self::StandupModel),
-            "standup.codex_path" => Some(Self::StandupCodexPath),
-            "standup.codex_model" => Some(Self::StandupCodexModel),
-            "standup.prompt" => Some(Self::StandupPrompt),
-            _ => None,
-        }
+        Self::iter().find(|field| field.key() == key)
     }
 
     #[must_use]

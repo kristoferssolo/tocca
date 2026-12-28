@@ -28,6 +28,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+use strum::IntoEnumIterator;
 use thiserror::Error;
 use toml_edit::{DocumentMut, Item};
 
@@ -110,7 +111,7 @@ impl ConfigFile {
     pub fn form(&self) -> Result<SettingsForm, ConfigError> {
         let document = self.document()?;
         let mut form = SettingsForm::default();
-        for field in Field::ALL {
+        for field in Field::iter() {
             let shown = lookup(&document, field)
                 .and_then(Item::as_value)
                 .map_or_else(String::new, show);
@@ -129,7 +130,7 @@ impl ConfigFile {
     pub fn apply(&self, form: &SettingsForm) -> Result<(String, Config), SaveError> {
         let mut document = self.document()?;
         let mut errors = Vec::new();
-        for field in Field::ALL {
+        for field in Field::iter() {
             if let Err(error) = apply_field(&mut document, field, form.get(field)) {
                 errors.push(error);
             }
@@ -640,8 +641,7 @@ review_channel_id = \"C0123456789\"
             .into_iter()
             .map(|problem| problem.field)
             .collect::<Vec<_>>();
-        let expected = Field::ALL
-            .into_iter()
+        let expected = Field::iter()
             .filter(|field| field.required())
             .map(Some)
             .collect::<Vec<_>>();
@@ -741,7 +741,7 @@ review_channel_id = \"C0123456789\"
             Field::StagingWorkflow,
             Field::StandupCodexModel,
         ];
-        for field in Field::ALL {
+        for field in Field::iter() {
             if !field.required() && !examples.contains(&field) {
                 form.set(field, field.placeholder().to_owned());
             }

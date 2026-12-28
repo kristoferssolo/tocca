@@ -12,6 +12,7 @@ use crate::{
 };
 use dioxus::{core::spawn_forever, prelude::*};
 use std::collections::{HashMap, HashSet};
+use strum::IntoEnumIterator;
 
 /// Focuses the element whose id it receives once it renders
 const FOCUS_SCRIPT: &str = "const id = await dioxus.recv(); \
@@ -169,7 +170,7 @@ impl SettingsState {
         let previous = self.draft.peek().clone();
         let mut draft = view.form.clone();
         if let Some(since) = since {
-            for field in Field::ALL {
+            for field in Field::iter() {
                 if previous.get(field) != since.get(field) {
                     draft.set(field, previous.get(field).to_owned());
                 }
@@ -201,9 +202,7 @@ impl SettingsState {
             return false;
         };
         let draft = self.draft.peek();
-        Field::ALL
-            .into_iter()
-            .any(|field| changed(draft.get(field), view.form.get(field)))
+        Field::iter().any(|field| changed(draft.get(field), view.form.get(field)))
     }
 
     /// config.toml as last read has problems, which saving even an unchanged
@@ -417,8 +416,7 @@ pub(super) fn changed(edited: &str, original: &str) -> bool {
 
 /// The settings `service` connects with
 fn service_fields(service: Service) -> impl Iterator<Item = Field> {
-    Section::ALL
-        .into_iter()
+    Section::iter()
         .filter(move |section| section.service() == Some(service))
         .flat_map(Section::fields)
 }
