@@ -15,6 +15,7 @@ use tokio::{
 ///
 /// Dropping the handle signals the poller to exit. Call [`PollHandle::stop`]
 /// to wait for the task to finish cleanly.
+#[must_use = "dropping the handle stops polling"]
 #[derive(Debug)]
 pub struct PollHandle {
     shutdown: watch::Sender<()>,
