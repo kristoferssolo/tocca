@@ -17,12 +17,7 @@ use crate::{
     },
     text::capitalize,
 };
-use reqwest::Client;
-use std::{
-    path::{Path, PathBuf},
-    sync::OnceLock,
-    time::Duration,
-};
+use std::{path::Path, sync::OnceLock, time::Duration};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -206,17 +201,13 @@ fn token_state(store: &dyn SecretStore, service: Service) -> TokenState {
     }
 }
 
-fn config_path() -> Result<PathBuf, SettingsError> {
-    Ok(Config::default_path()?)
-}
-
 /// Every problem `form` would have once saved
 ///
 /// # Errors
 ///
 /// Fails when config.toml cannot be read.
 pub fn check(form: &SettingsForm) -> Result<Vec<FieldError>, SettingsError> {
-    let file = ConfigFile::read(&config_path()?)?;
+    let file = ConfigFile::read(&Config::default_path()?)?;
     Ok(match file.apply(form) {
         Ok(_) => Vec::new(),
         Err(SaveError::Invalid(problems)) => problems,
@@ -232,7 +223,7 @@ pub fn check(form: &SettingsForm) -> Result<Vec<FieldError>, SettingsError> {
 /// Fails when config.toml cannot be read or written, or when the backend
 /// cannot restart with the saved file.
 pub async fn save(revision: Option<u64>, form: &SettingsForm) -> Result<Saved, SettingsError> {
-    match ConfigFile::save(&config_path()?, revision, form) {
+    match ConfigFile::save(&Config::default_path()?, revision, form) {
         Ok(_) => {}
         Err(SaveError::Invalid(problems)) => return Ok(Saved::Invalid(problems)),
         Err(SaveError::Changed) => return Ok(Saved::Changed),
@@ -286,7 +277,7 @@ pub async fn test_connection(
     service: Service,
     form: &SettingsForm,
 ) -> Result<String, SettingsError> {
-    let file = ConfigFile::read(&config_path()?)?;
+    let file = ConfigFile::read(&Config::default_path()?)?;
     let config = match file.apply(form) {
         Ok((_, config)) => config,
         Err(SaveError::Invalid(_)) => return Err(SettingsError::Invalid),
@@ -296,22 +287,13 @@ pub async fn test_connection(
     probe(service, &config, &token).await
 }
 
-fn probe_http_client() -> Result<Client, reqwest::Error> {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    if let Some(client) = CLIENT.get() {
-        return Ok(client.clone());
-    }
-    let client = shared_http_client()?;
-    Ok(CLIENT.get_or_init(|| client).clone())
-}
-
 /// One cheap read-only request to `service` as `token`
 async fn probe(
     service: Service,
     config: &Config,
     token: &SecretToken,
 ) -> Result<String, SettingsError> {
-    let http = probe_http_client()?;
+    let http = shared_http_client()?;
     let signed_in = match service {
         Service::Jira => {
             let jira = &config.jira;
@@ -378,7 +360,7 @@ mod tests {
     use reqwest::Url;
     use rstest::{fixture, rstest};
     use serde_json::json;
-    use std::{assert_matches, fs};
+    use std::{assert_matches, fs, path::PathBuf};
     use tempfile::TempDir;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
