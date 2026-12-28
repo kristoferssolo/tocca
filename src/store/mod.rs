@@ -158,6 +158,31 @@ mod tests {
 
         let reopened = assert_ok!(Store::open(&nested_path).await);
         assert_eq!(reopened.saved().await.marks, HashMap::new());
+        let settings = assert_ok!(
+            sqlx::query!(
+                r#"
+                SELECT
+                    lower(journal_mode) AS "journal_mode!: String",
+                    CAST(synchronous AS INTEGER) AS "synchronous!: i64",
+                    CAST(foreign_keys AS INTEGER) AS "foreign_keys!: i64",
+                    CAST(temp_store AS INTEGER) AS "temp_store!: i64",
+                    CAST(cache_size AS INTEGER) AS "cache_size!: i64"
+                FROM
+                    pragma_journal_mode,
+                    pragma_synchronous,
+                    pragma_foreign_keys,
+                    pragma_temp_store,
+                    pragma_cache_size
+                "#
+            )
+            .fetch_one(&reopened.pool)
+            .await
+        );
+        assert_eq!(settings.journal_mode, "wal");
+        assert_eq!(settings.synchronous, 1, "NORMAL");
+        assert_eq!(settings.foreign_keys, 1);
+        assert_eq!(settings.temp_store, 2, "MEMORY");
+        assert_eq!(settings.cache_size, -16_000);
         reopened.close().await;
     }
 
