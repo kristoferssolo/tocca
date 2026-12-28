@@ -417,7 +417,6 @@
   .work-line:is(:hover, :focus-within) .work-age {
     width: 96px;
   }
-  /* A Todo item that changed since the user last opened it */
   /* Where a message mentions the user, as Slack marks it */
   .mention-me {
     padding: 0 2px;
