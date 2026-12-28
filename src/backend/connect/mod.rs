@@ -779,7 +779,8 @@ mod tests {
                     }
                 }
             })))
-            .expect(4)
+            // One request per pull request search
+            .expect(5)
             .mount(&server)
             .await;
         Mock::given(method("GET"))

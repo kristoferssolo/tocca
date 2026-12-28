@@ -1,0 +1,53 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 1,
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "reviewed-merged-page-1"
+      },
+      "nodes": [
+        {
+          "id": "PR_loom40",
+          "repository": {
+            "nameWithOwner": "paper-grove/loom",
+            "defaultBranchRef": {
+              "name": "main"
+            }
+          },
+          "number": 40,
+          "title": "Cache the status page",
+          "url": "https://github.com/paper-grove/loom/pull/40",
+          "author": {
+            "login": "moss-tern",
+            "name": null
+          },
+          "state": "MERGED",
+          "isDraft": false,
+          "headRefName": "feat/cache",
+          "baseRefName": "main",
+          "updatedAt": "2026-07-26T14:00:00Z",
+          "mergedAt": "2026-07-23T10:00:00Z",
+          "reviewDecision": "APPROVED",
+          "statusCheckRollup": {
+            "state": "SUCCESS"
+          },
+          "myVerdict": {
+            "nodes": [
+              {
+                "state": "APPROVED"
+              }
+            ]
+          },
+          "myLatestReview": {
+            "nodes": [
+              {
+                "submittedAt": "2026-07-22T09:30:00Z"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

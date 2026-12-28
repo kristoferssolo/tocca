@@ -21,6 +21,8 @@ pub struct PullRequestNode {
     /// The user's latest review that was not only a comment, fetched for
     /// others' pull requests
     my_verdict: Option<VerdictConnection>,
+    /// The user's latest review of any kind, fetched for others' pull requests
+    my_latest_review: Option<ReviewConnection>,
     repository: Repository,
     number: u64,
     title: String,
@@ -78,6 +80,14 @@ impl PullRequestNode {
             .flatten()
             .flatten()
             .any(|review| review.state == VerdictState::Approved);
+        let my_reviewed_at = self
+            .my_latest_review
+            .and_then(|reviews| reviews.nodes)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|review| review.submitted_at)
+            .max();
         let ticket = TicketKey::find_in(&self.head_ref_name, ticket_projects)
             .or_else(|| TicketKey::find_in(&self.title, ticket_projects));
         let (unanswered, reviewed_at) = if role == PrRole::Author {
@@ -122,6 +132,7 @@ impl PullRequestNode {
             unanswered,
             reviewed_at,
             approved_by_me,
+            my_reviewed_at,
             ticket,
             updated_at: self.updated_at,
             merged_at: self.merged_at,

@@ -115,7 +115,7 @@ impl<'a> Scope<'a> {
                 }
                 Context::PullRequest(pr) => {
                     if let Some(kind) = closed_or_reviewed_kind(pr) {
-                        sort(Some(pr.updated_at), &mut || kind.finish(pr));
+                        sort(Some(kind.at(pr)), &mut || kind.finish(pr));
                     }
                 }
                 Context::Ticket(ticket) if ticket.category == StatusCategory::Done => {
@@ -196,6 +196,16 @@ enum ClosedOrReviewed {
 }
 
 impl ClosedOrReviewed {
+    /// GitHub does not say here when a pull request closed, so its last
+    /// change dates that. Snapshots saved before review times were kept fall
+    /// back to it too.
+    fn at(self, pr: &PullRequest) -> Timestamp {
+        match self {
+            Self::Closed => pr.updated_at,
+            Self::Reviewed => pr.my_reviewed_at.unwrap_or(pr.updated_at),
+        }
+    }
+
     fn finish(self, pr: &PullRequest) -> Finished {
         match self {
             Self::Closed => Finished::outcome(
@@ -210,8 +220,6 @@ impl ClosedOrReviewed {
     }
 }
 
-/// GitHub does not say here when the user reviewed, or when a pull request
-/// closed, so its last change dates both
 const fn closed_or_reviewed_kind(pr: &PullRequest) -> Option<ClosedOrReviewed> {
     match (pr.role, pr.state) {
         (PrRole::Author, PrState::Closed) => Some(ClosedOrReviewed::Closed),
@@ -436,6 +444,18 @@ mod tests {
         Context::PullRequest(pr)
     }
 
+    /// A pull request reviewed at `at` that changed again after the cutoff, as
+    /// one does when its author merges it
+    fn reviewed_then_merged(at: &str) -> Context {
+        let mut context = reviewed(AFTER);
+        if let Context::PullRequest(pr) = &mut context {
+            pr.state = PrState::Merged;
+            pr.merged_at = Some(timestamp(AFTER));
+            pr.my_reviewed_at = Some(timestamp(at));
+        }
+        context
+    }
+
     fn reviewed(updated_at: &str) -> Context {
         let mut pr = builders::pull_request(
             ("app", 7),
@@ -517,6 +537,14 @@ mod tests {
         &["I reviewed someone else's pull request: Import"],
     )]
     #[case::reviewed_before_the_window(vec![reviewed(BEFORE)], settled(DURING), &[])]
+    #[case::reviewed_in_the_window_and_merged_later(
+        vec![reviewed_then_merged(DURING)],
+        settled(AFTER),
+        &["I reviewed someone else's pull request: Import"],
+    )]
+    #[case::reviewed_before_the_window_and_merged_later(
+        vec![reviewed_then_merged(BEFORE)], settled(AFTER), &[],
+    )]
     #[case::open_ticket_settled_by_hand(
         vec![ticket("APP-8", StatusCategory::InProgress, BEFORE)],
         settled(DURING),
