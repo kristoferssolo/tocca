@@ -366,7 +366,7 @@ pub enum CustomSnooze<'a> {
 mod tests {
     use super::*;
     use crate::ui::snooze::presets::resolve::resolve;
-    use claims::{assert_ok, assert_some, assert_some_eq};
+    use claims::{assert_ok, assert_ok_eq, assert_some, assert_some_eq};
     use jiff::{ZonedDateTime, tz::TimeZone};
     use rstest::rstest;
 
@@ -648,6 +648,26 @@ mod tests {
         claims::assert_err!(serde_json::from_str::<Vec<SnoozePreset>>(
             r#"[{"kind":"at","day":"monday","time":"9:00"}]"#
         ));
+    }
+
+    #[rstest]
+    #[case(PresetDay::Today, "today")]
+    #[case(PresetDay::Tomorrow, "tomorrow")]
+    #[case(PresetDay::Monday, "monday")]
+    #[case(PresetDay::Tuesday, "tuesday")]
+    #[case(PresetDay::Wednesday, "wednesday")]
+    #[case(PresetDay::Thursday, "thursday")]
+    #[case(PresetDay::Friday, "friday")]
+    #[case(PresetDay::Saturday, "saturday")]
+    #[case(PresetDay::Sunday, "sunday")]
+    fn preset_days_keep_their_stored_names(#[case] day: PresetDay, #[case] name: &str) {
+        let preset = on(day, "09:00");
+        assert_eq!(preset.id(), format!("at:{name}:09:00"));
+        assert_some_eq!(PresetDay::from_key(name), day);
+
+        let stored = format!(r#"{{"kind":"at","day":"{name}","time":"09:00"}}"#);
+        assert_ok_eq!(serde_json::from_str::<SnoozePreset>(&stored), preset);
+        assert_ok_eq!(serde_json::to_string(&preset), stored);
     }
 
     #[test]
