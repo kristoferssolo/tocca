@@ -33,10 +33,7 @@ pub use crate::ui::view::{
     reviewers::{Picks, ReviewerChoice, ReviewerRow, takes_usual},
     search::SearchQuery,
     step::{StartKind, next_step, start_kind},
-    tabs::{
-        Tab, active_tab, long_label, move_tab, order_tabs, step_tab, tab_key, tab_readable_keys,
-        tabs,
-    },
+    tabs::{Tab, active_tab, long_label, move_tab, order_tabs, step_tab, tab_key, tabs},
 };
 
 #[cfg(test)]
