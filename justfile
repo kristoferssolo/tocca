@@ -90,7 +90,7 @@ test *ARGS:
 # Run the benchmarks one at a time and print their timings
 [group("checks")]
 bench *ARGS:
-    cargo nextest run --lib --cargo-profile local --no-default-features --features server --run-ignored only --test-threads 1 --no-capture {{ ARGS }}
+    cargo nextest run --lib --cargo-profile local --no-default-features --features server --run-ignored only --no-capture {{ ARGS }}
 
 # Build documentation, including private items
 [group("checks")]
