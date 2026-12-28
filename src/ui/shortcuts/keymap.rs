@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
-    fmt,
+    fmt, iter,
 };
 use strum::IntoEnumIterator;
 
@@ -134,20 +134,7 @@ impl Chord {
     /// In one piece for text, such as `⇧U` or `Shift+U`
     #[must_use]
     pub fn label(&self, mac: bool) -> String {
-        let mut out = String::with_capacity(self.0.len().saturating_add(4));
-        for (modifier, name) in platform_modifiers(mac) {
-            if self.has(modifier) {
-                if !mac && !out.is_empty() {
-                    out.push('+');
-                }
-                out.push_str(name);
-            }
-        }
-        if !mac && !out.is_empty() {
-            out.push('+');
-        }
-        out.push_str(&self.key_name(mac));
-        out
+        self.keys(mac).join(if mac { "" } else { "+" })
     }
 
     /// For `aria-keyshortcuts`
@@ -165,25 +152,18 @@ impl Chord {
             "backspace" => Cow::Borrowed("Backspace"),
             _ => self.key_name(mac),
         };
-        let mut out = String::with_capacity(self.0.len().saturating_add(8));
-        for modifier in MODIFIERS {
-            if self.has(modifier) {
-                if !out.is_empty() {
-                    out.push('+');
-                }
-                out.push_str(match modifier {
-                    "mod" if mac => "Meta",
-                    "alt" => "Alt",
-                    "shift" => "Shift",
-                    _ => "Control",
-                });
-            }
-        }
-        if !out.is_empty() {
-            out.push('+');
-        }
-        out.push_str(&key);
-        out
+        MODIFIERS
+            .into_iter()
+            .filter(|modifier| self.has(modifier))
+            .map(|modifier| match modifier {
+                "mod" if mac => "Meta",
+                "alt" => "Alt",
+                "shift" => "Shift",
+                _ => "Control",
+            })
+            .chain(iter::once(key.as_ref()))
+            .collect::<Vec<_>>()
+            .join("+")
     }
 }
 
@@ -309,40 +289,16 @@ impl Keymap {
 
     /// Whether the keybindings search `query` finds `command`, by its name,
     /// one of its other names, or its key
-    #[cfg(test)]
     #[must_use]
     pub fn matches(&self, command: Command, query: &str, mac: bool) -> bool {
-        let query = query.trim();
-        if query.is_empty() {
-            return true;
-        }
-        self.matches_normalized(command, &query.to_lowercase(), mac)
-    }
-
-    /// Whether `command` matches `query` (already trimmed and lowercased),
-    /// checking its name, aliases, and assigned key.
-    #[must_use]
-    pub fn matches_normalized(&self, command: Command, query: &str, mac: bool) -> bool {
-        if query.is_empty() {
-            return true;
-        }
+        let query = query.trim().to_lowercase();
         let is_key = self
             .chord(command)
             .is_some_and(|chord| chord.0 == query || chord.label(mac).to_lowercase() == query);
-        if is_key {
-            return true;
-        }
-        if !query.is_ascii() {
-            return false;
-        }
-        let needle = query.as_bytes();
-        std::iter::once(command.label())
-            .chain(command.aliases().iter().copied())
-            .any(|name| {
-                name.as_bytes()
-                    .windows(needle.len())
-                    .any(|window| window.eq_ignore_ascii_case(needle))
-            })
+        is_key
+            || iter::once(command.label())
+                .chain(command.aliases().iter().copied())
+                .any(|name| name.to_lowercase().contains(&query))
     }
 }
 
