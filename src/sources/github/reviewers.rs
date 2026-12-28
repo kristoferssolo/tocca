@@ -4,7 +4,7 @@ use crate::{
     domain::{Person, ReviewerChange, ReviewerOptions},
     sources::github::{
         GitHubClient, GitHubError,
-        model::{Actor, Page},
+        model::{Actor, Connection, Page},
     },
 };
 use reqwest::Method;
@@ -35,17 +35,6 @@ struct UserVariables<'a> {
 #[derive(Deserialize)]
 struct History {
     search: Page<Asked>,
-}
-
-#[derive(Deserialize)]
-struct Connection<T> {
-    nodes: Option<Vec<Option<T>>>,
-}
-
-impl<T> Connection<T> {
-    fn into_items(self) -> impl Iterator<Item = T> {
-        self.nodes.into_iter().flatten().flatten()
-    }
 }
 
 #[derive(Deserialize)]
