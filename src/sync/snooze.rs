@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
-use tokio::{spawn, sync::watch, time};
+use tokio::{spawn, sync::watch, task, time};
 
 /// Upper bound on a single sleep chunk so far-future snoozes stay well inside
 /// Tokio's timer wheel range and never risk overflowing `Instant`.
@@ -45,6 +45,10 @@ async fn run_snooze_expiry(
             let now = (inner.clock)();
             let Some(wait) = duration_until(now, until) else {
                 let _ = inner.mutate_and_rebuild(|_| {});
+                drop(inner);
+                // The rebuild reads the clock again, so one that moved back
+                // keeps the snooze and must not spin here
+                task::yield_now().await;
                 continue;
             };
             wait
@@ -95,7 +99,7 @@ mod tests {
     use jiff::SignedDuration;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::TempDir;
-    use tokio::{task, time::Instant};
+    use tokio::time::Instant;
 
     const START: &str = "2026-12-11T10:00:00Z";
 
