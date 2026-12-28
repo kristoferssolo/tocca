@@ -287,7 +287,9 @@ mod tests {
     use super::*;
     use crate::{
         store::{Source, Store},
-        sync::{ContextSource, SourceError, SourceFetch, tests::without_auto_advance},
+        sync::{
+            ContextSource, SourceError, SourceFetch, SourceFuture, tests::without_auto_advance,
+        },
     };
     use claims::{assert_ok, assert_some};
     use jiff::Timestamp;
@@ -314,7 +316,7 @@ mod tests {
             self.source
         }
 
-        fn fetch(&self) -> impl Future<Output = Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let next = self
                 .responses
@@ -322,7 +324,7 @@ mod tests {
                 .expect("lock")
                 .pop_front()
                 .unwrap_or_else(|| Ok(SourceFetch::default()));
-            ready(next)
+            Box::pin(ready(next))
         }
     }
 

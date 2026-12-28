@@ -2,12 +2,9 @@ use crate::{
     domain::{Context, LinkType, ReviewerChange, ReviewerOptions, Ticket, TicketKey},
     sources::{github::GitHubClient, jira::JiraClient},
     store::Source,
-    sync::{
-        error::SourceError,
-        source::{
-            ContextSource, DraftFinisher, ReviewRequester, SourceFetch, TicketFetcher,
-            TicketLinker, TicketTransitioner,
-        },
+    sync::source::{
+        ContextSource, DraftFinisher, ReviewRequester, SourceFetch, SourceFuture, TicketFetcher,
+        TicketLinker, TicketTransitioner,
     },
 };
 use std::fmt;
@@ -36,44 +33,47 @@ impl ContextSource for JiraSource {
         Source::Jira
     }
 
-    async fn fetch(&self) -> Result<SourceFetch, SourceError> {
-        let tickets = self.client.assigned_tickets(self.done_within_days).await?;
-        let contexts = tickets.into_iter().map(Context::Ticket).collect();
-        Ok(SourceFetch::contexts(contexts))
+    fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+        Box::pin(async move {
+            let tickets = self.client.assigned_tickets(self.done_within_days).await?;
+            let contexts = tickets.into_iter().map(Context::Ticket).collect();
+            Ok(SourceFetch::contexts(contexts))
+        })
     }
 }
 
 impl TicketTransitioner for JiraSource {
-    async fn transition_ticket(&self, key: &TicketKey, to_status: &str) -> Result<(), SourceError> {
-        self.client.transition(key, to_status).await?;
-        Ok(())
+    fn transition_ticket<'a>(
+        &'a self,
+        key: &'a TicketKey,
+        to_status: &'a str,
+    ) -> SourceFuture<'a, ()> {
+        Box::pin(async move { Ok(self.client.transition(key, to_status).await?) })
     }
 }
 
 impl TicketFetcher for JiraSource {
-    async fn fetch_tickets(&self, keys: &[TicketKey]) -> Result<Vec<Ticket>, SourceError> {
-        Ok(self.client.tickets(keys).await?)
+    fn fetch_tickets<'a>(&'a self, keys: &'a [TicketKey]) -> SourceFuture<'a, Vec<Ticket>> {
+        Box::pin(async move { Ok(self.client.tickets(keys).await?) })
     }
 }
 
 impl TicketLinker for JiraSource {
-    async fn link_types(&self) -> Result<Vec<LinkType>, SourceError> {
-        Ok(self.client.link_types().await?)
+    fn link_types(&self) -> SourceFuture<'_, Vec<LinkType>> {
+        Box::pin(async move { Ok(self.client.link_types().await?) })
     }
 
-    async fn link_tickets(
-        &self,
-        from: &TicketKey,
-        to: &TicketKey,
-        link_type: &str,
-    ) -> Result<(), SourceError> {
-        self.client.link(from, to, link_type).await?;
-        Ok(())
+    fn link_tickets<'a>(
+        &'a self,
+        from: &'a TicketKey,
+        to: &'a TicketKey,
+        link_type: &'a str,
+    ) -> SourceFuture<'a, ()> {
+        Box::pin(async move { Ok(self.client.link(from, to, link_type).await?) })
     }
 
-    async fn set_parent(&self, key: &TicketKey, parent: &TicketKey) -> Result<(), SourceError> {
-        self.client.set_parent(key, parent).await?;
-        Ok(())
+    fn set_parent<'a>(&'a self, key: &'a TicketKey, parent: &'a TicketKey) -> SourceFuture<'a, ()> {
+        Box::pin(async move { Ok(self.client.set_parent(key, parent).await?) })
     }
 }
 
@@ -108,39 +108,39 @@ impl ContextSource for GitHubSource {
         Source::GitHub
     }
 
-    async fn fetch(&self) -> Result<SourceFetch, SourceError> {
-        let pull_requests = self
-            .client
-            .fetch_pull_requests(self.merged_within_days)
-            .await?;
-        let contexts = pull_requests
-            .into_iter()
-            .map(Context::PullRequest)
-            .collect();
-        Ok(SourceFetch::contexts(contexts))
+    fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+        Box::pin(async move {
+            let pull_requests = self
+                .client
+                .fetch_pull_requests(self.merged_within_days)
+                .await?;
+            let contexts = pull_requests
+                .into_iter()
+                .map(Context::PullRequest)
+                .collect();
+            Ok(SourceFetch::contexts(contexts))
+        })
     }
 }
 
 impl DraftFinisher for GitHubSource {
-    async fn mark_ready(&self, repo: &str, number: u64) -> Result<(), SourceError> {
-        self.client.mark_ready(repo, number).await?;
-        Ok(())
+    fn mark_ready<'a>(&'a self, repo: &'a str, number: u64) -> SourceFuture<'a, ()> {
+        Box::pin(async move { Ok(self.client.mark_ready(repo, number).await?) })
     }
 }
 
 impl ReviewRequester for GitHubSource {
-    async fn reviewer_options(&self, repo: &str) -> Result<ReviewerOptions, SourceError> {
-        Ok(self.client.reviewer_options(repo).await?)
+    fn reviewer_options<'a>(&'a self, repo: &'a str) -> SourceFuture<'a, ReviewerOptions> {
+        Box::pin(async move { Ok(self.client.reviewer_options(repo).await?) })
     }
 
-    async fn change_reviewers(
-        &self,
-        repo: &str,
+    fn change_reviewers<'a>(
+        &'a self,
+        repo: &'a str,
         number: u64,
-        change: &ReviewerChange,
-    ) -> Result<(), SourceError> {
-        self.client.change_reviewers(repo, number, change).await?;
-        Ok(())
+        change: &'a ReviewerChange,
+    ) -> SourceFuture<'a, ()> {
+        Box::pin(async move { Ok(self.client.change_reviewers(repo, number, change).await?) })
     }
 }
 

@@ -7,7 +7,7 @@ use crate::{
         ActionOutcome, SyncService,
         error::{Result, SyncError},
         reviewers::AskAgain,
-        source::ErasedDraftFinisher,
+        source::DraftFinisher,
     },
 };
 
@@ -61,7 +61,7 @@ impl SyncService {
 
     async fn mark_ready(
         &self,
-        finisher: &dyn ErasedDraftFinisher,
+        finisher: &dyn DraftFinisher,
         repo: &str,
         numbers: &[u64],
     ) -> Result<()> {
@@ -82,7 +82,7 @@ mod tests {
         store::Store,
         sync::{
             ContextSource, DraftFinisher, ReviewRequester, ReviewSharer, SharePullRequest,
-            SourceError, SourceFetch, tests::open_store,
+            SourceError, SourceFetch, SourceFuture, tests::open_store,
         },
     };
     use claims::{assert_err, assert_ok, assert_some};
@@ -164,65 +164,55 @@ mod tests {
             Source::GitHub
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
-            ready(Ok(SourceFetch::contexts(self.0.pull_requests())))
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+            Box::pin(ready(Ok(SourceFetch::contexts(self.0.pull_requests()))))
         }
     }
 
     impl DraftFinisher for FakeGitHub {
-        fn mark_ready(
-            &self,
-            _repo: &str,
-            number: u64,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            ready(self.0.with(|world| {
+        fn mark_ready<'a>(&'a self, _repo: &'a str, number: u64) -> SourceFuture<'a, ()> {
+            Box::pin(ready(self.0.with(|world| {
                 if world.refuses_ready == Some(number) {
                     return Err(SourceError::new("no write access"));
                 }
                 world.ready.push(number);
                 Ok(())
-            }))
+            })))
         }
     }
 
     impl ReviewRequester for FakeGitHub {
-        fn reviewer_options(
-            &self,
-            _repo: &str,
-        ) -> impl Future<Output = std::result::Result<ReviewerOptions, SourceError>> {
-            ready(Ok(ReviewerOptions::default()))
+        fn reviewer_options<'a>(&'a self, _repo: &'a str) -> SourceFuture<'a, ReviewerOptions> {
+            Box::pin(ready(Ok(ReviewerOptions::default())))
         }
 
-        fn change_reviewers(
-            &self,
-            _repo: &str,
+        fn change_reviewers<'a>(
+            &'a self,
+            _repo: &'a str,
             number: u64,
-            change: &ReviewerChange,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            ready(self.0.with(|world| {
+            change: &'a ReviewerChange,
+        ) -> SourceFuture<'a, ()> {
+            Box::pin(ready(self.0.with(|world| {
                 if world.refuses_changes {
                     return Err(SourceError::new("not a collaborator"));
                 }
                 world.changes.push((number, change.clone()));
                 Ok(())
-            }))
+            })))
         }
     }
 
     struct FakeSlack(World);
 
     impl ReviewSharer for FakeSlack {
-        fn share_for_review(
-            &self,
-            prs: &[SharePullRequest],
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            ready(self.0.with(|world| {
+        fn share_for_review<'a>(&'a self, prs: &'a [SharePullRequest]) -> SourceFuture<'a, ()> {
+            Box::pin(ready(self.0.with(|world| {
                 if world.refuses_posts {
                     return Err(SourceError::new("channel_not_found"));
                 }
                 world.posts.push(prs.iter().map(|pr| pr.number).collect());
                 Ok(())
-            }))
+            })))
         }
     }
 

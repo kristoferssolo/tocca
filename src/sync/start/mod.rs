@@ -369,7 +369,7 @@ mod tests {
         fixtures::builders,
         store::Store,
         sync::{
-            ContextSource, SourceError, SourceFetch, TicketTransitioner,
+            ContextSource, SourceError, SourceFetch, SourceFuture, TicketTransitioner,
             tests::{open_store, ts},
         },
     };
@@ -433,28 +433,28 @@ mod tests {
             Source::Jira
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             let status = self.status.lock().expect("lock").clone();
             let mut context = ticket(&status, self.at);
             if let Context::Ticket(ticket) = &mut context {
                 ticket.not_mine = self.not_mine;
             }
-            ready(Ok(SourceFetch::contexts(vec![context])))
+            Box::pin(ready(Ok(SourceFetch::contexts(vec![context]))))
         }
     }
 
     impl TicketTransitioner for FakeJira {
-        fn transition_ticket(
-            &self,
-            _key: &TicketKey,
-            to_status: &str,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
+        fn transition_ticket<'a>(
+            &'a self,
+            _key: &'a TicketKey,
+            to_status: &'a str,
+        ) -> SourceFuture<'a, ()> {
             if self.refuse.load(Ordering::SeqCst) {
-                return ready(Err(SourceError::new("no transition to In Progress")));
+                return Box::pin(ready(Err(SourceError::new("no transition to In Progress"))));
             }
             self.transitions.fetch_add(1, Ordering::SeqCst);
             to_status.clone_into(&mut self.status.lock().expect("lock"));
-            ready(Ok(()))
+            Box::pin(ready(Ok(())))
         }
     }
 
@@ -468,10 +468,10 @@ mod tests {
             Source::Slack
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
-            ready(Ok(SourceFetch::contexts(
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+            Box::pin(ready(Ok(SourceFetch::contexts(
                 self.contexts.lock().expect("lock").clone(),
-            )))
+            ))))
         }
     }
 

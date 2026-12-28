@@ -5,7 +5,7 @@ use crate::{
     sync::{
         SourceOutcome,
         error::SourceError,
-        source::{ErasedContextSource, ErasedTicketFetcher, SourceFetch},
+        source::{ContextSource, SourceFetch, TicketFetcher},
         state::AppliedSourceUpdate,
     },
 };
@@ -24,7 +24,7 @@ const SLOW_FETCH: Duration = Duration::from_secs(10);
 const SLOW_SAVE: Duration = Duration::from_secs(1);
 
 /// The tickets the user added by hand and what reads them
-pub(super) type AddedTickets = (Arc<dyn ErasedTicketFetcher>, Vec<TicketKey>);
+pub(super) type AddedTickets = (Arc<dyn TicketFetcher>, Vec<TicketKey>);
 
 /// Each source's fetch result, and how long each fetch took
 pub(super) type Fetched = (
@@ -113,7 +113,7 @@ pub(super) fn log_saved_refresh(
 }
 
 pub(super) async fn fetch_sources_concurrently(
-    adapters: Vec<Arc<dyn ErasedContextSource>>,
+    adapters: Vec<Arc<dyn ContextSource>>,
     mut added: Option<AddedTickets>,
     timeout: Duration,
 ) -> Fetched {
@@ -169,7 +169,7 @@ pub(super) async fn fetch_sources_concurrently(
 /// Fetches `adapter`, then the tickets in `added` it did not return. Either
 /// failing fails the whole fetch, so the cached tickets stay.
 async fn fetch_with_added(
-    adapter: &dyn ErasedContextSource,
+    adapter: &dyn ContextSource,
     added: Option<AddedTickets>,
 ) -> std::result::Result<SourceFetch, SourceError> {
     let mut fetch = adapter.fetch().await?;

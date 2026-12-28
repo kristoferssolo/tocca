@@ -214,7 +214,7 @@ mod tests {
         },
         fixtures::builders,
         store::{Source, Store},
-        sync::{ContextSource, SourceError, SourceFetch},
+        sync::{ContextSource, SourceError, SourceFetch, SourceFuture},
     };
     use claims::{assert_none, assert_ok, assert_some};
     use rstest::rstest;
@@ -334,9 +334,9 @@ mod tests {
             Source::Slack
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             let messages = self.0.lock().expect("lock").clone();
-            ready(Ok(SourceFetch::contexts(vec![slack(messages)])))
+            Box::pin(ready(Ok(SourceFetch::contexts(vec![slack(messages)]))))
         }
     }
 

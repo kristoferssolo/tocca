@@ -4,6 +4,7 @@ use crate::{
     store::Source,
     sync::{
         ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceError, SourceFetch,
+        SourceFuture,
     },
 };
 use std::borrow::Cow;
@@ -31,22 +32,24 @@ impl ContextSource for SlackSource {
         Source::Slack
     }
 
-    async fn fetch(&self) -> Result<SourceFetch, SourceError> {
-        let (threads, shared) = self
-            .client
-            .threads_and_shared_pull_requests(&self.review_channel_id)
-            .await?;
-        let contexts = threads.into_iter().map(Context::Slack).collect();
-        let shared_prs = shared
-            .iter()
-            .map(|pr| PullRequestRef::new(&pr.repo, pr.number))
-            .collect();
-        Ok(SourceFetch::with_shared_prs(contexts, shared_prs))
+    fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+        Box::pin(async move {
+            let (threads, shared) = self
+                .client
+                .threads_and_shared_pull_requests(&self.review_channel_id)
+                .await?;
+            let contexts = threads.into_iter().map(Context::Slack).collect();
+            let shared_prs = shared
+                .iter()
+                .map(|pr| PullRequestRef::new(&pr.repo, pr.number))
+                .collect();
+            Ok(SourceFetch::with_shared_prs(contexts, shared_prs))
+        })
     }
 }
 
 impl ReviewSharer for SlackSource {
-    async fn share_for_review(&self, prs: &[SharePullRequest]) -> Result<(), SourceError> {
+    fn share_for_review<'a>(&'a self, prs: &'a [SharePullRequest]) -> SourceFuture<'a, ()> {
         let posts = prs
             .iter()
             .map(|pr| {
@@ -69,10 +72,12 @@ impl ReviewSharer for SlackSource {
                 }
             })
             .collect::<Vec<_>>();
-        self.client
-            .share_since(&self.review_channel_id, &posts, self.client.oldest())
-            .await?;
-        Ok(())
+        Box::pin(async move {
+            Ok(self
+                .client
+                .share_since(&self.review_channel_id, &posts, self.client.oldest())
+                .await?)
+        })
     }
 }
 
@@ -244,7 +249,7 @@ mod tests {
             .await;
         let client = client(&server).excluding(vec!["fun".to_owned(), REVIEW.to_owned()]);
 
-        let fetch = assert_ok!(ContextSource::fetch(&SlackSource::new(client, REVIEW)).await);
+        let fetch = assert_ok!(SlackSource::new(client, REVIEW).fetch().await);
 
         assert_eq!(fetch.contexts, []);
         assert_eq!(fetch.shared_prs.len(), 3);
@@ -276,7 +281,7 @@ mod tests {
             title: None,
             url: None,
         };
-        assert_ok!(ReviewSharer::share_for_review(&source, slice::from_ref(&pr)).await);
+        assert_ok!(source.share_for_review(slice::from_ref(&pr)).await);
     }
 
     #[rstest]
@@ -288,7 +293,7 @@ mod tests {
             .mount(&server)
             .await;
         let source = SlackSource::new(client(&server), REVIEW);
-        let error = assert_err!(ContextSource::fetch(&source).await);
+        let error = assert_err!(source.fetch().await);
         assert_some_eq!(error.retry_after(), Duration::from_secs(60));
         assert_matches!(
             error

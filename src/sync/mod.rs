@@ -33,7 +33,8 @@ pub use crate::sync::{
     polling::{PollConfig, PollHandle},
     source::{
         ContextSource, DraftFinisher, PullRequestRef, ReviewRequester, ReviewSharer,
-        SharePullRequest, SourceFetch, TicketFetcher, TicketLinker, TicketTransitioner,
+        SharePullRequest, SourceFetch, SourceFuture, TicketFetcher, TicketLinker,
+        TicketTransitioner,
     },
     state::{InboxSnapshot, InboxSubscription},
 };
@@ -41,10 +42,6 @@ use crate::{
     store::{Source, Store},
     sync::{
         refresh::RefreshSlot,
-        source::{
-            ErasedContextSource, ErasedDraftFinisher, ErasedReviewRequester, ErasedReviewSharer,
-            ErasedTicketFetcher, ErasedTicketLinker, ErasedTicketTransitioner,
-        },
         start::TicketMoves,
         state::{CachedInputs, RebuildConfig},
     },
@@ -125,13 +122,13 @@ struct SyncServiceInner {
     store: Store,
     rebuild_config: RebuildConfig,
     source_timeout: Duration,
-    sources: BTreeMap<Source, Arc<dyn ErasedContextSource>>,
-    ticket_transitioner: Option<Arc<dyn ErasedTicketTransitioner>>,
-    ticket_linker: Option<Arc<dyn ErasedTicketLinker>>,
-    ticket_fetcher: Option<Arc<dyn ErasedTicketFetcher>>,
-    review_sharer: Option<Arc<dyn ErasedReviewSharer>>,
-    draft_finisher: Option<Arc<dyn ErasedDraftFinisher>>,
-    review_requester: Option<Arc<dyn ErasedReviewRequester>>,
+    sources: BTreeMap<Source, Arc<dyn ContextSource>>,
+    ticket_transitioner: Option<Arc<dyn TicketTransitioner>>,
+    ticket_linker: Option<Arc<dyn TicketLinker>>,
+    ticket_fetcher: Option<Arc<dyn TicketFetcher>>,
+    review_sharer: Option<Arc<dyn ReviewSharer>>,
+    draft_finisher: Option<Arc<dyn DraftFinisher>>,
+    review_requester: Option<Arc<dyn ReviewRequester>>,
     clock: Arc<ClockFn>,
     state: StdMutex<CachedInputs>,
     watch_tx: watch::Sender<Arc<InboxSnapshot>>,
@@ -317,9 +314,9 @@ mod tests {
             self.source
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            ready(Ok(SourceFetch::default()))
+            Box::pin(ready(Ok(SourceFetch::default())))
         }
     }
 

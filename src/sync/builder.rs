@@ -8,10 +8,8 @@ use crate::{
         refresh::RefreshSlot,
         snooze,
         source::{
-            ContextSource, DraftFinisher, ErasedContextSource, ErasedDraftFinisher,
-            ErasedReviewRequester, ErasedReviewSharer, ErasedTicketFetcher, ErasedTicketLinker,
-            ErasedTicketTransitioner, ReviewRequester, ReviewSharer, TicketFetcher, TicketLinker,
-            TicketTransitioner,
+            ContextSource, DraftFinisher, ReviewRequester, ReviewSharer, TicketFetcher,
+            TicketLinker, TicketTransitioner,
         },
         start::TicketMoves,
         state::{CachedInputs, RebuildConfig},
@@ -33,13 +31,13 @@ pub struct SyncServiceBuilder {
     workflow: WorkflowConfig,
     auto_settle_on_merge: bool,
     source_timeout: Duration,
-    sources: BTreeMap<Source, Arc<dyn ErasedContextSource>>,
-    ticket_transitioner: Option<Arc<dyn ErasedTicketTransitioner>>,
-    ticket_linker: Option<Arc<dyn ErasedTicketLinker>>,
-    ticket_fetcher: Option<Arc<dyn ErasedTicketFetcher>>,
-    review_sharer: Option<Arc<dyn ErasedReviewSharer>>,
-    draft_finisher: Option<Arc<dyn ErasedDraftFinisher>>,
-    review_requester: Option<Arc<dyn ErasedReviewRequester>>,
+    sources: BTreeMap<Source, Arc<dyn ContextSource>>,
+    ticket_transitioner: Option<Arc<dyn TicketTransitioner>>,
+    ticket_linker: Option<Arc<dyn TicketLinker>>,
+    ticket_fetcher: Option<Arc<dyn TicketFetcher>>,
+    review_sharer: Option<Arc<dyn ReviewSharer>>,
+    draft_finisher: Option<Arc<dyn DraftFinisher>>,
+    review_requester: Option<Arc<dyn ReviewRequester>>,
     clock: Arc<ClockFn>,
 }
 
@@ -145,7 +143,7 @@ impl SyncServiceBuilder {
         S: ContextSource + TicketTransitioner + 'static,
     {
         let shared = Arc::new(source);
-        let context_source: Arc<dyn ErasedContextSource> = Arc::<S>::clone(&shared);
+        let context_source: Arc<dyn ContextSource> = Arc::<S>::clone(&shared);
         self.sources.insert(shared.source(), context_source);
         self.ticket_transitioner = Some(shared);
         self
@@ -158,7 +156,7 @@ impl SyncServiceBuilder {
         S: ContextSource + ReviewSharer + 'static,
     {
         let shared = Arc::new(source);
-        let context_source: Arc<dyn ErasedContextSource> = Arc::<S>::clone(&shared);
+        let context_source: Arc<dyn ContextSource> = Arc::<S>::clone(&shared);
         self.sources.insert(shared.source(), context_source);
         self.review_sharer = Some(shared);
         self
@@ -171,9 +169,8 @@ impl SyncServiceBuilder {
         let shared = Arc::new(jira);
         self.ticket_linker = Some(Arc::<JiraSource>::clone(&shared));
         self.ticket_fetcher = Some(Arc::<JiraSource>::clone(&shared));
-        let context_source: Arc<dyn ErasedContextSource> = Arc::<JiraSource>::clone(&shared);
-        self.sources
-            .insert(ContextSource::source(&*shared), context_source);
+        let context_source: Arc<dyn ContextSource> = Arc::<JiraSource>::clone(&shared);
+        self.sources.insert(shared.source(), context_source);
         self.ticket_transitioner = Some(shared);
         self
     }
@@ -186,7 +183,7 @@ impl SyncServiceBuilder {
         S: ContextSource + DraftFinisher + ReviewRequester + 'static,
     {
         let shared = Arc::new(source);
-        let context_source: Arc<dyn ErasedContextSource> = Arc::<S>::clone(&shared);
+        let context_source: Arc<dyn ContextSource> = Arc::<S>::clone(&shared);
         self.sources.insert(shared.source(), context_source);
         self.draft_finisher = Some(Arc::<S>::clone(&shared));
         self.review_requester = Some(shared);

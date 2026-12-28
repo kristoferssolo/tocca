@@ -157,7 +157,8 @@ mod tests {
         domain::{Context, PullRequest, StatusCategory, TicketKey},
         fixtures::builders,
         sync::{
-            ContextSource, ReviewSharer, SourceError, SourceFetch, TicketTransitioner,
+            ContextSource, ReviewSharer, SourceError, SourceFetch, SourceFuture,
+            TicketTransitioner,
             tests::{open_store, ts},
         },
     };
@@ -206,23 +207,23 @@ mod tests {
             Source::Jira
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             self.fetch_calls.fetch_add(1, Ordering::SeqCst);
             let status = self.status.lock().expect("lock").clone();
-            ready(Ok(SourceFetch::contexts(vec![ticket(
+            Box::pin(ready(Ok(SourceFetch::contexts(vec![ticket(
                 "OPS-42", &status, self.at,
-            )])))
+            )]))))
         }
     }
 
     impl TicketTransitioner for FakeJira {
-        fn transition_ticket(
-            &self,
-            _key: &TicketKey,
-            to_status: &str,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
+        fn transition_ticket<'a>(
+            &'a self,
+            _key: &'a TicketKey,
+            to_status: &'a str,
+        ) -> SourceFuture<'a, ()> {
             to_status.clone_into(&mut self.status.lock().expect("lock"));
-            ready(Ok(()))
+            Box::pin(ready(Ok(())))
         }
     }
 
@@ -237,9 +238,9 @@ mod tests {
             self.source
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             self.fetch_calls.fetch_add(1, Ordering::SeqCst);
-            ready(Ok(SourceFetch::contexts(self.contexts.clone())))
+            Box::pin(ready(Ok(SourceFetch::contexts(self.contexts.clone()))))
         }
     }
 
@@ -253,30 +254,24 @@ mod tests {
             Source::Slack
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             self.fetch_calls.fetch_add(1, Ordering::SeqCst);
-            ready(Ok(SourceFetch::default()))
+            Box::pin(ready(Ok(SourceFetch::default())))
         }
     }
 
     impl ReviewSharer for FakeSlack {
-        fn share_for_review(
-            &self,
-            prs: &[SharePullRequest],
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
+        fn share_for_review<'a>(&'a self, prs: &'a [SharePullRequest]) -> SourceFuture<'a, ()> {
             self.shared.lock().expect("lock").push(prs.to_vec());
-            ready(Ok(()))
+            Box::pin(ready(Ok(())))
         }
     }
 
     struct FailingSharer;
 
     impl ReviewSharer for FailingSharer {
-        fn share_for_review(
-            &self,
-            _prs: &[SharePullRequest],
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            ready(Err(SourceError::new("channel_not_found")))
+        fn share_for_review<'a>(&'a self, _prs: &'a [SharePullRequest]) -> SourceFuture<'a, ()> {
+            Box::pin(ready(Err(SourceError::new("channel_not_found"))))
         }
     }
 

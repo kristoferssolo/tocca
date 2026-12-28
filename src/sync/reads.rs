@@ -176,7 +176,7 @@ mod tests {
         domain::{ChannelKind, Message, SlackThread, StatusCategory, Thread, TicketKey},
         fixtures::builders,
         store::{Source, Store},
-        sync::{ContextSource, SourceError, SourceFetch},
+        sync::{ContextSource, SourceError, SourceFetch, SourceFuture},
     };
     use claims::{assert_ok, assert_some};
     use std::{
@@ -318,10 +318,10 @@ mod tests {
             Source::Jira
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
-            ready(Ok(SourceFetch::contexts(
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+            Box::pin(ready(Ok(SourceFetch::contexts(
                 self.0.lock().expect("lock").clone(),
-            )))
+            ))))
         }
     }
 

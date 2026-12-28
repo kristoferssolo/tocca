@@ -329,7 +329,7 @@ mod tests {
         domain::{Context, Placement, PullRequest, StatusCategory, ThreadId, Ticket, TicketKey},
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, PullRequestRef, SyncService, TicketFetcher},
+        sync::{ContextSource, PullRequestRef, SourceFuture, SyncService, TicketFetcher},
     };
     use claims::{assert_ok, assert_some, assert_some_eq};
     use std::{
@@ -384,23 +384,25 @@ mod tests {
             self.0
         }
 
-        async fn fetch(&self) -> std::result::Result<SourceFetch, SourceError> {
-            match &self.1 {
-                FakeBehavior::Ok(fetch) => Ok(fetch.clone()),
-                FakeBehavior::Fail(msg, hint) => Err(SourceError::rate_limited(*msg, *hint)),
-                FakeBehavior::Error(error) => Err(error()),
-                FakeBehavior::Hang => pending().await,
-                FakeBehavior::Barrier(barrier, contexts) => {
-                    barrier.wait().await;
-                    Ok(SourceFetch::contexts(contexts.clone()))
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+            Box::pin(async move {
+                match &self.1 {
+                    FakeBehavior::Ok(fetch) => Ok(fetch.clone()),
+                    FakeBehavior::Fail(msg, hint) => Err(SourceError::rate_limited(*msg, *hint)),
+                    FakeBehavior::Error(error) => Err(error()),
+                    FakeBehavior::Hang => pending().await,
+                    FakeBehavior::Barrier(barrier, contexts) => {
+                        barrier.wait().await;
+                        Ok(SourceFetch::contexts(contexts.clone()))
+                    }
+                    FakeBehavior::Gated(calls, entered, release, contexts) => {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        entered.notify_one();
+                        release.notified().await;
+                        Ok(SourceFetch::contexts(contexts.clone()))
+                    }
                 }
-                FakeBehavior::Gated(calls, entered, release, contexts) => {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    entered.notify_one();
-                    release.notified().await;
-                    Ok(SourceFetch::contexts(contexts.clone()))
-                }
-            }
+            })
         }
     }
 
@@ -411,10 +413,7 @@ mod tests {
     }
 
     impl TicketFetcher for FakeFetcher {
-        fn fetch_tickets(
-            &self,
-            keys: &[TicketKey],
-        ) -> impl Future<Output = std::result::Result<Vec<Ticket>, SourceError>> + Send {
+        fn fetch_tickets<'a>(&'a self, keys: &'a [TicketKey]) -> SourceFuture<'a, Vec<Ticket>> {
             let asked = keys.iter().map(|key| key.as_str().to_owned()).collect();
             self.asked
                 .lock()
@@ -432,11 +431,11 @@ mod tests {
                     ticket
                 })
                 .collect();
-            ready(if self.fails {
+            Box::pin(ready(if self.fails {
                 Err(SourceError::new("Jira is down"))
             } else {
                 Ok(tickets)
-            })
+            }))
         }
     }
 
@@ -816,7 +815,7 @@ mod tests {
             self.source
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             let fetch = if self.changed.load(Ordering::SeqCst) {
                 if self.toggle.fetch_xor(true, Ordering::SeqCst) {
                     self.a.clone()
@@ -826,7 +825,7 @@ mod tests {
             } else {
                 self.a.clone()
             };
-            ready(Ok(fetch))
+            Box::pin(ready(Ok(fetch)))
         }
     }
 

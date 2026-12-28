@@ -180,7 +180,7 @@ mod tests {
         },
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, SourceError, SourceFetch, TicketTransitioner},
+        sync::{ContextSource, SourceError, SourceFetch, SourceFuture, TicketTransitioner},
     };
     use claims::{assert_ok, assert_some};
     use std::{
@@ -248,18 +248,20 @@ mod tests {
             Source::Jira
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             let status = self.status.lock().expect("lock").clone();
-            ready(Ok(SourceFetch::contexts(vec![ticket(&status, self.at)])))
+            Box::pin(ready(Ok(SourceFetch::contexts(vec![ticket(
+                &status, self.at,
+            )]))))
         }
     }
 
     impl TicketTransitioner for FakeJira {
-        fn transition_ticket(
-            &self,
-            _key: &TicketKey,
-            to_status: &str,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
+        fn transition_ticket<'a>(
+            &'a self,
+            _key: &'a TicketKey,
+            to_status: &'a str,
+        ) -> SourceFuture<'a, ()> {
             self.transitions.fetch_add(1, Ordering::SeqCst);
             let result = match self.outcome {
                 Outcome::Moves => {
@@ -269,7 +271,7 @@ mod tests {
                 Outcome::Bounces => Ok(()),
                 Outcome::Fails => Err(SourceError::new("transition not available")),
             };
-            ready(result)
+            Box::pin(ready(result))
         }
     }
 
@@ -280,8 +282,8 @@ mod tests {
             Source::GitHub
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
-            ready(Ok(SourceFetch::contexts(self.0.clone())))
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+            Box::pin(ready(Ok(SourceFetch::contexts(self.0.clone()))))
         }
     }
 

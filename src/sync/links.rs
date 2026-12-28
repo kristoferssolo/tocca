@@ -6,7 +6,7 @@ use crate::{
     sync::{
         SyncService,
         error::{Result, SourceError, SyncError},
-        source::ErasedTicketLinker,
+        source::TicketLinker,
         state::InboxSnapshot,
     },
 };
@@ -67,7 +67,7 @@ impl SyncService {
         Ok(self.snapshot())
     }
 
-    pub(super) fn linker(&self) -> Result<Arc<dyn ErasedTicketLinker>> {
+    pub(super) fn linker(&self) -> Result<Arc<dyn TicketLinker>> {
         self.inner
             .ticket_linker
             .as_ref()
@@ -91,7 +91,7 @@ mod tests {
         domain::{
             Context, Discussion, RelatedTicket, Relations, StatusCategory, Ticket, TicketLink,
         },
-        sync::{ContextSource, SourceFetch, TicketLinker, tests::open_store},
+        sync::{ContextSource, SourceFetch, SourceFuture, TicketLinker, tests::open_store},
     };
     use claims::{assert_err, assert_matches, assert_ok, assert_some};
     use jiff::Timestamp;
@@ -172,45 +172,45 @@ mod tests {
             Source::Jira
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             self.fetches.fetch_add(1, Ordering::SeqCst);
-            ready(Ok(SourceFetch::contexts(vec![Context::Ticket(Ticket {
-                key: key("OPS-7"),
-                summary: "Rotate callback tokens".to_owned(),
-                status: "In Progress".to_owned(),
-                category: StatusCategory::InProgress,
-                url: "https://jira.example.test/browse/OPS-7".to_owned(),
-                updated_at: Timestamp::UNIX_EPOCH,
-                discussion: Discussion::default(),
-                relations: self.relations(),
-                not_mine: false,
-                unavailable: None,
-            })])))
+            Box::pin(ready(Ok(SourceFetch::contexts(vec![Context::Ticket(
+                Ticket {
+                    key: key("OPS-7"),
+                    summary: "Rotate callback tokens".to_owned(),
+                    status: "In Progress".to_owned(),
+                    category: StatusCategory::InProgress,
+                    url: "https://jira.example.test/browse/OPS-7".to_owned(),
+                    updated_at: Timestamp::UNIX_EPOCH,
+                    discussion: Discussion::default(),
+                    relations: self.relations(),
+                    not_mine: false,
+                    unavailable: None,
+                },
+            )]))))
         }
     }
 
     impl TicketLinker for FakeJira {
-        fn link_types(
-            &self,
-        ) -> impl Future<Output = std::result::Result<Vec<LinkType>, SourceError>> {
-            ready(Ok(vec![blocks()]))
+        fn link_types(&self) -> SourceFuture<'_, Vec<LinkType>> {
+            Box::pin(ready(Ok(vec![blocks()])))
         }
 
-        fn link_tickets(
-            &self,
-            from: &TicketKey,
-            to: &TicketKey,
-            link_type: &str,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            ready(self.change(format!("link {from} {to} {link_type}")))
+        fn link_tickets<'a>(
+            &'a self,
+            from: &'a TicketKey,
+            to: &'a TicketKey,
+            link_type: &'a str,
+        ) -> SourceFuture<'a, ()> {
+            Box::pin(ready(self.change(format!("link {from} {to} {link_type}"))))
         }
 
-        fn set_parent(
-            &self,
-            key: &TicketKey,
-            parent: &TicketKey,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            ready(self.change(format!("parent {key} {parent}")))
+        fn set_parent<'a>(
+            &'a self,
+            key: &'a TicketKey,
+            parent: &'a TicketKey,
+        ) -> SourceFuture<'a, ()> {
+            Box::pin(ready(self.change(format!("parent {key} {parent}"))))
         }
     }
 

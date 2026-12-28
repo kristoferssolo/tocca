@@ -185,7 +185,9 @@ mod tests {
         domain::{LinkType, Placed, StatusCategory, Thread, Ticket},
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, SourceError, SourceFetch, TicketFetcher, TicketLinker},
+        sync::{
+            ContextSource, SourceError, SourceFetch, SourceFuture, TicketFetcher, TicketLinker,
+        },
     };
     use claims::{assert_err, assert_matches, assert_ok, assert_some};
     use jiff::Timestamp;
@@ -242,21 +244,18 @@ mod tests {
             Source::Jira
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
-            ready(Ok(SourceFetch::contexts(vec![
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+            Box::pin(ready(Ok(SourceFetch::contexts(vec![
                 Context::Ticket(ticket("OPS-1", false)),
                 Context::Ticket(ticket("OPS-2", false)),
-            ])))
+            ]))))
         }
     }
 
     impl TicketFetcher for FakeJira {
-        fn fetch_tickets(
-            &self,
-            keys: &[TicketKey],
-        ) -> impl Future<Output = std::result::Result<Vec<Ticket>, SourceError>> + Send {
+        fn fetch_tickets<'a>(&'a self, keys: &'a [TicketKey]) -> SourceFuture<'a, Vec<Ticket>> {
             self.reads.fetch_add(1, Ordering::SeqCst);
-            ready(match self.reading {
+            Box::pin(ready(match self.reading {
                 Reading::Fails => Err(SourceError::new("Jira is down")),
                 Reading::Found => Ok(keys.iter().map(|key| ticket(key.as_str(), true)).collect()),
                 Reading::Missing => Ok(keys
@@ -266,39 +265,37 @@ mod tests {
                         ..ticket(key.as_str(), true)
                     })
                     .collect()),
-            })
+            }))
         }
     }
 
     impl TicketLinker for FakeJira {
-        fn link_types(
-            &self,
-        ) -> impl Future<Output = std::result::Result<Vec<LinkType>, SourceError>> {
-            ready(Ok(Vec::new()))
+        fn link_types(&self) -> SourceFuture<'_, Vec<LinkType>> {
+            Box::pin(ready(Ok(Vec::new())))
         }
 
-        fn link_tickets(
-            &self,
-            from: &TicketKey,
-            to: &TicketKey,
-            link_type: &str,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
+        fn link_tickets<'a>(
+            &'a self,
+            from: &'a TicketKey,
+            to: &'a TicketKey,
+            link_type: &'a str,
+        ) -> SourceFuture<'a, ()> {
             if self.refuse_links {
-                return ready(Err(SourceError::new("Jira refused the link")));
+                return Box::pin(ready(Err(SourceError::new("Jira refused the link"))));
             }
             self.links
                 .lock()
                 .expect("lock")
                 .push(format!("{from} {to} {link_type}"));
-            ready(Ok(()))
+            Box::pin(ready(Ok(())))
         }
 
-        fn set_parent(
-            &self,
-            _key: &TicketKey,
-            _parent: &TicketKey,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            ready(Ok(()))
+        fn set_parent<'a>(
+            &'a self,
+            _key: &'a TicketKey,
+            _parent: &'a TicketKey,
+        ) -> SourceFuture<'a, ()> {
+            Box::pin(ready(Ok(())))
         }
     }
 

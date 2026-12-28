@@ -6,7 +6,7 @@ use crate::{
     sync::{
         ActionOutcome, SyncService,
         error::{Result, SyncError},
-        source::ErasedReviewRequester,
+        source::ReviewRequester,
     },
 };
 use std::sync::Arc;
@@ -121,7 +121,7 @@ impl SyncService {
         }
     }
 
-    fn review_requester(&self) -> Result<Arc<dyn ErasedReviewRequester>> {
+    fn review_requester(&self) -> Result<Arc<dyn ReviewRequester>> {
         self.inner
             .review_requester
             .as_ref()
