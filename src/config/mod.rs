@@ -75,8 +75,8 @@ pub struct SlackConfig {
     pub user_id: String,
     pub review_channel_id: String,
     pub lookback_days: u32,
-    /// Names without `#`, or ids, of channels whose messages stay out of the
-    /// inbox
+    /// Names without `#`, or ids, of channels and DMs whose messages stay out
+    /// of the inbox
     pub excluded_channels: Vec<String>,
 }
 
