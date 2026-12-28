@@ -67,7 +67,7 @@ impl Shared {
 
     /// Builds the next backend with `build`, given the current one and the
     /// next generation, and swaps it in, once operations on the current one
-    /// finish. The old backend stops polling.
+    /// finish.
     ///
     /// # Errors
     ///
@@ -80,10 +80,8 @@ impl Shared {
         F: Future<Output = Result<Backend, String>>,
     {
         let _alone = self.operations.write().await;
-        let old = self.current();
         let generation = self.generation.borrow().saturating_add(1);
-        let next = Arc::new(build(Arc::clone(&old), generation).await?);
-        old.stop_polling();
+        let next = Arc::new(build(self.current(), generation).await?);
         let inbox = next.inbox();
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = next;
         self.generation.send_replace(generation);

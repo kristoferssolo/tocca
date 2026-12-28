@@ -69,16 +69,6 @@ impl Backend {
         }
     }
 
-    /// Stops background polling; a refresh already running finishes
-    pub(super) fn stop_polling(&self) {
-        if let Self::Live(live) = self {
-            live.polling
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-        }
-    }
-
     /// The current inbox
     #[must_use]
     pub fn inbox(&self) -> Inbox {
