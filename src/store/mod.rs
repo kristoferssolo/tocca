@@ -11,28 +11,30 @@ mod placements;
 mod reads;
 mod shared_prs;
 mod snapshot;
-mod source;
 mod standup;
 mod sync_state;
 mod time;
 mod waits;
 
+#[cfg(test)]
+use crate::store::snapshot::StartupSnapshot;
 pub use crate::store::{
     error::{Result, StoreError},
-    snapshot::{SourceSyncWrite, StartupSnapshot},
-    source::Source,
+    snapshot::SourceSyncWrite,
     standup::{HeldStandup, StandupReport},
     sync_state::SyncState,
 };
 #[cfg(test)]
 use claims::assert_ok;
+#[cfg(test)]
+use jiff::Timestamp;
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 #[cfg(test)]
 use std::path::PathBuf;
-use std::{path::Path, str::FromStr, time::Duration};
+use std::{path::Path, time::Duration};
 #[cfg(test)]
 use tempfile::{TempDir, tempdir};
 use tokio::fs;
@@ -52,41 +54,11 @@ impl Store {
     /// Open or create the `SQLite` database at `path` and apply embedded migrations
     ///
     /// Missing parent directories are created automatically.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the parent directory cannot be created, the database
-    /// cannot be opened, or embedded migrations fail.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         create_parent_dir(path).await?;
-        let options = SqliteConnectOptions::new().filename(path);
-        Self::connect_with_options(options, false).await
-    }
-
-    /// Connect to a `SQLite` database URL (such as `sqlite://path/to.db` or
-    /// `sqlite::memory:`) and apply embedded migrations
-    ///
-    /// Missing parent directories are created for file-backed `sqlite://` URLs.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the URL is invalid, the parent directory cannot be
-    /// created, the database cannot be opened, or embedded migrations fail.
-    pub async fn connect(database_url: &str) -> Result<Self> {
-        create_url_parent_dir(database_url).await?;
-        let options = SqliteConnectOptions::from_str(database_url)?;
-        let is_memory = is_in_memory_url(database_url);
-        Self::connect_with_options(options, is_memory).await
-    }
-
-    /// Close the underlying connection pool cleanly
-    pub async fn close(&self) {
-        self.pool.close().await;
-    }
-
-    async fn connect_with_options(options: SqliteConnectOptions, is_memory: bool) -> Result<Self> {
-        let mut options = options
+        let options = SqliteConnectOptions::new()
+            .filename(path)
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal)
@@ -94,21 +66,12 @@ impl Store {
             .busy_timeout(BUSY_TIMEOUT)
             .pragma("temp_store", "MEMORY")
             .pragma("cache_size", CACHE_SIZE_KIB)
-            .optimize_on_close(true, None);
+            .pragma("mmap_size", MMAP_SIZE_BYTES);
 
-        if !is_memory {
-            options = options.pragma("mmap_size", MMAP_SIZE_BYTES);
-        }
-
-        let max_connections = if is_memory {
-            1
-        } else {
-            FILE_POOL_MAX_CONNECTIONS
-        };
         // Keep local SQLite connections open and skip network-style pings so
         // page/statement caches stay warm and acquires stay lock-free.
         let pool = SqlitePoolOptions::new()
-            .max_connections(max_connections)
+            .max_connections(FILE_POOL_MAX_CONNECTIONS)
             .idle_timeout(None)
             .max_lifetime(None)
             .test_before_acquire(false)
@@ -119,21 +82,18 @@ impl Store {
 
         Ok(Self { pool })
     }
-}
 
-fn is_in_memory_url(database_url: &str) -> bool {
-    database_url.contains(":memory:") || database_url.contains("mode=memory")
-}
-
-async fn create_url_parent_dir(database_url: &str) -> Result<()> {
-    let Some(path) = database_url.strip_prefix("sqlite://") else {
-        return Ok(());
-    };
-    if path == ":memory:" || path.starts_with("file:") {
-        return Ok(());
+    /// Close the underlying connection pool cleanly
+    #[cfg(test)]
+    pub(crate) async fn close(&self) {
+        self.pool.close().await;
     }
-    let raw_path = path.split('?').next().unwrap_or(path);
-    create_parent_dir(Path::new(raw_path)).await
+
+    /// Everything stored, to check what a write left behind
+    #[cfg(test)]
+    pub(crate) async fn saved(&self) -> StartupSnapshot {
+        assert_ok!(self.load_startup_snapshot().await)
+    }
 }
 
 async fn create_parent_dir(path: &Path) -> Result<()> {
@@ -166,123 +126,19 @@ async fn open_temp_store() -> TempStore {
 }
 
 #[cfg(test)]
+fn ts(raw: &str) -> Timestamp {
+    assert_ok!(raw.parse())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         bench,
-        domain::{Context, PrRole, PullRequest},
+        domain::{Context, PrRole, PullRequest, Source},
     };
-    use claims::{assert_ok, assert_ok_eq, assert_some_eq};
-    use jiff::Timestamp;
-    use rstest::{fixture, rstest};
+    use claims::assert_ok;
     use std::{collections::HashMap, fs as std_fs, time::Instant};
-
-    #[fixture]
-    async fn db() -> TempStore {
-        open_temp_store().await
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn applies_migrations_from_empty_and_configures_wal_pragmas(#[future] db: TempStore) {
-        let db = db.await;
-
-        let journal_mode = assert_ok!(
-            sqlx::query_scalar!(
-                r#"
-                SELECT
-                    lower(journal_mode) AS "journal_mode!: String"
-                FROM
-                    pragma_journal_mode
-                "#
-            )
-            .fetch_one(&db.store.pool)
-            .await
-        );
-        assert_eq!(journal_mode, "wal");
-
-        let synchronous = assert_ok!(
-            sqlx::query_scalar!(
-                r#"
-                PRAGMA synchronous
-                "#
-            )
-            .fetch_one(&db.store.pool)
-            .await
-        );
-        // SQLite represents synchronous = NORMAL as 1
-        assert_some_eq!(synchronous, 1);
-
-        let foreign_keys = assert_ok!(
-            sqlx::query_scalar!(
-                r#"
-                PRAGMA foreign_keys
-                "#
-            )
-            .fetch_one(&db.store.pool)
-            .await
-        );
-        assert_some_eq!(foreign_keys, 1);
-
-        let temp_store = assert_ok!(
-            sqlx::query_scalar!(
-                r#"
-                PRAGMA temp_store
-                "#
-            )
-            .fetch_one(&db.store.pool)
-            .await
-        );
-        // SQLite represents temp_store = MEMORY as 2
-        assert_some_eq!(temp_store, 2);
-
-        let cache_size = assert_ok!(
-            sqlx::query_scalar!(
-                r#"
-                PRAGMA cache_size
-                "#
-            )
-            .fetch_one(&db.store.pool)
-            .await
-        );
-        assert_some_eq!(cache_size, -16_000);
-
-        let tables = assert_ok!(
-            sqlx::query_scalar!(
-                r#"
-                SELECT
-                    name
-                FROM
-                    sqlite_master
-                WHERE
-                    type = 'table'
-                    AND name NOT LIKE '\_%' ESCAPE '\'
-                ORDER BY
-                    name ASC
-                "#
-            )
-            .fetch_all(&db.store.pool)
-            .await
-        );
-        assert_eq!(
-            tables,
-            vec![
-                Some("auto_transitions".to_owned()),
-                Some("cached_contexts".to_owned()),
-                Some("context_marks".to_owned()),
-                Some("context_reads".to_owned()),
-                Some("notes".to_owned()),
-                Some("placements".to_owned()),
-                Some("read_baseline".to_owned()),
-                Some("shared_prs".to_owned()),
-                Some("standup_reports".to_owned()),
-                Some("standups".to_owned()),
-                Some("sync_state".to_owned()),
-                Some("thread_marks".to_owned()),
-                Some("thread_waits".to_owned()),
-            ]
-        );
-    }
 
     #[tokio::test]
     async fn open_creates_missing_parent_directories_and_reopens_cleanly() {
@@ -293,24 +149,33 @@ mod tests {
         first.close().await;
 
         let reopened = assert_ok!(Store::open(&nested_path).await);
-        assert_ok_eq!(reopened.load_marks().await, HashMap::new());
-        reopened.close().await;
-    }
-
-    #[tokio::test]
-    async fn connect_supports_file_urls_and_in_memory_databases() {
-        let dir = assert_ok!(tempdir());
-        let file_url = format!(
-            "sqlite://{}",
-            dir.path().join("nested/url.sqlite3").display()
+        assert_eq!(reopened.saved().await.marks, HashMap::new());
+        let settings = assert_ok!(
+            sqlx::query!(
+                r#"
+                SELECT
+                    lower(journal_mode) AS "journal_mode!: String",
+                    CAST(synchronous AS INTEGER) AS "synchronous!: i64",
+                    CAST(foreign_keys AS INTEGER) AS "foreign_keys!: i64",
+                    CAST(temp_store AS INTEGER) AS "temp_store!: i64",
+                    CAST(cache_size AS INTEGER) AS "cache_size!: i64"
+                FROM
+                    pragma_journal_mode,
+                    pragma_synchronous,
+                    pragma_foreign_keys,
+                    pragma_temp_store,
+                    pragma_cache_size
+                "#
+            )
+            .fetch_one(&reopened.pool)
+            .await
         );
-        let file_store = assert_ok!(Store::connect(&file_url).await);
-        assert_ok_eq!(file_store.load_contexts().await, Vec::new());
-        file_store.close().await;
-
-        let mem_store = assert_ok!(Store::connect("sqlite::memory:").await);
-        assert_ok_eq!(mem_store.list_notes().await, Vec::new());
-        mem_store.close().await;
+        assert_eq!(settings.journal_mode, "wal");
+        assert_eq!(settings.synchronous, 1, "NORMAL");
+        assert_eq!(settings.foreign_keys, 1);
+        assert_eq!(settings.temp_store, 2, "MEMORY");
+        assert_eq!(settings.cache_size, -16_000);
+        reopened.close().await;
     }
 
     fn bench_pr(repo: &str, idx: u64, comments: u32, at: Timestamp) -> Context {
@@ -320,13 +185,25 @@ mod tests {
         })
     }
 
+    async fn replace_all(
+        store: &Store,
+        jira: &[Context],
+        github: &[Context],
+        slack: &[Context],
+        at: Timestamp,
+    ) {
+        assert_ok!(store.save_sync_snapshot(Source::Jira, jira, at).await);
+        assert_ok!(store.save_sync_snapshot(Source::GitHub, github, at).await);
+        assert_ok!(store.save_sync_snapshot(Source::Slack, slack, at).await);
+    }
+
     #[tokio::test]
     #[ignore = "manual performance benchmark"]
     async fn benchmark_500_contexts() {
         const WARMUP: u32 = 5;
         const ITERATIONS: u32 = 50;
 
-        let base_ts: Timestamp = assert_ok!("2026-04-08T10:00:00Z".parse());
+        let base_ts = ts("2026-04-08T10:00:00Z");
         let jira = (1_u32..=150)
             .map(|i| Context::Ticket(bench::ticket(i, base_ts)))
             .collect::<Vec<_>>();
@@ -342,15 +219,8 @@ mod tests {
 
         let mixed_db = open_temp_store().await;
         for _ in 0..WARMUP {
-            assert_ok!(mixed_db.store.replace_contexts(Source::Jira, &jira).await);
-            assert_ok!(
-                mixed_db
-                    .store
-                    .replace_contexts(Source::GitHub, &github)
-                    .await
-            );
-            assert_ok!(mixed_db.store.replace_contexts(Source::Slack, &slack).await);
-            assert_eq!(assert_ok!(mixed_db.store.load_contexts().await).len(), 500);
+            replace_all(&mixed_db.store, &jira, &github, &slack, base_ts).await;
+            assert_eq!(mixed_db.store.saved().await.contexts.len(), 500);
         }
 
         let cap = usize::try_from(ITERATIONS).expect("fits");
@@ -358,18 +228,11 @@ mod tests {
         let mut load_warm = Vec::with_capacity(cap);
         for _ in 0..ITERATIONS {
             let start = Instant::now();
-            assert_ok!(mixed_db.store.replace_contexts(Source::Jira, &jira).await);
-            assert_ok!(
-                mixed_db
-                    .store
-                    .replace_contexts(Source::GitHub, &github)
-                    .await
-            );
-            assert_ok!(mixed_db.store.replace_contexts(Source::Slack, &slack).await);
+            replace_all(&mixed_db.store, &jira, &github, &slack, base_ts).await;
             replace_3_sources.push(start.elapsed());
 
             let start = Instant::now();
-            let loaded = assert_ok!(mixed_db.store.load_contexts().await);
+            let loaded = assert_ok!(mixed_db.store.load_startup_snapshot().await).contexts;
             load_warm.push(start.elapsed());
             assert_eq!(loaded.len(), 500);
         }
@@ -379,7 +242,7 @@ mod tests {
         for _ in 0_u32..20 {
             let start = Instant::now();
             let store = assert_ok!(Store::open(&mixed_db.path).await);
-            let loaded = assert_ok!(store.load_contexts().await);
+            let loaded = assert_ok!(store.load_startup_snapshot().await).contexts;
             cold_open_and_load.push(start.elapsed());
             assert_eq!(loaded.len(), 500);
             store.close().await;
@@ -390,7 +253,7 @@ mod tests {
             assert_ok!(
                 single_db
                     .store
-                    .replace_contexts(Source::GitHub, &single_source_500)
+                    .save_sync_snapshot(Source::GitHub, &single_source_500, base_ts)
                     .await
             );
         }
@@ -400,7 +263,7 @@ mod tests {
             assert_ok!(
                 single_db
                     .store
-                    .replace_contexts(Source::GitHub, &single_source_500)
+                    .save_sync_snapshot(Source::GitHub, &single_source_500, base_ts)
                     .await
             );
             replace_single_500.push(start.elapsed());

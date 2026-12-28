@@ -41,7 +41,6 @@ impl Page {
         Self::Config(Section::Slack),
     ];
 
-    #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
             Self::Config(section) => section.title(),

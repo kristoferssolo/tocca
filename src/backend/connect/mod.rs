@@ -3,27 +3,24 @@ mod sources;
 use crate::{
     api::LoadedDays,
     backend::{
-        AttachmentImages, Backend, FIXTURES_VAR, Live, capitalize,
+        AttachmentImages, Backend, FIXTURES_VAR, Live,
         connect::sources::{github_source, jira_client, jira_source, slack_source},
-        operations::source_name,
         with_credentials,
     },
-    config::{Config, ConfigError, SecretError, SecretStore, SecretToken, TokenKind},
-    store::{Source, Store},
-    sync::{PollConfig, SyncService},
+    config::{Config, ConfigError, SecretError, SecretStore, SecretToken},
+    domain::Source,
+    sources::http_client,
+    store::Store,
+    sync::SyncService,
+    text::capitalize,
 };
 use dioxus::logger::tracing::{error, info, warn};
-use reqwest::{Client, redirect::Policy};
 use std::{
     env, io,
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 use tokio::join;
-
-/// Per-request timeout shared by every external source client
-const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Loads the config and the stored tokens, connects, and starts polling, as
 /// backend `generation`
@@ -36,11 +33,11 @@ pub async fn start(generation: u64) -> Backend {
         Ok(config) => config,
         Err(error) => return needs_config(&error, generation),
     };
-    let poll = PollConfig::new(config.poll_interval);
+    let interval = config.poll_interval;
     let (tokens, opened) = join!(read_tokens(), Store::open(&config.database_path));
     connect_with_store(config, tokens, opened, generation)
         .await
-        .start_polling(poll)
+        .start_polling(interval)
 }
 
 /// Builds backend `generation` to replace `old` from the config file and
@@ -94,16 +91,16 @@ async fn rebuild(
                 ));
                 config.database_path.clone_from(&live.database_path);
             }
-            Some(live.store.clone())
+            Ok(live.store.clone())
         }
-        Backend::Unavailable { .. } | Backend::Fixtures => None,
+        Backend::Unavailable { .. } | Backend::Fixtures => Store::open(&config.database_path).await,
     };
-    let poll = PollConfig::new(config.poll_interval);
-    let mut backend = connect_with(config, tokens, store, generation).await;
+    let interval = config.poll_interval;
+    let mut backend = connect_with_store(config, tokens, store, generation).await;
     if let (Backend::Live(live), Some(moved)) = (&mut backend, moved) {
         live.setup.push(moved);
     }
-    Ok(backend.start_polling(poll))
+    Ok(backend.start_polling(interval))
 }
 
 fn fixtures() -> bool {
@@ -175,7 +172,6 @@ pub struct Tokens {
 
 impl Tokens {
     /// Reads each source's token; a missing or invalid one becomes a problem
-    #[must_use]
     pub fn read(store: &dyn SecretStore) -> Self {
         let mut problems = Vec::new();
         let mut read = |kind| {
@@ -187,9 +183,9 @@ impl Tokens {
                 })
                 .ok()
         };
-        let jira = read(TokenKind::Jira);
-        let github = read(TokenKind::GitHub);
-        let slack = read(TokenKind::Slack);
+        let jira = read(Source::Jira);
+        let github = read(Source::GitHub);
+        let slack = read(Source::Slack);
         Self {
             jira,
             github,
@@ -199,7 +195,6 @@ impl Tokens {
     }
 
     /// No tokens, because the store itself could not be opened
-    #[must_use]
     pub fn unavailable(reason: &str) -> Self {
         Self {
             problems: vec![capitalize(reason)],
@@ -208,7 +203,7 @@ impl Tokens {
     }
 }
 
-fn log_token_problem(kind: TokenKind, error: &SecretError) {
+fn log_token_problem(kind: Source, error: &SecretError) {
     if matches!(error, SecretError::Missing { .. }) {
         info!(source = %kind, "No token; this source will not sync");
     } else {
@@ -225,8 +220,10 @@ fn log_token_problem(kind: TokenKind, error: &SecretError) {
 /// Never fails: problems become setup messages, and only a store that cannot
 /// be opened or loaded leaves the backend [`Backend::Unavailable`]. Polling is
 /// not started here.
+#[cfg(test)]
 pub async fn connect(config: Config, tokens: Tokens) -> Backend {
-    connect_with(config, tokens, None, 0).await
+    let opened = Store::open(&config.database_path).await;
+    connect_with_store(config, tokens, opened, 0).await
 }
 
 /// How far back `config` has each source with a token load finished work
@@ -243,24 +240,10 @@ fn loaded_days(config: &Config, tokens: &Tokens) -> Vec<LoadedDays> {
     .into_iter()
     .filter(|(token, ..)| token.is_some())
     .map(|(_, source, days)| LoadedDays {
-        source: source_name(source).to_owned(),
+        source: source.name().to_owned(),
         days,
     })
     .collect()
-}
-
-/// [`connect`] as backend `generation`, reusing `store` when given
-async fn connect_with(
-    config: Config,
-    tokens: Tokens,
-    store: Option<Store>,
-    generation: u64,
-) -> Backend {
-    let opened = match store {
-        Some(store) => Ok(store),
-        None => Store::open(&config.database_path).await,
-    };
-    connect_with_store(config, tokens, opened, generation).await
 }
 
 async fn connect_with_store(
@@ -295,9 +278,9 @@ async fn connect_with_store(
     let mut builder = SyncService::builder(store.clone())
         .jira_projects(config.jira.project_prefixes.iter().cloned())
         .workflow(config.workflow.clone())
-        .auto_settle_on_merge(config.auto_settle.on_merge);
+        .auto_settle_on_merge(config.auto_settle_on_merge);
     if jira.is_some() || github.is_some() || slack.is_some() {
-        match shared_http_client() {
+        match http_client() {
             Ok(http) => {
                 if let Some(token) = jira {
                     builder = builder.with_jira(jira_source(http.clone(), &config.jira, &token));
@@ -337,14 +320,8 @@ async fn connect_with_store(
                 setup_problems = problems.len(),
                 "Backend ready"
             );
-            let configured = [
-                service.is_source_configured(Source::Jira),
-                service.is_source_configured(Source::GitHub),
-                service.is_source_configured(Source::Slack),
-            ];
             Backend::Live(Live {
                 service,
-                configured,
                 store,
                 database_path: config.database_path,
                 setup: problems,
@@ -368,41 +345,23 @@ async fn connect_with_store(
     }
 }
 
-pub(super) fn shared_http_client() -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .user_agent("tocca")
-        .redirect(Policy::none())
-        .timeout(HTTP_TIMEOUT)
-        .build()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{bench, store::Source};
+    use crate::{bench, config::MemoryStore};
     use claims::{assert_err, assert_ok, assert_some};
     use reqwest::Url;
     use rstest::{fixture, rstest};
     use serde_json::json;
-    use std::{assert_matches, collections::HashMap, fs, time::Instant};
+    use std::{
+        assert_matches, fs,
+        time::{Duration, Instant},
+    };
     use tempfile::{TempDir, tempdir};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{header, method, path},
     };
-
-    struct MemorySecrets(HashMap<TokenKind, &'static str>);
-
-    impl SecretStore for MemorySecrets {
-        fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
-            let value = self.0.get(&kind).ok_or(SecretError::Missing { kind })?;
-            SecretToken::new(kind, (*value).to_owned())
-        }
-
-        fn write(&self, _token: &SecretToken) -> Result<(), SecretError> {
-            Ok(())
-        }
-    }
 
     #[fixture]
     fn temp() -> TempDir {
@@ -417,8 +376,13 @@ mod tests {
         config
     }
 
-    fn secrets(tokens: &[(TokenKind, &'static str)]) -> MemorySecrets {
-        MemorySecrets(tokens.iter().copied().collect())
+    fn secrets(tokens: &[(Source, &str)]) -> MemoryStore {
+        let store = MemoryStore::default();
+        for &(kind, value) in tokens {
+            let token = assert_ok!(SecretToken::new(kind, value.to_owned()));
+            assert_ok!(store.write(&token));
+        }
+        store
     }
 
     fn live(backend: Backend) -> Live {
@@ -431,13 +395,13 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn missing_tokens_leave_their_sources_unconfigured(temp: TempDir) {
-        let tokens = Tokens::read(&secrets(&[(TokenKind::GitHub, "github-fixture")]));
+        let tokens = Tokens::read(&secrets(&[(Source::GitHub, "github-fixture")]));
         let live = live(connect(config(&temp.path().join("tocca.sqlite3")), tokens).await);
 
         assert_eq!(live.service.configured_sources(), [Source::GitHub]);
         assert_eq!(
             live.setup,
-            [TokenKind::Jira, TokenKind::Slack]
+            [Source::Jira, Source::Slack]
                 .map(|kind| capitalize(&SecretError::Missing { kind }.to_string()))
         );
     }
@@ -446,9 +410,9 @@ mod tests {
     #[tokio::test]
     async fn tokens_configure_every_source(temp: TempDir) {
         let tokens = Tokens::read(&secrets(&[
-            (TokenKind::Jira, "jira-fixture"),
-            (TokenKind::GitHub, "github-fixture"),
-            (TokenKind::Slack, "xoxp-fixture"),
+            (Source::Jira, "jira-fixture"),
+            (Source::GitHub, "github-fixture"),
+            (Source::Slack, "xoxp-fixture"),
         ]));
         let live = live(connect(config(&temp.path().join("tocca.sqlite3")), tokens).await);
 
@@ -474,14 +438,14 @@ mod tests {
     struct BrokenSecrets;
 
     impl SecretStore for BrokenSecrets {
-        fn read(&self, kind: TokenKind) -> Result<SecretToken, SecretError> {
+        fn read(&self, kind: Source) -> Result<SecretToken, SecretError> {
             Err(match kind {
-                TokenKind::Jira => SecretError::Missing { kind },
-                TokenKind::GitHub => SecretError::InvalidToken {
+                Source::Jira => SecretError::Missing { kind },
+                Source::GitHub => SecretError::InvalidToken {
                     kind,
                     reason: "SECRET-REASON-MARKER",
                 },
-                TokenKind::Slack => SecretError::Input {
+                Source::Slack => SecretError::Input {
                     kind,
                     source: io::Error::other("SECRET-DETAIL-MARKER"),
                 },
@@ -590,7 +554,7 @@ mod tests {
             &first,
             1,
             Ok(config(&temp.path().join("tocca.sqlite3"))),
-            Tokens::read(&secrets(&[(TokenKind::GitHub, "github-fixture")])),
+            Tokens::read(&secrets(&[(Source::GitHub, "github-fixture")])),
         )
         .await;
 
@@ -606,11 +570,11 @@ mod tests {
         let database = temp.path().join("tocca.sqlite3");
         let old = connect(config(&database), Tokens::default())
             .await
-            .start_polling(PollConfig::new(Duration::from_secs(3600)));
+            .start_polling(Duration::from_secs(3600));
         let note = assert_ok!(old.add_note(None, "Kept across the restart").await);
         let mut changed = config(&temp.path().join("moved.sqlite3"));
         changed.mention_names = vec!["Renamed".to_owned()];
-        "Peer review".clone_into(&mut changed.workflow.review_status);
+        "Peer review".clone_into(&mut changed.workflow.review);
 
         let new = live(assert_ok!(
             rebuild(&old, 1, Ok(changed), Tokens::default()).await
@@ -680,9 +644,9 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config/minimal.toml");
         let cfg = config(&db_path);
         let secret_store = secrets(&[
-            (TokenKind::Jira, "jira-fixture"),
-            (TokenKind::GitHub, "github-fixture"),
-            (TokenKind::Slack, "xoxp-fixture"),
+            (Source::Jira, "jira-fixture"),
+            (Source::GitHub, "github-fixture"),
+            (Source::Slack, "xoxp-fixture"),
         ]);
 
         // Warmup
@@ -708,7 +672,7 @@ mod tests {
 
             let tokens = Tokens::read(&secret_store);
             let t = Instant::now();
-            let http = assert_ok!(shared_http_client());
+            let http = assert_ok!(http_client());
             let _j = jira_source(
                 http.clone(),
                 &cfg.jira,
@@ -813,9 +777,9 @@ mod tests {
         cfg.slack.api_base = assert_ok!(Url::parse(&format!("{}/slack", server.uri())));
 
         let tokens = Tokens::read(&secrets(&[
-            (TokenKind::Jira, "jira-secret"),
-            (TokenKind::GitHub, "github-secret"),
-            (TokenKind::Slack, "xoxp-secret"),
+            (Source::Jira, "jira-secret"),
+            (Source::GitHub, "github-secret"),
+            (Source::Slack, "xoxp-secret"),
         ]));
         let live = live(connect(cfg, tokens).await);
         let report = assert_ok!(live.service.refresh().await);

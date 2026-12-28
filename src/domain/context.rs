@@ -5,6 +5,7 @@ use crate::domain::{
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fmt::Write};
+use strum::{EnumString, IntoStaticStr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ChannelKind {
@@ -58,17 +59,8 @@ pub enum Context {
 impl Context {
     /// Stable key of the context, which the store keys its
     /// [`ContextMark`] by. The format must not change once data exists.
-    #[must_use]
     pub fn key(&self) -> String {
-        let cap = match self {
-            Self::Ticket(ticket) => 7_usize.saturating_add(ticket.key.as_str().len()),
-            Self::PullRequest(pr) => 12_usize.saturating_add(pr.repo.len()),
-            Self::Slack(slack) => 7_usize
-                .saturating_add(slack.channel_id.len())
-                .saturating_add(slack.thread_ts.len()),
-            Self::Note(note) => 5_usize.saturating_add(note.id.0.len()),
-        };
-        let mut out = String::with_capacity(cap);
+        let mut out = String::new();
         self.write_key(&mut out);
         out
     }
@@ -84,36 +76,9 @@ impl Context {
         };
     }
 
-    /// Whether `key` equals [`Self::key`], without allocating.
-    #[must_use]
-    pub fn has_key(&self, key: &str) -> bool {
-        match self {
-            Self::Ticket(ticket) => key.strip_prefix("ticket:") == Some(ticket.key.as_str()),
-            Self::PullRequest(pr) => key
-                .strip_prefix("pr:")
-                .and_then(|rest| rest.strip_prefix(pr.repo.as_str()))
-                .and_then(|rest| rest.strip_prefix('#'))
-                .filter(|number| {
-                    !number.is_empty()
-                        && number.bytes().all(|byte| byte.is_ascii_digit())
-                        && (number.len() == 1 || !number.starts_with('0'))
-                })
-                .and_then(|number| number.parse::<u64>().ok())
-                .is_some_and(|number| number == pr.number),
-            Self::Slack(slack) => {
-                key.strip_prefix("slack:")
-                    .and_then(|rest| rest.strip_prefix(slack.channel_id.as_str()))
-                    .and_then(|rest| rest.strip_prefix('/'))
-                    == Some(slack.thread_ts.as_str())
-            }
-            Self::Note(note) => key.strip_prefix("note:") == Some(note.id.0.as_str()),
-        }
-    }
-
     /// The user's question nobody has answered: the last word in a Slack
     /// thread or a ticket's comments, when the user wrote it and it ends in
     /// a question mark.
-    #[must_use]
     pub fn open_question(&self) -> Option<&Message> {
         let messages = match self {
             Self::Ticket(ticket) => ticket.discussion.comments.as_slice(),
@@ -151,6 +116,17 @@ pub struct ThreadContext {
 }
 
 impl ThreadContext {
+    pub const fn new(context: Context, turn: Turn) -> Self {
+        Self {
+            context,
+            turn,
+            manual: None,
+            ask: None,
+            placed: None,
+            unread: None,
+        }
+    }
+
     /// What the user waits for here, whatever the rest of the item says. A
     /// ticket that only follows its pull request waits for nothing itself.
     pub(super) fn awaits(&self) -> Option<AwaitedKind> {
@@ -202,7 +178,10 @@ pub enum Placed {
 }
 
 /// Whose move a conversation is, as the user set it by hand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumString, IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
 pub enum ContextStatus {
     NeedsReply,
     Waiting,
@@ -210,7 +189,6 @@ pub enum ContextStatus {
 }
 
 impl ContextStatus {
-    #[must_use]
     pub const fn turn(self) -> Turn {
         match self {
             Self::NeedsReply => Turn::Mine,

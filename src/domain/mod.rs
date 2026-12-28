@@ -12,17 +12,20 @@
 mod context;
 mod pull_request;
 mod reviewer;
+mod source;
 mod thread;
 mod ticket;
 
-pub(crate) use crate::domain::pull_request::pull_request_url;
 pub use crate::domain::{
     context::{
         Awaited, AwaitedKind, ChannelKind, Context, ContextMark, ContextStatus, Note, Placed,
         Placement, ReadMark, ReadState, SlackThread, ThreadContext,
     },
-    pull_request::{Checks, PrRole, PrState, PullRequest, ReviewDecision, Staging},
+    pull_request::{
+        Checks, PrRole, PrState, PullRequest, ReviewDecision, Staging, pull_request_url,
+    },
     reviewer::{ReviewState, Reviewer, ReviewerChange, ReviewerOptions},
+    source::Source,
     thread::{Action, Mark, Thread, ThreadState, Wait, Waiting},
     ticket::{
         Attachment, Discussion, LinkDirection, LinkType, NewRelation, RELATES, RelatedTicket,
@@ -32,6 +35,7 @@ pub use crate::domain::{
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::{borrow::Borrow, fmt, ops::Not};
+use strum::{EnumString, IntoStaticStr};
 
 /// Jira issue key, such as `OPS-4712`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -41,7 +45,6 @@ impl TicketKey {
     /// Whether `prefix` is a valid uppercase Jira project prefix: an ASCII
     /// uppercase letter followed by zero or more ASCII uppercase letters or
     /// digits.
-    #[must_use]
     pub fn is_valid_project(prefix: &str) -> bool {
         let mut bytes = prefix.bytes();
         bytes.next().is_some_and(|b| b.is_ascii_uppercase())
@@ -49,7 +52,6 @@ impl TicketKey {
     }
 
     /// Parses a whole key: an uppercase project prefix, a dash, and a number.
-    #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let (project, number) = text.split_once('-')?;
         let number_is_valid = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
@@ -58,7 +60,6 @@ impl TicketKey {
 
     /// Finds the first `(project, number)` of one of `projects` in free text,
     /// ignoring case, without allocating.
-    #[must_use]
     pub(crate) fn find_in_parts<'a, 'p>(
         text: &'a str,
         projects: &[&'p str],
@@ -99,20 +100,13 @@ impl TicketKey {
     ///
     /// Only the given project prefixes count, because text like `utf-8` has
     /// the same shape as a key.
-    #[must_use]
     pub fn find_in(text: &str, projects: &[&str]) -> Option<Self> {
         let (project, number) = Self::find_in_parts(text, projects)?;
-        let mut key =
-            String::with_capacity(project.len().saturating_add(1).saturating_add(number.len()));
-        for byte in project.bytes() {
-            key.push(char::from(byte.to_ascii_uppercase()));
-        }
-        key.push('-');
-        key.push_str(number);
+        let mut key = format!("{project}-{number}");
+        key.make_ascii_uppercase();
         Some(Self(key))
     }
 
-    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -131,13 +125,11 @@ pub struct ThreadId(String);
 
 impl ThreadId {
     /// The thread of a Jira ticket and everything that mentions its key.
-    #[must_use]
     pub fn for_ticket(key: &TicketKey) -> Self {
         Self(format!("ticket:{key}"))
     }
 
     /// The thread of a pull request that mentions no ticket.
-    #[must_use]
     pub fn for_pull_request(repo: &str, number: u64) -> Self {
         Self(format!("pr:{repo}#{number}"))
     }
@@ -146,7 +138,6 @@ impl ThreadId {
     /// [`crate::engine::Input::shared_for_review`]. GitHub ignores case in
     /// repository names and Slack keeps the case someone posted, so the key
     /// ignores it too.
-    #[must_use]
     pub fn for_shared_pull_request(repo: &str, number: u64) -> Self {
         let mut id = format!("pr:{repo}#{number}");
         id.make_ascii_lowercase();
@@ -154,24 +145,20 @@ impl ThreadId {
     }
 
     /// The thread of a Slack conversation without a linked ticket or pull request.
-    #[must_use]
     pub fn for_slack_thread(channel_id: &str, thread_ts: &str) -> Self {
         Self(format!("slack:{channel_id}/{thread_ts}"))
     }
 
     /// The thread of a note that is not attached to any other thread.
-    #[must_use]
     pub fn for_note(note: &NoteId) -> Self {
         Self(format!("note:{}", note.0))
     }
 
     /// Rebuilds an id read back from storage.
-    #[must_use]
     pub const fn from_stored(id: String) -> Self {
         Self(id)
     }
 
-    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -194,7 +181,10 @@ impl fmt::Display for ThreadId {
 pub struct NoteId(pub String);
 
 /// Whose move it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumString, IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
 pub enum Turn {
     /// The user owes something: a reply, a review, a fix, or a status change.
     Mine,
@@ -233,7 +223,7 @@ pub struct Message {
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
-pub(super) const fn is_zero(value: &usize) -> bool {
+pub const fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 

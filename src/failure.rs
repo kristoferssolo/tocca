@@ -1,12 +1,11 @@
 //! Failure categories that are safe to log.
 
-use std::fmt;
-
 /// Why an operation failed, without any text from the failure itself
 ///
 /// Logs record this instead of the error: error messages can carry response
 /// bodies, request URLs, or ticket and message text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display)]
+#[strum(serialize_all = "snake_case")]
 pub enum FailureKind {
     /// No connection, a TLS failure, or a broken response
     Network,
@@ -21,6 +20,7 @@ pub enum FailureKind {
     /// The service has nothing there, or hides it from the account
     NotFound,
     /// Any other unsuccessful HTTP status
+    #[strum(to_string = "http_{0}")]
     Status(u16),
     /// A response without the expected shape or values
     UnexpectedResponse,
@@ -42,8 +42,7 @@ pub enum FailureKind {
 
 impl FailureKind {
     /// The category of a request that did not complete
-    #[cfg(any(feature = "github", feature = "jira", feature = "slack"))]
-    #[must_use]
+    #[cfg(feature = "server")]
     pub fn of_request(error: &reqwest::Error) -> Self {
         if error.is_timeout() {
             Self::Timeout
@@ -56,34 +55,10 @@ impl FailureKind {
 
     /// Whether the failure comes from the request itself rather than from a
     /// source, the store, or tocca, so a log can keep it below a warning
-    #[must_use]
     pub const fn is_expected(self) -> bool {
         matches!(
             self,
             Self::InvalidRequest | Self::NotConfigured | Self::Config
         )
-    }
-}
-
-impl fmt::Display for FailureKind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let label = match self {
-            Self::Network => "network",
-            Self::Timeout => "timeout",
-            Self::RateLimited => "rate_limited",
-            Self::Auth => "auth",
-            Self::Forbidden => "forbidden",
-            Self::NotFound => "not_found",
-            Self::Status(status) => return write!(formatter, "http_{status}"),
-            Self::UnexpectedResponse => "unexpected_response",
-            Self::Rejected => "rejected",
-            Self::Config => "config",
-            Self::NotConfigured => "not_configured",
-            Self::InvalidRequest => "invalid_request",
-            Self::Store => "store",
-            Self::Internal => "internal",
-            Self::Other => "other",
-        };
-        formatter.write_str(label)
     }
 }

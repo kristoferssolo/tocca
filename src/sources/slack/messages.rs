@@ -3,10 +3,7 @@
 
 use crate::{
     domain::{Message, Person, TicketKey},
-    sources::slack::{
-        Page, ResponseMetadata, SlackError,
-        error::{self, SlackPayload},
-    },
+    sources::slack::{SlackError, error},
 };
 use serde::Deserialize;
 use std::{collections::HashMap, mem};
@@ -149,31 +146,6 @@ impl SlackMessage {
         self.thread_ts
             .as_deref()
             .filter(|parent| *parent != self.ts)
-    }
-}
-
-/// One page of `conversations.history` or `conversations.replies`.
-#[derive(Debug, Deserialize)]
-pub struct MessagePage {
-    #[serde(default)]
-    ok: bool,
-    #[serde(default)]
-    messages: Vec<SlackMessage>,
-    response_metadata: Option<ResponseMetadata>,
-}
-
-impl SlackPayload for MessagePage {
-    fn is_ok(&self) -> bool {
-        self.ok
-    }
-}
-
-impl Page for MessagePage {
-    type Item = SlackMessage;
-
-    fn into_parts(self) -> (Vec<SlackMessage>, Option<String>) {
-        let cursor = self.response_metadata.map(|metadata| metadata.next_cursor);
-        (self.messages, cursor)
     }
 }
 

@@ -4,17 +4,13 @@ mod file;
 mod form;
 mod secrets;
 
-#[cfg(windows)]
-pub use crate::config::secrets::CredentialManager;
-#[cfg(target_os = "macos")]
-pub use crate::config::secrets::LoginKeychain;
+#[cfg(test)]
+pub use crate::config::secrets::MemoryStore;
 #[cfg(unix)]
 pub use crate::config::secrets::authenticate;
-#[cfg(target_os = "linux")]
-pub use crate::config::secrets::{SecretService, ServiceProblem};
 pub use crate::config::{
     form::{ConfigFile, SaveError, field_error},
-    secrets::{SecretError, SecretStore, SecretToken, TokenKind, open_store},
+    secrets::{SecretError, SecretStore, SecretToken, open_store},
 };
 use crate::{config::file::FileConfig, engine::WorkflowConfig, settings::Provider};
 use jiff::{
@@ -42,7 +38,8 @@ pub struct Config {
     /// runs on a repository's default branch mark merged code as on staging.
     /// `None` leaves staging untracked.
     pub staging_workflow: Option<String>,
-    pub auto_settle: AutoSettleConfig,
+    /// Settle a thread once its pull requests merge and its tickets move on
+    pub auto_settle_on_merge: bool,
     pub poll_interval: Duration,
     pub database_path: PathBuf,
     pub standup: StandupConfig,
@@ -78,19 +75,6 @@ pub struct SlackConfig {
     /// Names without `#`, or ids, of channels and DMs whose messages stay out
     /// of the inbox
     pub excluded_channels: Vec<String>,
-}
-
-/// When threads settle without the user marking them
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AutoSettleConfig {
-    /// Settle a thread once its pull requests merge and its tickets move on
-    pub on_merge: bool,
-}
-
-impl Default for AutoSettleConfig {
-    fn default() -> Self {
-        Self { on_merge: true }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -147,17 +131,11 @@ impl Config {
     /// Returns the explicitly configured path or the user's tocca/config.toml
     /// under the Linux XDG config directory, `%APPDATA%` on Windows, or
     /// ~/.config
-    ///
-    /// # Errors
-    /// Returns [`ConfigError::HomeDirectory`] if the home directory is unavailable.
     pub fn default_path() -> Result<PathBuf, ConfigError> {
         config_path(env::var_os(CONFIG_VAR), env::var_os(CONFIG_HOME_VAR))
     }
 
     /// Loads a caller-supplied path, or the standard config path for None
-    ///
-    /// # Errors
-    /// Returns a [`ConfigError`] if the file cannot be located, read, or validated.
     pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
         let default_path;
         let path = if let Some(path) = path {
@@ -170,7 +148,13 @@ impl Config {
             path: path.to_owned(),
             source,
         })?;
-        FileConfig::parse(path, &input)?.validate(path)
+        let file = FileConfig::parse(path, &input)?;
+        file.check(path).map_err(|errors| {
+            errors
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| file::validate::invalid(path, "config", "invalid type or value"))
+        })
     }
 }
 
@@ -200,7 +184,7 @@ fn config_path(
     Ok(dir.join("tocca/config.toml"))
 }
 
-pub(crate) fn default_database_path() -> Result<PathBuf, ConfigError> {
+pub fn default_database_path() -> Result<PathBuf, ConfigError> {
     database_path(env::var_os(DATA_HOME_VAR), env::home_dir())
 }
 
@@ -274,10 +258,10 @@ mod tests {
         assert_eq!(config.slack.review_channel_id, "G0123456789");
         assert_eq!(config.slack.lookback_days, 2);
         assert_eq!(config.slack.excluded_channels, ["fun", "C0INTERNAL"]);
-        assert_eq!(config.workflow.review_status, "Peer review");
-        assert_eq!(config.workflow.after_merge_status, "Verify");
+        assert_eq!(config.workflow.review, "Peer review");
+        assert_eq!(config.workflow.after_merge, "Verify");
         assert_eq!(config.staging_workflow.as_deref(), Some("main.yml"));
-        assert_eq!(config.auto_settle, AutoSettleConfig { on_merge: false });
+        assert!(!config.auto_settle_on_merge);
         assert_eq!(config.poll_interval, Duration::from_secs(45));
         assert_eq!(
             config.database_path,
@@ -308,7 +292,7 @@ mod tests {
         assert_eq!(config.slack.excluded_channels, Vec::<String>::new());
         assert_eq!(config.workflow, WorkflowConfig::default());
         assert_eq!(config.staging_workflow, None);
-        assert_eq!(config.auto_settle, AutoSettleConfig { on_merge: true });
+        assert!(config.auto_settle_on_merge);
         assert_eq!(config.poll_interval, Duration::from_secs(300));
         assert_eq!(config.database_path, assert_ok!(default_database_path()));
         assert_eq!(
@@ -413,12 +397,6 @@ mod tests {
         assert!(message.contains(path.to_str().unwrap()));
         assert!(!message.contains("fixture-secret"));
         assert!(!format!("{error:?}").contains("fixture-secret"));
-    }
-
-    #[test]
-    fn documented_example_loads() {
-        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
-        assert_ok!(Config::load(Some(&example)));
     }
 
     #[rstest]

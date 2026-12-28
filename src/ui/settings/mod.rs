@@ -141,7 +141,7 @@ fn SettingsScreen() -> Element {
                                 SettingsSection {
                                     section,
                                     database_path: view.database_path.clone(),
-                                    token: section.service().map(|service| view.token(service)),
+                                    token: section.source().map(|source| view.token(source)),
                                 }
                             },
                             (Page::Config(_), None) => rsx! {
@@ -267,7 +267,8 @@ fn SaveBar() -> Element {
 mod tests {
     use super::*;
     use crate::{
-        settings::{Field, Section, Service, SettingsForm, SettingsView, TokenState},
+        domain::Source,
+        settings::{Field, Section, SettingsForm, SettingsView, TokenState},
         ui::{
             settings::{
                 fields::customized,
@@ -285,9 +286,9 @@ mod tests {
             path: "/home/reader/.config/tocca/config.toml".to_owned(),
             database_path: "/home/reader/tocca.sqlite3".to_owned(),
             tokens: vec![
-                (Service::Jira, TokenState::Set),
-                (Service::GitHub, TokenState::Missing),
-                (Service::Slack, TokenState::Missing),
+                (Source::Jira, TokenState::Set),
+                (Source::GitHub, TokenState::Missing),
+                (Source::Slack, TokenState::Missing),
             ],
             problems: Vec::new(),
             time_zones: vec!["Europe/Riga".to_owned()],
@@ -322,7 +323,7 @@ mod tests {
             settings
                 .token_drafts
                 .write()
-                .insert(Service::Jira, "fixture-token".to_owned());
+                .insert(Source::Jira, "fixture-token".to_owned());
         });
 
         screen.after(|state| state.settings.go_to(Page::Config(Section::GitHub)));
@@ -339,11 +340,11 @@ mod tests {
 
         screen.after(|state| {
             let mut settings = state.settings;
-            settings.replacing(Service::Jira, true);
+            settings.replacing(Source::Jira, true);
             settings
                 .token_drafts
                 .write()
-                .insert(Service::Jira, "fixture-token".to_owned());
+                .insert(Source::Jira, "fixture-token".to_owned());
             settings.close();
         });
         assert!(screen.state.settings.token_drafts.peek().is_empty());
@@ -378,29 +379,29 @@ mod tests {
             let mut settings = state.settings;
             settings.loaded(view(Some(1), SettingsForm::default()), None);
             settings.tokens.write().insert(
-                Service::Jira,
+                Source::Jira,
                 TokenNote::Passed("Signed in as Reader".to_owned()),
             );
             settings.edit(Field::PollInterval, "60".to_owned());
         });
-        assert_some!(screen.state.settings.tokens.peek().get(&Service::Jira));
+        assert_some!(screen.state.settings.tokens.peek().get(&Source::Jira));
 
         screen.after(|state| {
             state
                 .settings
                 .edit(Field::JiraSiteUrl, "https://other.example.test".to_owned());
         });
-        assert_none!(screen.state.settings.tokens.peek().get(&Service::Jira));
+        assert_none!(screen.state.settings.tokens.peek().get(&Source::Jira));
 
         screen.after(|state| {
             let mut settings = state.settings;
             settings.tokens.write().insert(
-                Service::Jira,
+                Source::Jira,
                 TokenNote::Passed("Signed in as Reader".to_owned()),
             );
             settings.revert();
         });
-        assert_none!(screen.state.settings.tokens.peek().get(&Service::Jira));
+        assert_none!(screen.state.settings.tokens.peek().get(&Source::Jira));
     }
 
     #[test]

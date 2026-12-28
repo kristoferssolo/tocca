@@ -1,4 +1,4 @@
-use crate::store::Source;
+use crate::domain::Source;
 use sqlx::migrate::MigrateError;
 use std::io;
 use thiserror::Error;
@@ -61,7 +61,6 @@ pub enum StoreError {
 
 impl StoreError {
     /// What part of the store failed, safe to log where the message is not
-    #[must_use]
     pub const fn category(&self) -> &'static str {
         match self {
             Self::Database(_) => "database",

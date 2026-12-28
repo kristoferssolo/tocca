@@ -16,7 +16,6 @@ pub enum Group {
 }
 
 impl Group {
-    #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
             Self::Move => "Move",
@@ -227,7 +226,6 @@ impl Command {
         }
     }
 
-    #[must_use]
     pub const fn label(self) -> &'static str {
         self.meta().label
     }
@@ -243,13 +241,11 @@ impl Command {
         self.meta().key
     }
 
-    #[must_use]
     pub fn default_chord(self) -> Option<Chord> {
         self.default_key().and_then(Chord::parse)
     }
 
     /// Holding the key down keeps running it
-    #[must_use]
     pub const fn repeats(self) -> bool {
         self.meta().repeats
     }

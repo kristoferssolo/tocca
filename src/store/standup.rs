@@ -22,7 +22,6 @@ pub struct HeldStandup {
 impl HeldStandup {
     /// Where its report stopped, down to the minute. A draft made before the
     /// meeting misses what was finished between the two.
-    #[must_use]
     pub fn covered_until(self) -> Timestamp {
         let until = self.drafted_at.min(self.meeting_at);
         let minute = TimestampRound::new()
@@ -43,10 +42,6 @@ pub struct StandupReport {
 
 impl Store {
     /// Load the standup the user saved last, if any
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or the stored time is malformed.
     pub async fn load_standup(&self) -> Result<Option<SavedStandup>> {
         let row = sqlx::query!(
             r#"
@@ -81,10 +76,6 @@ impl Store {
     }
 
     /// Load every saved standup whose meeting is known, in no set order
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or a stored time is malformed.
     pub async fn held_standups(&self) -> Result<Vec<HeldStandup>> {
         let rows = sqlx::query!(
             r#"
@@ -108,10 +99,6 @@ impl Store {
     /// Record a draft made at `drafted_at` for `period` and the `evidence` of
     /// what it reports as done. Drafts that were never saved are dropped once
     /// they are a day older than this one.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a database write or the transaction fails.
     pub async fn record_standup_draft<'a>(
         &self,
         drafted_at: Timestamp,
@@ -174,10 +161,6 @@ impl Store {
     /// Save `text` as the standup drafted as `id`, keeping the ones saved
     /// before. A draft dropped for its age is saved without its period or
     /// what it reported, so it hides no work from later drafts.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a database write or the transaction fails.
     pub async fn save_standup(
         &self,
         id: StandupId,
@@ -234,10 +217,6 @@ impl Store {
     }
 
     /// Load what every saved standup reported as done, oldest standup first
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or a stored time is malformed.
     pub async fn standup_reports(&self) -> Result<Vec<StandupReport>> {
         let rows = sqlx::query!(
             r#"
@@ -290,16 +269,12 @@ fn parse_period(from: Option<String>, to: Option<String>) -> Result<Option<Stand
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::open_temp_store;
+    use crate::store::{open_temp_store, ts as at};
     use claims::{assert_ok, assert_ok_eq, assert_some_eq};
     use rstest::rstest;
 
     const MERGE: &str = "pr:studio/app#42 merged";
     const NOTE: &str = "settled:note:1";
-
-    fn at(text: &str) -> Timestamp {
-        assert_ok!(text.parse())
-    }
 
     fn period() -> StandupPeriod {
         StandupPeriod {
@@ -428,6 +403,25 @@ mod tests {
             }]
         );
         assert_eq!(unsaved(&db.store).await, 1, "a day-old draft is dropped");
+        let dropped_reports = assert_ok!(
+            sqlx::query_scalar!(
+                r#"
+                SELECT
+                    count(*)
+                FROM
+                    standup_reports
+                WHERE
+                    standup_id = ?1
+                "#,
+                dropped.0,
+            )
+            .fetch_one(&db.store.pool)
+            .await
+        );
+        assert_eq!(
+            dropped_reports, 0,
+            "foreign keys cascade the dropped draft's reports"
+        );
     }
 
     #[tokio::test]

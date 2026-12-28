@@ -7,14 +7,12 @@ use crate::{
         detail::{AddTicketForm, Composer, ContextPanel},
         icons::{Glyph, Icon},
         outline::{
-            actions::{
-                MarkButtons, PinButton, RowActions, StartButton, StartFailure, WaitButton,
-                is_marked,
-            },
+            actions::{MarkButtons, PinButton, StartButton, StartFailure, WaitButton, is_marked},
             read::use_read_after_dwell,
             tabs::{TabButton, TabDrag, tab_id},
         },
         shortcuts::keymap::Command,
+        sidebars::UnreadMark,
         snooze::{MenuKind, SnoozeMenu},
         time,
         view::{self, StartKind, Tab},
@@ -32,11 +30,7 @@ pub fn row_id(id: &ThreadId) -> String {
 
 /// A work item: one dense line that expands in place into its contexts.
 #[component]
-pub(super) fn WorkItem(
-    thread: Arc<Thread>,
-    #[props(default)] reviews: bool,
-    #[props(default)] source_in_header: bool,
-) -> Element {
+pub(super) fn WorkItem(thread: Arc<Thread>, reviews: bool, source_in_header: bool) -> Element {
     let state = use_context::<AppState>();
     let expanded_id = thread.id.clone();
     // Rows are keyed by thread id, so a memo per row means expanding one item
@@ -45,32 +39,10 @@ pub(super) fn WorkItem(
     let reading = view::single_review(&thread).filter(|_| reviews && expanded);
     let title = reading.map_or(thread.title.as_str(), view::review_title);
     let unread = view::is_unread(&thread);
-    let has_wait_or_mark = thread.waiting.is_some() || is_marked(thread.state);
-    let (next, age, key, icons, blocked) = if reading.is_none() {
-        let now = Timestamp::now();
-        let next = if has_wait_or_mark {
-            view::next_step(&thread, now, &TimeZone::system())
-        } else {
-            view::next_step(&thread, now, &TimeZone::UTC)
-        };
-        (
-            next,
-            Some(time::age(thread.updated_at, now)),
-            view::key(&thread),
-            view::row_icons(&thread),
-            view::thread_blocked_by(&thread),
-        )
-    } else if has_wait_or_mark {
-        (
-            view::next_step(&thread, Timestamp::now(), &TimeZone::system()),
-            None,
-            None,
-            Vec::new(),
-            None,
-        )
-    } else {
-        (None, None, None, Vec::new(), None)
-    };
+    let marked = is_marked(thread.state);
+    let now = Timestamp::now();
+    let next = view::next_step(&thread, now, &TimeZone::system());
+    let blocked = view::thread_blocked_by(&thread);
     let toggle_id = thread.id.clone();
     let row = row_id(&thread.id);
     let menu_thread = Arc::clone(&thread);
@@ -101,18 +73,17 @@ pub(super) fn WorkItem(
                     span {
                         class: "work-title",
                         class: if unread { "work-title-unread" },
-                        if unread {
-                            span { class: "new-dot", "aria-hidden": "true" }
-                            span { class: "sr-only", "Unread: " }
-                        }
+                        UnreadMark { unread }
                         "{title}"
                     }
                     if reading.is_none() {
-                        if let Some(key) = key.filter(|key| !reviews || !title.starts_with(key.as_ref())) {
+                        if let Some(key) = view::key(&thread)
+                            .filter(|key| !reviews || !title.starts_with(key.as_ref()))
+                        {
                             span { class: "work-key", "{key}" }
                         }
                         span { class: "work-icons",
-                            for icon in icons {
+                            for icon in view::row_icons(&thread) {
                                 span {
                                     class: "{icon.icon.app_class()}",
                                     class: if !icon.mine { "opacity-40" },
@@ -141,24 +112,25 @@ pub(super) fn WorkItem(
                                 }
                             }
                         }
-                        if let Some(age) = &age {
-                            span { class: "work-age", "{age}" }
-                        }
+                        span { class: "work-age", {time::age(thread.updated_at, now)} }
                     }
                 }
                 if !reviews || !expanded {
-                    RowActions {
-                        id: thread.id.clone(),
-                        state: thread.state,
-                        start: view::start_kind(&thread),
-                        waiting: thread.waiting,
-                        asked: thread.asked.is_some(),
+                    span { class: "row-actions",
+                        if thread.state != ThreadState::Waiting && let Some(kind) = view::start_kind(&thread) {
+                            StartButton { id: thread.id.clone(), kind }
+                        }
+                        MarkButtons {
+                            id: thread.id.clone(),
+                            state: thread.state,
+                            waiting: thread.waiting,
+                            asked: thread.asked.is_some(),
+                            labelled: false,
+                        }
                     }
                 }
             }
-            if reading.is_some() && (thread.waiting.is_some() || is_marked(thread.state))
-                && let Some(next) = &next
-            {
+            if reading.is_some() && (thread.waiting.is_some() || marked) && let Some(next) = &next {
                 p {
                     class: "ml-[27px] text-xs",
                     class: if next.mine { "text-blue" } else { "text-muted" },
@@ -200,30 +172,22 @@ pub fn ItemDetail(
     let multi = resting.len() > 1;
     // The open tab comes from the saved order, so a drag never switches it.
     let active_index = view::active_tab(&thread, &resting, chosen.as_deref(), reviews);
-    let (tabs, active, resting_keys) = if multi {
-        let resting_keys = resting
-            .iter()
-            .map(|tab| tab.key.clone())
-            .collect::<Vec<_>>();
-        let active_key = resting.get(active_index).map(|tab| tab.key.clone());
-        // A drag whose tab has gone never ends here, so its preview is dropped.
-        let dragged_shown = drag
-            .dragging
-            .read()
-            .as_ref()
-            .is_some_and(|key| resting_keys.contains(key));
-        let preview = drag.preview.read().clone().filter(|_| dragged_shown);
-        let tabs = match preview.as_deref() {
-            Some(order) => view::order_tabs(resting, Some(order)),
-            None => resting,
-        };
-        let active = active_key
-            .and_then(|key| tabs.iter().position(|tab| tab.key == key))
-            .unwrap_or_default();
-        (tabs, active, resting_keys)
-    } else {
-        (resting, active_index, Vec::new())
-    };
+    let resting_keys = resting
+        .iter()
+        .map(|tab| tab.key.clone())
+        .collect::<Vec<_>>();
+    let active_key = resting_keys.get(active_index);
+    // A drag whose tab has gone never ends here, so its preview is dropped.
+    let dragged_shown = drag
+        .dragging
+        .read()
+        .as_ref()
+        .is_some_and(|key| resting_keys.contains(key));
+    let preview = drag.preview.read().clone().filter(|_| dragged_shown);
+    let tabs = view::order_tabs(resting, preview.as_deref());
+    let active = active_key
+        .and_then(|key| tabs.iter().position(|tab| tab.key == *key))
+        .unwrap_or_default();
     let tab_id = |tab: &Tab| tab_id(&thread.id, &tab.key);
     let active_tab = tabs.get(active);
     let labelled_by = active_tab.filter(|_| multi).map(tab_id);
@@ -238,16 +202,11 @@ pub fn ItemDetail(
             })
             .collect::<Vec<_>>()
     });
-    let (tab_ids, saved_order) = if multi {
-        (
-            tabs.iter()
-                .map(|tab| (tab.key.clone(), tab_id(tab)))
-                .collect::<Arc<[_]>>(),
-            saved.map(Arc::from),
-        )
-    } else {
-        (Arc::from([]), None)
-    };
+    let tab_ids = tabs
+        .iter()
+        .map(|tab| (tab.key.clone(), tab_id(tab)))
+        .collect::<Arc<[_]>>();
+    let saved_order = saved.map(Arc::from);
     let start = view::start_kind(&thread);
     let adding = use_signal(|| false);
     let shown_contexts = active_tab.map_or_default(|tab| tab.contexts.clone());
@@ -382,6 +341,7 @@ pub fn ItemDetail(
                                 state: thread.state,
                                 waiting: thread.waiting,
                                 asked: thread.asked.is_some(),
+                                labelled: true,
                             }
                             if !reading {
                                 PinButton { id: thread.id.clone() }

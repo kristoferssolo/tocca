@@ -19,82 +19,6 @@ pub const fn is_marked(state: ThreadState) -> bool {
     )
 }
 
-/// Start for an item that asks something, then Snooze, Waiting, and Settle,
-/// on hover or focus; Remind, then Resume for a wait set by hand or Snooze,
-/// and Settle for a waiting item; or Back to inbox for a snoozed or settled
-/// item.
-#[component]
-pub(super) fn RowActions(
-    id: ThreadId,
-    state: ThreadState,
-    start: Option<StartKind>,
-    waiting: Option<Waiting>,
-    asked: bool,
-) -> Element {
-    let app = use_context::<AppState>();
-    if state == ThreadState::Waiting {
-        let reminder = waiting.and_then(|waiting| waiting.remind_at);
-        let resume_id = id.clone();
-        return rsx! {
-            span { class: "row-actions",
-                SnoozeMenu {
-                    id: id.clone(),
-                    menu_id: format!("remind-row-{id}"),
-                    labelled: false,
-                    kind: MenuKind::Remind,
-                    reminder,
-                }
-                if waiting.is_some() {
-                    button {
-                        r#type: "button",
-                        class: "btn-icon",
-                        "data-tip": app.shortcuts.tip("Resume", Command::Reopen),
-                        aria_label: "Resume",
-                        onclick: move |_| app.reopen(resume_id.clone()),
-                        Icon { glyph: Glyph::Undo }
-                    }
-                } else {
-                    SnoozeMenu {
-                        id: id.clone(),
-                        menu_id: format!("snooze-row-{id}"),
-                        labelled: false,
-                    }
-                }
-                SettleButton { id }
-            }
-        };
-    }
-    if is_marked(state) {
-        return rsx! {
-            span { class: "row-actions",
-                button {
-                    r#type: "button",
-                    class: "btn-icon",
-                    "data-tip": app.shortcuts.tip("Back to inbox", Command::Reopen),
-                    aria_label: "Back to inbox",
-                    onclick: move |_| app.reopen(id.clone()),
-                    Icon { glyph: Glyph::Undo }
-                }
-            }
-        };
-    }
-    let start_id = id.clone();
-    rsx! {
-        span { class: "row-actions",
-            if let Some(kind) = start {
-                StartButton { id: start_id, kind }
-            }
-            SnoozeMenu {
-                id: id.clone(),
-                menu_id: format!("snooze-row-{id}"),
-                labelled: false,
-            }
-            WaitButton { id: id.clone(), labelled: false, suggested: asked }
-            SettleButton { id }
-        }
-    }
-}
-
 #[component]
 fn SettleButton(id: ThreadId) -> Element {
     let app = use_context::<AppState>();
@@ -180,7 +104,10 @@ pub fn StartFailure(id: ThreadId, kind: StartKind) -> Element {
 
 /// Pins the item to the navigator, or unpins it.
 #[component]
-pub fn PinButton(id: ThreadId) -> Element {
+pub fn PinButton(
+    id: ThreadId,
+    #[props(default = "btn-icon btn-label")] class: &'static str,
+) -> Element {
     let state = use_context::<AppState>();
     let pinned_id = id.clone();
     let pinned = use_memo(move || {
@@ -194,7 +121,7 @@ pub fn PinButton(id: ThreadId) -> Element {
     rsx! {
         button {
             r#type: "button",
-            class: "btn-icon btn-label",
+            class,
             aria_pressed: pinned,
             onclick: move |_| state.toggle_pin(&id),
             Icon { glyph: Glyph::Pin }
@@ -203,68 +130,67 @@ pub fn PinButton(id: ThreadId) -> Element {
     }
 }
 
+/// Takes away a mark or a wait set by hand. A row shows only the icon.
+#[component]
+fn ReopenButton(id: ThreadId, label: &'static str, labelled: bool) -> Element {
+    let app = use_context::<AppState>();
+    rsx! {
+        button {
+            r#type: "button",
+            class: if labelled { "btn-icon btn-label" } else { "btn-icon" },
+            "data-tip": (!labelled).then(|| app.shortcuts.tip(label, Command::Reopen)),
+            aria_label: (!labelled).then_some(label),
+            onclick: move |_| app.reopen(id.clone()),
+            Icon { glyph: Glyph::Undo }
+            if labelled {
+                "{label}"
+            }
+        }
+    }
+}
+
 /// Snooze, Waiting, and Settle for an unmarked item; Remind, then Resume for
-/// a wait set by hand or Snooze, and Settle for a waiting one; Reopen for a
-/// snoozed or settled one.
+/// a wait set by hand or Snooze, and Settle for a waiting one; a way back for
+/// a snoozed or settled one. The detail's buttons are `labelled`, and a row's
+/// are icons.
 #[component]
 pub(super) fn MarkButtons(
-    #[props(default)] compact: bool,
     id: ThreadId,
     state: ThreadState,
     waiting: Option<Waiting>,
     asked: bool,
+    labelled: bool,
+    #[props(default)] compact: bool,
 ) -> Element {
-    let app = use_context::<AppState>();
-    if state == ThreadState::Waiting {
-        let reminder = waiting.and_then(|waiting| waiting.remind_at);
-        let resume_id = id.clone();
-        return rsx! {
-            if !compact || waiting.is_some() {
-                SnoozeMenu {
-                    id: id.clone(),
-                    menu_id: format!("remind-detail-{id}"),
-                    labelled: true,
-                    kind: MenuKind::Remind,
-                    reminder,
-                }
-            }
-            if waiting.is_some() {
-                button {
-                    r#type: "button",
-                    class: "btn-icon btn-label",
-                    onclick: move |_| app.reopen(resume_id.clone()),
-                    Icon { glyph: Glyph::Undo }
-                    "Resume"
-                }
-            } else {
-                SnoozeMenu {
-                    id: id.clone(),
-                    menu_id: format!("snooze-detail-{id}"),
-                    labelled: true,
-                }
-            }
-            SettleButton { id }
-        };
-    }
     if is_marked(state) {
+        let label = if labelled { "Reopen" } else { "Back to inbox" };
         return rsx! {
-            button {
-                r#type: "button",
-                class: "btn-icon btn-label",
-                onclick: move |_| app.reopen(id.clone()),
-                Icon { glyph: Glyph::Undo }
-                "Reopen"
-            }
+            ReopenButton { id, label, labelled }
         };
     }
+    let place = if labelled { "detail" } else { "row" };
+    let waits = state == ThreadState::Waiting;
     rsx! {
-        SnoozeMenu {
-            id: id.clone(),
-            menu_id: format!("snooze-detail-{id}"),
-            labelled: true,
+        if waits && (!compact || waiting.is_some()) {
+            SnoozeMenu {
+                id: id.clone(),
+                menu_id: format!("remind-{place}-{id}"),
+                labelled,
+                kind: MenuKind::Remind,
+                reminder: waiting.and_then(|waiting| waiting.remind_at),
+            }
         }
-        if !compact {
-            WaitButton { id: id.clone(), labelled: true, suggested: asked }
+        if waits && waiting.is_some() {
+            ReopenButton { id: id.clone(), label: "Resume", labelled }
+        } else {
+            SnoozeMenu {
+                id: id.clone(),
+                menu_id: format!("snooze-{place}-{id}"),
+                labelled,
+            }
+        }
+        if !waits && !compact {
+            WaitButton { id: id.clone(), labelled, suggested: asked }
         }
         SettleButton { id }
     }

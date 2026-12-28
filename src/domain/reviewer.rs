@@ -38,7 +38,6 @@ pub struct ReviewerChange {
 }
 
 impl ReviewerChange {
-    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.ask.is_empty() && self.withdraw.is_empty()
     }

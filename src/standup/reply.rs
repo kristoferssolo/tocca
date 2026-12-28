@@ -1,25 +1,9 @@
+use crate::api::StandupDraft;
 use thiserror::Error;
-
-/// The three items of a standup draft, with list markers removed
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Draft {
-    pub since_last_meeting: String,
-    pub next_work: String,
-    pub blockers: String,
-}
-
-/// A malformed reply and its original text for display or manual editing
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("{kind}")]
-pub struct ParseError {
-    #[source]
-    pub kind: ParseErrorKind,
-    pub raw: String,
-}
 
 /// A violation of the expected three-item response format
 #[derive(Debug, Error, PartialEq, Eq)]
-pub enum ParseErrorKind {
+enum ParseErrorKind {
     #[error("expected three numbered standup items, found {found}")]
     ItemCount { found: usize },
     #[error("expected item {expected}, found item {found}")]
@@ -30,17 +14,16 @@ pub enum ParseErrorKind {
     UnexpectedText { line: usize },
 }
 
-/// Parse three sequentially numbered items, allowing indented continuation lines
-///
-/// # Errors
-///
-/// Returns the original text if it does not contain exactly three non-empty
-/// items in order, or if it contains text outside the numbered list.
-pub fn parse_reply(raw: String) -> Result<Draft, ParseError> {
-    parse(&raw).map_err(|kind| ParseError { kind, raw })
+/// Parse three sequentially numbered items, allowing indented continuation
+/// lines, or keep the reply as it is for manual editing
+pub fn parse_reply(raw: String) -> StandupDraft {
+    parse(&raw).unwrap_or_else(|problem| StandupDraft::Unparsed {
+        problem: problem.to_string(),
+        raw,
+    })
 }
 
-fn parse(text: &str) -> Result<Draft, ParseErrorKind> {
+fn parse(text: &str) -> Result<StandupDraft, ParseErrorKind> {
     let mut items: Vec<String> = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let trimmed = line.trim();
@@ -79,7 +62,7 @@ fn parse(text: &str) -> Result<Draft, ParseErrorKind> {
     let [since_last_meeting, next_work, blockers] = items
         .try_into()
         .map_err(|_| ParseErrorKind::ItemCount { found })?;
-    Ok(Draft {
+    Ok(StandupDraft::Items {
         since_last_meeting,
         next_work,
         blockers,
@@ -97,7 +80,6 @@ fn list_item(line: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claims::{assert_err, assert_ok_eq};
     use rstest::rstest;
 
     #[rstest]
@@ -106,9 +88,9 @@ mod tests {
         "1. Resolved the\r\n   retry issue.\r\n\r\n2. I will check alerts.\r\n3. Blockers: None."
     )]
     fn reads_three_items(#[case] text: &str) {
-        assert_ok_eq!(
+        assert_eq!(
             parse_reply(text.to_owned()),
-            Draft {
+            StandupDraft::Items {
                 since_last_meeting: "Resolved the retry issue.".to_owned(),
                 next_work: "I will check alerts.".to_owned(),
                 blockers: "Blockers: None.".to_owned(),
@@ -136,8 +118,12 @@ mod tests {
         ParseErrorKind::UnexpectedText { line: 5 },
     )]
     fn preserves_an_invalid_reply(#[case] raw: &str, #[case] kind: ParseErrorKind) {
-        let error = assert_err!(parse_reply(raw.to_owned()));
-        assert_eq!(error.kind, kind);
-        assert_eq!(error.raw, raw);
+        assert_eq!(
+            parse_reply(raw.to_owned()),
+            StandupDraft::Unparsed {
+                problem: kind.to_string(),
+                raw: raw.to_owned(),
+            }
+        );
     }
 }

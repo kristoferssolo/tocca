@@ -17,7 +17,7 @@ use crate::{
         save_storage, send_eval,
         shortcuts::{
             keymap::{Chord, Command, Keymap},
-            run::{Fits, Focused, Place},
+            run::Focused,
         },
     },
 };
@@ -61,10 +61,8 @@ enum KeyEvent {
     },
     Run {
         command: Command,
-        item: Option<ThreadId>,
-        request: Option<String>,
-        place: Place,
-        fits: Fits,
+        #[serde(flatten)]
+        on: Focused,
     },
     Recorded {
         chord: String,
@@ -275,21 +273,7 @@ pub fn use_shortcuts() {
                     let mut known = shortcuts.mac;
                     known.set(mac);
                 }
-                KeyEvent::Run {
-                    command,
-                    item,
-                    request,
-                    place,
-                    fits,
-                } => {
-                    let on = Focused {
-                        item,
-                        request,
-                        place,
-                        fits,
-                    };
-                    app.run(command, &on);
-                }
+                KeyEvent::Run { command, on } => app.run(command, &on),
                 KeyEvent::Recorded { chord } => shortcuts.recorded(&chord),
             }
         }
@@ -318,13 +302,14 @@ mod tests {
     use super::*;
     use crate::{
         bench,
-        domain::ThreadState,
+        domain::{ThreadState, TicketKey},
         ui::{
+            shortcuts::run::{Fits, Place},
             tests::Screen,
             view::{self, Section, Shelf},
         },
     };
-    use claims::{assert_none, assert_some, assert_some_eq};
+    use claims::{assert_none, assert_ok, assert_some, assert_some_eq};
     use std::{assert_matches, collections::HashSet};
 
     fn screen() -> Screen {
@@ -344,6 +329,36 @@ mod tests {
             .peek()
             .chord(command)
             .map(|chord| chord.to_string())
+    }
+
+    #[test]
+    fn a_key_press_reads_as_the_page_sends_it() {
+        let sent = serde_json::json!({
+            "type": "run",
+            "command": "toggle-read",
+            "item": "ticket:OPS-4",
+            "request": null,
+            "place": "side",
+            "fits": { "left": true, "right": false },
+        });
+        let KeyEvent::Run { command, on } = assert_ok!(serde_json::from_value(sent)) else {
+            panic!("expected a key to run");
+        };
+        assert_eq!(command, Command::ToggleRead);
+        assert_eq!(
+            on,
+            Focused {
+                item: Some(ThreadId::for_ticket(&assert_some!(TicketKey::parse(
+                    "OPS-4"
+                )))),
+                request: None,
+                place: Place::Side,
+                fits: Fits {
+                    left: true,
+                    right: false,
+                },
+            }
+        );
     }
 
     #[test]

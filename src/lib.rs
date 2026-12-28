@@ -1,29 +1,47 @@
 //! tocca: one inbox for the Jira tickets, pull requests, and Slack threads
 //! that are waiting on the user.
 
-pub mod api;
+// The browser and mobile clients compile the shared types without the server
+// code that uses all of them.
+#![cfg_attr(not(feature = "server"), allow(dead_code, unused_imports))]
+
+mod api;
 #[cfg(feature = "server")]
-pub mod backend;
+mod backend;
 #[cfg(test)]
 mod bench;
-#[cfg(feature = "config")]
-pub mod cli;
-#[cfg(feature = "config")]
-pub mod config;
-pub mod domain;
-pub mod engine;
-pub mod failure;
 #[cfg(feature = "server")]
-pub mod fixtures;
+mod cli;
 #[cfg(feature = "server")]
-pub mod logging;
-pub mod mrkdwn;
-pub mod settings;
-pub mod sources;
-#[cfg(feature = "standup")]
-pub mod standup;
-#[cfg(feature = "store")]
-pub mod store;
-#[cfg(feature = "sync")]
-pub mod sync;
-pub mod ui;
+mod config;
+mod domain;
+mod engine;
+mod failure;
+#[cfg(feature = "server")]
+mod fixtures;
+#[cfg(feature = "server")]
+mod logging;
+mod mrkdwn;
+mod settings;
+#[cfg(feature = "server")]
+mod sources;
+#[cfg(feature = "server")]
+mod standup;
+#[cfg(feature = "server")]
+mod store;
+#[cfg(feature = "server")]
+mod sync;
+mod text;
+mod ui;
+
+#[cfg(all(feature = "server", unix))]
+pub use crate::config::authenticate;
+#[cfg(feature = "server")]
+pub use crate::logging::init as init_logging;
+pub use crate::ui::App;
+#[cfg(feature = "server")]
+pub use crate::{
+    cli::{Command, InvalidCommand, parse_command},
+    config::open_store,
+    domain::Source,
+};

@@ -13,8 +13,8 @@ mod tabs;
 
 pub use crate::ui::view::{
     context::{
-        ContextIcon, QuickDone, action_label, context_action, context_url, key, place,
-        ready_actions, repo_name, row_icons, status, status_label,
+        ContextIcon, QuickDone, action_label, context_action, context_status, context_url, key,
+        place, ready_actions, repo_name, row_icons, status, status_label,
     },
     feedback::{
         ITEM_RETURNS, Phase, Replay, SNOOZE_RETURNS, Toast, Undo, WAIT_RETURNS, source_returns,
@@ -27,17 +27,17 @@ pub use crate::ui::view::{
         single_review, slack_history, starts_group, unanswered, unread_activity, unread_count,
     },
     relations::{
-        LinkForm, MoveTarget, RelationChoice, RelationRow, TicketForm, can_link_added,
-        move_targets, relation_choices, relation_rows, thread_blocked_by,
+        KeyForm, RelationRow, can_link_added, chosen_relation, move_targets, relation_choices,
+        relation_rows, thread_blocked_by,
     },
     reviewers::{Picks, ReviewerChoice, ReviewerRow, takes_usual},
     search::SearchQuery,
     step::{StartKind, next_step, start_kind},
-    tabs::{Tab, active_tab, move_tab, order_tabs, step_tab, tab_key, tab_readable_keys, tabs},
+    tabs::{Tab, active_tab, long_label, move_tab, order_tabs, step_tab, tab_key, tabs},
 };
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::{
         bench,
@@ -49,16 +49,16 @@ mod tests {
     use jiff::{Timestamp, tz::TimeZone};
     use std::{hint::black_box, sync::Arc, time::Instant};
 
-    pub(super) fn ts(text: &str) -> Timestamp {
+    pub fn ts(text: &str) -> Timestamp {
         assert_ok!(text.parse())
     }
 
-    pub(super) fn fixture(title: &str) -> Thread {
+    pub fn fixture(title: &str) -> Thread {
         let threads = assert_some!(fixtures::threads(ts("2026-12-10T12:00:00Z")));
         assert_some!(threads.into_iter().find(|thread| thread.title == title))
     }
 
-    pub(super) fn fixture_threads() -> Vec<Arc<Thread>> {
+    pub fn fixture_threads() -> Vec<Arc<Thread>> {
         assert_some!(fixtures::threads(ts("2026-12-10T12:00:00Z")))
             .into_iter()
             .map(Arc::new)
@@ -74,7 +74,7 @@ mod tests {
     }
 
     /// `thread` with its context at `index` unread since `since`
-    pub(super) fn with_unread(mut thread: Thread, index: usize, since: &str) -> Thread {
+    pub fn with_unread(mut thread: Thread, index: usize, since: &str) -> Thread {
         assert_some!(thread.contexts.get_mut(index)).unread = Some(ts(since));
         thread
     }

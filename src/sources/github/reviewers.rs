@@ -4,7 +4,7 @@ use crate::{
     domain::{Person, ReviewerChange, ReviewerOptions},
     sources::github::{
         GitHubClient, GitHubError,
-        model::{Actor, Page},
+        model::{Actor, Connection, Page},
     },
 };
 use reqwest::Method;
@@ -35,17 +35,6 @@ struct UserVariables<'a> {
 #[derive(Deserialize)]
 struct History {
     search: Page<Asked>,
-}
-
-#[derive(Deserialize)]
-struct Connection<T> {
-    nodes: Option<Vec<Option<T>>>,
-}
-
-impl<T> Connection<T> {
-    fn into_items(self) -> impl Iterator<Item = T> {
-        self.nodes.into_iter().flatten().flatten()
-    }
 }
 
 #[derive(Deserialize)]
@@ -126,10 +115,6 @@ impl GitHubClient {
     /// Who can review pull requests of `repo`, an `owner/name`, with the
     /// people the user usually asks there first. Without any request there,
     /// their other repositories decide.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when GitHub cannot find the repository or be reached.
     pub async fn reviewer_options(&self, repo: &str) -> Result<ReviewerOptions, GitHubError> {
         let in_repo = format!("repo:{repo}");
         let (people, mut asked) =
@@ -150,7 +135,7 @@ impl GitHubClient {
         loop {
             let history: History = self
                 .graphql
-                .post_document(
+                .post(
                     DOCUMENT,
                     "ReviewersAsked",
                     AskedVariables {
@@ -188,7 +173,7 @@ impl GitHubClient {
         loop {
             let users: Users = self
                 .graphql
-                .post_document(
+                .post(
                     DOCUMENT,
                     "AssignableUsers",
                     UserVariables {
@@ -264,8 +249,9 @@ fn split(repo: &str) -> Result<(&str, &str), GitHubError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::http_client;
     use claims::{assert_err, assert_ok};
-    use reqwest::StatusCode;
+    use reqwest::{StatusCode, Url};
     use rstest::rstest;
     use serde_json::{Value, json};
     use std::assert_matches;
@@ -276,11 +262,12 @@ mod tests {
 
     fn client(server: &MockServer) -> GitHubClient {
         assert_ok!(GitHubClient::new(
+            assert_ok!(http_client()),
             "fixture-token",
-            &server.uri(),
-            "paper-grove",
-            "fern-owl",
-            &[],
+            &assert_ok!(Url::parse(&server.uri())),
+            "paper-grove".to_owned(),
+            "fern-owl".to_owned(),
+            Vec::new(),
         ))
     }
 

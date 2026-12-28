@@ -8,10 +8,10 @@
 
 mod fields;
 
-use crate::api::Inbox;
 #[cfg(feature = "server")]
 use crate::backend;
 pub use crate::settings::fields::{Field, Kind, Section};
+use crate::{api::Inbox, domain::Source};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -25,7 +25,6 @@ pub const DEFAULT_STANDUP_PROMPT: &str = include_str!("../standup/prompt.md").tr
 pub struct SettingsForm(pub BTreeMap<Field, String>);
 
 impl SettingsForm {
-    #[must_use]
     pub fn get(&self, field: Field) -> &str {
         self.0.get(&field).map_or("", String::as_str)
     }
@@ -48,7 +47,6 @@ impl Provider {
     pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
 
     /// The provider's name in config.toml
-    #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
             Self::Claude => "claude",
@@ -56,47 +54,14 @@ impl Provider {
         }
     }
 
-    #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|provider| provider.key() == key)
     }
 
-    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Claude => "Claude",
             Self::Codex => "Codex",
-        }
-    }
-}
-
-/// A source with a token
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Service {
-    Jira,
-    GitHub,
-    Slack,
-}
-
-impl Service {
-    pub const ALL: [Self; 3] = [Self::Jira, Self::GitHub, Self::Slack];
-
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Jira => "Jira",
-            Self::GitHub => "GitHub",
-            Self::Slack => "Slack",
-        }
-    }
-
-    /// What the source calls its token
-    #[must_use]
-    pub const fn token_label(self) -> &'static str {
-        match self {
-            Self::Jira => "API token",
-            Self::GitHub => "Personal access token",
-            Self::Slack => "User token",
         }
     }
 }
@@ -131,7 +96,7 @@ pub struct SettingsView {
     /// The database the running app uses
     pub database_path: String,
     /// Jira, GitHub, and Slack, in that order
-    pub tokens: Vec<(Service, TokenState)>,
+    pub tokens: Vec<(Source, TokenState)>,
     /// What is wrong with the file as it is
     pub problems: Vec<FieldError>,
     /// Known IANA time zone names, for suggestions
@@ -141,11 +106,10 @@ pub struct SettingsView {
 }
 
 impl SettingsView {
-    #[must_use]
-    pub fn token(&self, service: Service) -> TokenState {
+    pub fn token(&self, source: Source) -> TokenState {
         self.tokens
             .iter()
-            .find(|(known, _)| *known == service)
+            .find(|(known, _)| *known == source)
             .map_or(TokenState::Missing, |(_, state)| state.clone())
     }
 }
@@ -173,20 +137,12 @@ pub struct TokenSaved {
 }
 
 /// config.toml, the token states, and where the database is
-///
-/// # Errors
-///
-/// Fails when the server cannot be reached from a client-only build.
 #[get("/api/settings")]
 pub async fn settings() -> Result<SettingsView, ServerFnError> {
     Ok(backend::settings::view().await)
 }
 
 /// Every problem `form` would have once saved
-///
-/// # Errors
-///
-/// Fails when config.toml cannot be read.
 // The server body reads one small file synchronously.
 #[allow(clippy::unused_async)]
 #[post("/api/settings/check")]
@@ -196,10 +152,6 @@ pub async fn check_settings(form: SettingsForm) -> Result<Vec<FieldError>, Serve
 
 /// Writes `form` into config.toml, read at `revision`, and restarts the
 /// sources with it
-///
-/// # Errors
-///
-/// Fails when config.toml cannot be read or written.
 #[post("/api/settings/save")]
 pub async fn save_settings(
     revision: Option<u64>,
@@ -210,34 +162,21 @@ pub async fn save_settings(
         .map_err(ServerFnError::new)
 }
 
-/// Stores `token` for `service` in the system credential store and restarts the
-/// sources with it
-///
-/// # Errors
-///
-/// Fails for a malformed token or when the store refuses it. The message
-/// never includes the token.
+/// Stores `token` for `source` in the system credential store and restarts the
+/// sources with it. An error message never includes the token.
 #[post("/api/settings/token")]
-pub async fn store_token(service: Service, token: String) -> Result<TokenSaved, ServerFnError> {
-    backend::settings::store_token(service, token)
+pub async fn store_token(source: Source, token: String) -> Result<TokenSaved, ServerFnError> {
+    backend::settings::store_token(source, token)
         .await
         .map_err(ServerFnError::new)
 }
 
-/// Signs in to `service` with its stored token and the connection settings
+/// Signs in to `source` with its stored token and the connection settings
 /// in `form`, saved or not, through one read-only request. Returns who it
 /// signed in as.
-///
-/// # Errors
-///
-/// Fails when the settings are invalid, the token is missing, or the source
-/// refuses the request.
 #[post("/api/settings/test")]
-pub async fn test_connection(
-    service: Service,
-    form: SettingsForm,
-) -> Result<String, ServerFnError> {
-    backend::settings::test_connection(service, &form)
+pub async fn test_connection(source: Source, form: SettingsForm) -> Result<String, ServerFnError> {
+    backend::settings::test_connection(source, &form)
         .await
         .map_err(ServerFnError::new)
 }

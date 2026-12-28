@@ -38,10 +38,6 @@ pub enum StandupError {
 
 impl Backend {
     /// What the next standup covers, and the one already saved for it, if any
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or when the standups cannot be read.
     pub async fn standup_plan(&self) -> Result<StandupPlan, ApiError> {
         let live = self.live()?;
         let held = live.store.held_standups().await.map_err(SyncError::from)?;
@@ -57,11 +53,6 @@ impl Backend {
 
     /// Drafts a standup for `period` from the inbox and records what it
     /// reports as done
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend, for an empty period, or when the CLI
-    /// does not reply.
     pub async fn draft_standup(&self, period: StandupPeriod) -> Result<DraftedStandup, ApiError> {
         let live = self.live()?;
         let cli = cli(&live.standup);
@@ -83,7 +74,7 @@ impl Backend {
         .await?;
         let id = live
             .store
-            .record_standup_draft(now, period, reports.iter())
+            .record_standup_draft(now, period, reports.iter().map(String::as_str))
             .await
             .map_err(SyncError::from)?;
         Ok(DraftedStandup { id, draft, period })
@@ -91,11 +82,6 @@ impl Backend {
 
     /// Saves `text` as the standup drafted as `id`, keeping the ones saved
     /// before. Later drafts then leave out what it reported as done.
-    ///
-    /// # Errors
-    ///
-    /// Fails for blank text, without a live backend, or when the standup
-    /// cannot be saved.
     pub async fn save_standup(&self, id: StandupId, text: &str) -> Result<SavedStandup, ApiError> {
         let live = self.live()?;
         let text = text.trim();
@@ -234,18 +220,8 @@ where
         .collect::<Reported>();
     let input = build_input(threads, &window, &reported);
     let reply = run(render_prompt(instructions, &input)?).await?;
-    let draft = match parse_reply(reply) {
-        Ok(draft) => StandupDraft::Items {
-            since_last_meeting: draft.since_last_meeting,
-            next_work: draft.next_work,
-            blockers: draft.blockers,
-        },
-        Err(error) => StandupDraft::Unparsed {
-            problem: error.kind.to_string(),
-            raw: error.raw,
-        },
-    };
-    Ok((draft, input.reports().clone()))
+    let draft = parse_reply(reply);
+    Ok((draft, input.reports))
 }
 
 #[cfg(test)]
@@ -514,6 +490,9 @@ mod tests {
         } else {
             vec![]
         };
-        assert_eq!(reports.iter().collect::<Vec<_>>(), expected);
+        assert_eq!(
+            reports.iter().map(String::as_str).collect::<Vec<_>>(),
+            expected
+        );
     }
 }

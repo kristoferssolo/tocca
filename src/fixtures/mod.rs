@@ -1,4 +1,4 @@
-//! Invented threads that stand in for the engine until it is wired up.
+//! Invented threads that stand in for the engine in fixture mode.
 //!
 //! The people, the `brightmoor` GitHub organization, and the `ORB` ticket keys
 //! are made up. Together the threads cover every [`Context`] variant, every
@@ -6,6 +6,7 @@
 //! path has something to render, along with a wait set by hand and a question
 //! that suggests one.
 //!
+//! [`Context`]: crate::domain::Context
 //! [`ThreadState`]: crate::domain::ThreadState
 //! [`Action`]: crate::domain::Action
 //! [`PrRole`]: crate::domain::PrRole
@@ -14,13 +15,13 @@ mod billing;
 #[cfg(not(test))]
 mod builders;
 #[cfg(test)]
-pub(crate) mod builders;
+pub mod builders;
 mod conversations;
 mod holds;
 mod other;
 
 use crate::{
-    domain::{Context, ReviewerOptions, Thread, TicketKey, Turn},
+    domain::{ReviewerOptions, Thread, TicketKey, Turn},
     fixtures::{
         billing::{invoice_footer, refund_drift, statement_dates, vat_rounding},
         builders::{Clock, anete, dace, elza, me, person, rihards},
@@ -35,13 +36,11 @@ use crate::{
 use jiff::Timestamp;
 
 /// The fixture user's name, as fixture messages mention them
-#[must_use]
 pub fn my_name() -> String {
     me().name
 }
 
 /// Who the fixture user can ask for a review
-#[must_use]
 pub fn reviewer_options() -> ReviewerOptions {
     ReviewerOptions {
         usual: vec![anete(), elza(), rihards()],
@@ -51,7 +50,6 @@ pub fn reviewer_options() -> ReviewerOptions {
 
 /// Builds the fixture threads with ages relative to `now`, or `None` when a
 /// ticket key literal in this file is malformed.
-#[must_use]
 pub fn threads(now: Timestamp) -> Option<Vec<Thread>> {
     let at = Clock(now);
     let holds = TicketKey::parse("ORB-2108")?;
@@ -78,25 +76,16 @@ pub fn threads(now: Timestamp) -> Option<Vec<Thread>> {
     ];
     threads.extend(conversations(at));
     for context in threads.iter_mut().flat_map(|thread| &mut thread.contexts) {
-        context.ask = (context.turn == Turn::New).then(|| ask_at(&context.context, now));
+        context.ask = (context.turn == Turn::New)
+            .then(|| builders::updated_at(&context.context).unwrap_or(now));
     }
     Some(threads)
-}
-
-/// When a new fixture ask arrived: its latest message, or else its update
-fn ask_at(context: &Context, now: Timestamp) -> Timestamp {
-    match context {
-        Context::Ticket(ticket) => ticket.updated_at,
-        Context::PullRequest(pr) => pr.updated_at,
-        Context::Slack(slack) => slack.messages.last().map_or(now, |message| message.at),
-        Context::Note(note) => note.created_at,
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Action, PrRole, ThreadState};
+    use crate::domain::{Action, Context, PrRole, ThreadState};
     use claims::assert_some;
     use std::collections::HashSet;
 

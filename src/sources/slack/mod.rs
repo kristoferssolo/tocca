@@ -23,41 +23,28 @@ mod conversations;
 mod error;
 mod messages;
 mod review;
-#[cfg(feature = "sync")]
 mod sync;
 mod threads;
 mod users;
 
-#[cfg(feature = "sync")]
-pub use crate::sources::slack::sync::SlackSource;
-pub use crate::sources::slack::{
-    error::SlackError,
-    review::{SharedPullRequest, SharedPullRequests},
-};
-use crate::sources::slack::{
-    error::SlackPayload,
-    messages::{MessagePage, SlackMessage},
-    users::UserInfo,
+pub use crate::sources::slack::{error::SlackError, sync::SlackSource};
+use crate::sources::{
+    slack::{messages::SlackMessage, users::UserInfo},
+    try_in_fours,
 };
 use jiff::Timestamp;
 use reqwest::{
     Client, RequestBuilder, Url,
-    header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, RETRY_AFTER},
+    header::{CONTENT_TYPE, RETRY_AFTER},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     fmt,
     sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
-use tokio::{time::sleep, try_join};
-
-/// The Web API base URL for [`SlackClient::new`].
-pub const API_BASE: &str = "https://slack.com/api";
-
-/// A whole sync takes many requests, but no single one should hang.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+use tokio::time::sleep;
 
 /// Slack recommends at most 200 items per page.
 const PAGE_SIZE: &str = "200";
@@ -78,7 +65,6 @@ pub struct SlackClient {
     /// Base URL without a trailing slash, such as `https://slack.com/api`.
     api_base: String,
     token: String,
-    authorization: Option<HeaderValue>,
     /// The user's Slack id, such as `U024BE7LH`.
     user_id: String,
     /// Jira project prefixes for [`crate::domain::TicketKey::find_in`].
@@ -89,37 +75,17 @@ pub struct SlackClient {
     /// Display names by user id.
     names: Mutex<HashMap<String, String>>,
     /// Permalinks by channel id and message `ts`, which never change.
-    permalinks: Mutex<HashMap<String, HashMap<String, String>>>,
+    permalinks: Mutex<HashMap<(String, String), String>>,
 }
 
 impl SlackClient {
-    /// Creates a client for the Web API at `api_base`, usually [`API_BASE`],
-    /// that acts as the user `user_id` with the user token `token`.
+    /// Creates a client for the Web API at `api_base`, usually
+    /// `https://slack.com/api`, that acts as the user `user_id` with the user
+    /// token `token`.
     ///
     /// `projects` are the Jira project prefixes to look for in messages, and
     /// `lookback` is how far back threads and review posts are read.
-    ///
-    /// # Errors
-    ///
-    /// [`SlackError::Http`] if the HTTP client cannot be set up, such as when
-    /// the TLS backend fails to load.
     pub fn new(
-        api_base: &Url,
-        token: impl Into<String>,
-        user_id: impl Into<String>,
-        projects: Vec<String>,
-        lookback: Duration,
-    ) -> Result<Self, SlackError> {
-        let http = Client::builder().timeout(REQUEST_TIMEOUT).build()?;
-        Ok(Self::with_http_client(
-            http, api_base, token, user_id, projects, lookback,
-        ))
-    }
-
-    /// Creates a client reusing a caller-supplied `http` client so connection
-    /// pools and TLS configuration are shared across sources.
-    #[must_use]
-    pub fn with_http_client(
         http: Client,
         api_base: &Url,
         token: impl Into<String>,
@@ -127,19 +93,10 @@ impl SlackClient {
         projects: Vec<String>,
         lookback: Duration,
     ) -> Self {
-        let token = token.into();
-        let authorization =
-            HeaderValue::from_str(&format!("Bearer {token}"))
-                .ok()
-                .map(|mut value| {
-                    value.set_sensitive(true);
-                    value
-                });
         Self {
             http,
             api_base: api_base.as_str().trim_end_matches('/').to_owned(),
-            token,
-            authorization,
+            token: token.into(),
             user_id: user_id.into(),
             projects,
             lookback,
@@ -152,7 +109,6 @@ impl SlackClient {
     /// Leaves the channels and DMs with these names or ids out of synced
     /// threads, in any case. A DM's name is the other person's or app's. Group
     /// DMs cannot be left out.
-    #[must_use]
     pub fn excluding(mut self, conversations: Vec<String>) -> Self {
         self.excluded = conversations
             .into_iter()
@@ -162,27 +118,15 @@ impl SlackClient {
     }
 
     /// The user name and id the token signs in as, through `auth.test`
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`SlackError`] when Slack refuses the token or cannot be
-    /// reached.
     pub async fn signed_in_as(&self) -> Result<(String, String), SlackError> {
         #[derive(Deserialize)]
         struct AuthTest {
-            #[serde(default)]
-            ok: bool,
             user: String,
             user_id: String,
         }
-        impl SlackPayload for AuthTest {
-            fn is_ok(&self) -> bool {
-                self.ok
-            }
-        }
         // One request, without waiting out a rate limit, as befits a check.
         let url = self.url("auth.test");
-        let AuthTest { user, user_id, .. } = self.send("auth.test", self.http.get(&url)).await?;
+        let AuthTest { user, user_id } = self.send("auth.test", self.http.get(&url)).await?;
         Ok((user, user_id))
     }
 
@@ -210,7 +154,7 @@ impl SlackClient {
             ("oldest", oldest.as_str()),
             ("limit", PAGE_SIZE),
         ];
-        self.get_all::<MessagePage>(HISTORY, &query).await
+        self.get_all::<SlackMessage>(HISTORY, &query).await
     }
 
     /// Display names of `ids`, each read once per client.
@@ -218,49 +162,20 @@ impl SlackClient {
         &self,
         ids: impl IntoIterator<Item = &'a str>,
     ) -> Result<HashMap<String, String>, SlackError> {
-        let mut names = HashMap::new();
-        let mut missing = Vec::new();
-        let mut missing_set = HashSet::new();
-        {
+        let ids = ids.into_iter().collect::<BTreeSet<_>>();
+        let missing = {
             let cache = lock(&self.names);
-            for id in ids {
-                if names.contains_key(id) || !missing_set.insert(id) {
-                    continue;
-                }
-                if let Some(name) = cache.get(id) {
-                    names.insert(id.to_owned(), name.clone());
-                } else {
-                    missing.push(id);
-                }
-            }
-        }
-        if missing.is_empty() {
-            return Ok(names);
-        }
-        let mut fetched = Vec::with_capacity(missing.len());
-        let (chunks, remainder) = missing.as_chunks::<4>();
-        for &[a, b, c, d] in chunks {
-            let (ra, rb, rc, rd) = try_join!(
-                self.fetch_name(a),
-                self.fetch_name(b),
-                self.fetch_name(c),
-                self.fetch_name(d),
-            )?;
-            fetched.extend([(a, ra), (b, rb), (c, rc), (d, rd)]);
-        }
-        for &id in remainder {
-            fetched.push((id, self.fetch_name(id).await?));
-        }
-        {
-            let mut cache = lock(&self.names);
-            for (id, name) in &fetched {
-                cache.insert((*id).to_owned(), name.clone());
-            }
-        }
-        for (id, name) in fetched {
-            names.insert(id.to_owned(), name);
-        }
-        Ok(names)
+            ids.iter()
+                .copied()
+                .filter(|id| !cache.contains_key(*id))
+                .collect::<Vec<_>>()
+        };
+        let fetched = try_in_fours(&missing, |id| self.fetch_name(id)).await?;
+        lock(&self.names).extend(missing.into_iter().map(str::to_owned).zip(fetched));
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| Some((id.to_owned(), lock(&self.names).get(id)?.clone())))
+            .collect())
     }
 
     /// Fetches the display name of `id` without touching the cache. A user
@@ -274,55 +189,46 @@ impl SlackClient {
         }
     }
 
-    /// The display name of `id`. A user Slack no longer finds keeps the id as
-    /// a name, so one removed account does not fail a sync.
+    /// The display name of `id`
     async fn name(&self, id: &str) -> Result<String, SlackError> {
-        let cached = lock(&self.names).get(id).cloned();
-        if let Some(name) = cached {
-            return Ok(name);
-        }
-        let name = self.fetch_name(id).await?;
-        lock(&self.names).insert(id.to_owned(), name.clone());
-        Ok(name)
+        let name = self.names([id]).await?.remove(id);
+        Ok(name.unwrap_or_else(|| id.to_owned()))
     }
 
     /// A link to the message `ts` in `channel`.
     async fn permalink(&self, channel: &str, ts: &str) -> Result<String, SlackError> {
-        let cached = lock(&self.permalinks)
-            .get(channel)
-            .and_then(|by_ts| by_ts.get(ts))
-            .cloned();
+        let key = (channel.to_owned(), ts.to_owned());
+        let cached = lock(&self.permalinks).get(&key).cloned();
         if let Some(permalink) = cached {
             return Ok(permalink);
         }
         let query = [("channel", channel), ("message_ts", ts)];
-        let Permalink { permalink, .. } = self.get(PERMALINK, &query).await?;
-        lock(&self.permalinks)
-            .entry(channel.to_owned())
-            .or_default()
-            .insert(ts.to_owned(), permalink.clone());
+        let Permalink { permalink } = self.get(PERMALINK, &query).await?;
+        lock(&self.permalinks).insert(key, permalink.clone());
         Ok(permalink)
     }
 
     /// Reads every page of a cursor-paginated method.
-    async fn get_all<P: Page>(
+    async fn get_all<T: DeserializeOwned>(
         &self,
         method: &'static str,
         query: &[(&str, &str)],
-    ) -> Result<Vec<P::Item>, SlackError> {
+    ) -> Result<Vec<T>, SlackError> {
         let mut items = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
-            let page: P = {
+            let page: Page<T> = {
                 let mut query = query.to_vec();
                 if let Some(cursor) = &cursor {
                     query.push(("cursor", cursor));
                 }
                 self.get(method, &query).await?
             };
-            let (page_items, next_cursor) = page.into_parts();
-            items.extend(page_items);
-            let following = next_cursor.filter(|cursor| !cursor.is_empty());
+            items.extend(page.items);
+            let following = page
+                .response_metadata
+                .map(|metadata| metadata.next_cursor)
+                .filter(|cursor| !cursor.is_empty());
             if following.is_none() {
                 return Ok(items);
             }
@@ -333,7 +239,7 @@ impl SlackClient {
         }
     }
 
-    async fn get<T: SlackPayload>(
+    async fn get<T: DeserializeOwned>(
         &self,
         method: &'static str,
         query: &[(&str, &str)],
@@ -342,7 +248,7 @@ impl SlackClient {
         self.call(method, || self.http.get(&url).query(query)).await
     }
 
-    async fn post<T: SlackPayload>(
+    async fn post<T: DeserializeOwned>(
         &self,
         method: &'static str,
         body: &(impl Serialize + Sync),
@@ -364,7 +270,7 @@ impl SlackClient {
     /// Sends the request that `request` builds, waiting out and retrying
     /// short rate limits. Slack does not act on a request it answers with
     /// 429, so retrying a post cannot post twice.
-    async fn call<T: SlackPayload>(
+    async fn call<T: DeserializeOwned>(
         &self,
         method: &'static str,
         request: impl Fn() -> RequestBuilder,
@@ -386,16 +292,12 @@ impl SlackClient {
 
     /// Signs and sends `request`, decoding the body of a response with
     /// `"ok": true`.
-    async fn send<T: SlackPayload>(
+    async fn send<T: DeserializeOwned>(
         &self,
         method: &'static str,
         request: RequestBuilder,
     ) -> Result<T, SlackError> {
-        let request = match &self.authorization {
-            Some(header) => request.header(AUTHORIZATION, header.clone()),
-            None => request.bearer_auth(&self.token),
-        };
-        let response = request.send().await?;
+        let response = request.bearer_auth(&self.token).send().await?;
         let status = response.status();
         if !status.is_success() {
             let retry_after = response
@@ -428,13 +330,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One page of a cursor-paginated method.
-trait Page: SlackPayload {
-    type Item;
-
-    /// The items and the cursor of the next page, which Slack leaves empty
-    /// or out on the last page.
-    fn into_parts(self) -> (Vec<Self::Item>, Option<String>);
+/// One page of a cursor-paginated method. Slack leaves the cursor of the
+/// next page empty or out on the last page.
+#[derive(Debug, Deserialize)]
+struct Page<T> {
+    // A path, because a bare `default` would require `T: Default`
+    #[serde(default = "Vec::new", alias = "channels", alias = "messages")]
+    items: Vec<T>,
+    response_metadata: Option<ResponseMetadata>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -446,27 +349,20 @@ struct ResponseMetadata {
 /// Response of `chat.getPermalink`.
 #[derive(Debug, Deserialize)]
 struct Permalink {
-    #[serde(default)]
-    ok: bool,
     permalink: String,
-}
-
-impl SlackPayload for Permalink {
-    fn is_ok(&self) -> bool {
-        self.ok
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::http_client;
     use claims::{assert_err, assert_ok, assert_ok_eq};
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
     use std::{assert_matches, fs};
     use wiremock::{
-        Mock, MockServer, ResponseTemplate,
-        matchers::{header, method, path, query_param},
+        Mock, MockBuilder, MockServer, ResponseTemplate,
+        matchers::{header, method, path, query_param, query_param_is_missing},
     };
 
     pub const TOKEN: &str = "xoxp-test-token";
@@ -484,13 +380,13 @@ mod tests {
     pub fn client(server: &MockServer) -> SlackClient {
         let api_base = Url::parse(&format!("{}/api", server.uri())).unwrap();
         SlackClient::new(
+            http_client().unwrap(),
             &api_base,
             TOKEN,
             ME,
             vec!["DEMO".to_owned()],
             Duration::from_hours(24),
         )
-        .unwrap()
     }
 
     #[fixture]
@@ -503,6 +399,34 @@ mod tests {
             "ok": true,
             "user": { "id": "U0ADA", "name": "ada", "profile": { "display_name": display_name } },
         })
+    }
+
+    pub fn review_history() -> MockBuilder {
+        Mock::given(method("GET"))
+            .and(path("/api/conversations.history"))
+            .and(header("authorization", "Bearer xoxp-test-token"))
+            .and(query_param("channel", "C0REVIEW"))
+            .and(query_param("limit", "200"))
+    }
+
+    /// Answers `history` with the two pages of posts in the review channel
+    pub async fn mount_review_posts(server: &MockServer, history: fn() -> MockBuilder) {
+        for (request, page) in [
+            (
+                history().and(query_param_is_missing("cursor")),
+                "history_review_page_1.json",
+            ),
+            (
+                history().and(query_param("cursor", "bmV4dF90czoxNzk2OTgzMjAw")),
+                "history_review_page_2.json",
+            ),
+        ] {
+            request
+                .respond_with(ok_json(&fixture_json(page)))
+                .expect(1)
+                .mount(server)
+                .await;
+        }
     }
 
     #[rstest]
@@ -555,16 +479,16 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn permalinks_are_read_once(#[future(awt)] server: MockServer) {
+        let link = "https://northwind.slack.com/archives/C0BILLING/p1796979600000400";
         Mock::given(method("GET"))
             .and(path("/api/chat.getPermalink"))
             .and(query_param("channel", "C0BILLING"))
             .and(query_param("message_ts", "1796979600.000400"))
-            .respond_with(ok_json(&fixture_json("permalink.json")))
+            .respond_with(ok_json(&json!({ "ok": true, "permalink": link })))
             .expect(1)
             .mount(&server)
             .await;
         let client = client(&server);
-        let link = "https://northwind.slack.com/archives/C0BILLING/p1796979600000400";
 
         for _ in 0..2 {
             assert_ok_eq!(
@@ -649,8 +573,15 @@ mod tests {
 
     #[test]
     fn debug_output_leaves_out_the_token() {
-        let api_base = Url::parse(API_BASE).unwrap();
-        let client = SlackClient::new(&api_base, TOKEN, ME, Vec::new(), Duration::ZERO).unwrap();
+        let api_base = Url::parse("https://slack.com/api").unwrap();
+        let client = SlackClient::new(
+            http_client().unwrap(),
+            &api_base,
+            TOKEN,
+            ME,
+            Vec::new(),
+            Duration::ZERO,
+        );
         assert!(!format!("{client:?}").contains(TOKEN));
     }
 }

@@ -15,6 +15,7 @@ use crate::{
         form::document::{apply_field, lookup, show},
     },
     settings::{Field, FieldError, SettingsForm},
+    text::capitalize,
 };
 use std::{
     fs::{self, OpenOptions},
@@ -27,6 +28,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+use strum::IntoEnumIterator;
 use thiserror::Error;
 use toml_edit::{DocumentMut, Item};
 
@@ -56,9 +58,6 @@ pub enum SaveError {
 
 impl ConfigFile {
     /// Reads the file at `path`; a missing file is not an error
-    ///
-    /// # Errors
-    /// Returns [`ConfigError::Read`] when the file exists but cannot be read.
     pub fn read(path: &Path) -> Result<Self, ConfigError> {
         let text = match fs::read_to_string(path) {
             Ok(text) => Some(text),
@@ -77,13 +76,11 @@ impl ConfigFile {
     }
 
     /// Whether the file exists
-    #[must_use]
     pub const fn exists(&self) -> bool {
         self.text.is_some()
     }
 
     /// Identifies the file's contents, `None` when it does not exist
-    #[must_use]
     pub fn revision(&self) -> Option<u64> {
         self.text.as_deref().map(revision)
     }
@@ -103,13 +100,10 @@ impl ConfigFile {
     }
 
     /// Every setting in the file as the form shows it
-    ///
-    /// # Errors
-    /// Returns [`ConfigError::Syntax`] when the file is not valid TOML.
     pub fn form(&self) -> Result<SettingsForm, ConfigError> {
         let document = self.document()?;
         let mut form = SettingsForm::default();
-        for field in Field::ALL {
+        for field in Field::iter() {
             let shown = lookup(&document, field)
                 .and_then(Item::as_value)
                 .map_or_else(String::new, show);
@@ -128,7 +122,7 @@ impl ConfigFile {
     pub fn apply(&self, form: &SettingsForm) -> Result<(String, Config), SaveError> {
         let mut document = self.document()?;
         let mut errors = Vec::new();
-        for field in Field::ALL {
+        for field in Field::iter() {
             if let Err(error) = apply_field(&mut document, field, form.get(field)) {
                 errors.push(error);
             }
@@ -212,7 +206,6 @@ fn check_text(path: &Path, text: &str) -> Result<Config, Vec<FieldError>> {
 }
 
 /// `error` as the screen shows it: beside its field, without the file path
-#[must_use]
 pub fn field_error(error: &ConfigError) -> FieldError {
     match error {
         ConfigError::Field { field, reason, .. } => Field::from_key(field).map_or_else(
@@ -230,13 +223,6 @@ pub fn field_error(error: &ConfigError) -> FieldError {
             message: other.to_string(),
         },
     }
-}
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// Writes `text` to a new temporary file beside `path`, to rename over it,
@@ -646,8 +632,7 @@ review_channel_id = \"C0123456789\"
             .into_iter()
             .map(|problem| problem.field)
             .collect::<Vec<_>>();
-        let expected = Field::ALL
-            .into_iter()
+        let expected = Field::iter()
             .filter(|field| field.required())
             .map(Some)
             .collect::<Vec<_>>();
@@ -747,7 +732,7 @@ review_channel_id = \"C0123456789\"
             Field::StagingWorkflow,
             Field::StandupCodexModel,
         ];
-        for field in Field::ALL {
+        for field in Field::iter() {
             if !field.required() && !examples.contains(&field) {
                 form.set(field, field.placeholder().to_owned());
             }

@@ -2,18 +2,14 @@
 //! moved between work items, and moves taken back.
 
 use crate::{
-    domain::{Context, Placement, RELATES, ThreadId, TicketKey},
-    store::Source,
+    domain::{Context, Placement, RELATES, Source, ThreadId, TicketKey},
     sync::{
         SyncService,
         error::{Result, SyncError},
         state::InboxSnapshot,
     },
 };
-use std::{
-    slice,
-    sync::{Arc, PoisonError},
-};
+use std::{slice, sync::Arc};
 
 impl SyncService {
     /// Adds the ticket `key` to the work item `target`, whoever it is
@@ -40,10 +36,7 @@ impl SyncService {
         link: bool,
     ) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
-        let current = self.snapshot();
-        let Some(thread) = current.threads.iter().find(|thread| thread.id == *target) else {
-            return Err(SyncError::UnknownThread(target.clone()));
-        };
+        let thread = self.current_thread(target)?;
         let already_there = thread
             .contexts
             .iter()
@@ -59,11 +52,10 @@ impl SyncService {
         let fetcher = self
             .inner
             .ticket_fetcher
-            .as_ref()
-            .map(Arc::clone)
+            .as_deref()
             .ok_or(SyncError::SourceNotConfigured(Source::Jira))?;
         let ticket = self
-            .call_jira(fetcher.fetch_tickets(slice::from_ref(key)))
+            .call_source(Source::Jira, fetcher.fetch_tickets(slice::from_ref(key)))
             .await?
             .into_iter()
             .find(|ticket| ticket.key == *key)
@@ -73,7 +65,7 @@ impl SyncService {
         }
         if let Some(from) = link_from {
             let linker = self.linker()?;
-            self.call_jira(linker.link_tickets(&from, key, RELATES))
+            self.call_source(Source::Jira, linker.link_tickets(&from, key, RELATES))
                 .await?;
         }
 
@@ -84,12 +76,7 @@ impl SyncService {
         };
         // Keeps a refresh from replacing the Jira tickets in between
         let _refresh = self.inner.refresh_lock.lock().await;
-        let jira = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .jira_contexts_with(&ticket);
+        let jira = self.inner.lock_state().jira_contexts_with(&ticket);
         self.inner
             .store
             .add_ticket_placement(&context_key, &placement, &jira)
@@ -120,7 +107,7 @@ impl SyncService {
             thread
                 .contexts
                 .iter()
-                .any(|entry| entry.context.has_key(context_key))
+                .any(|entry| entry.context.key() == context_key)
         }) else {
             return Err(SyncError::UnknownContext(context_key.to_owned()));
         };
@@ -135,9 +122,7 @@ impl SyncService {
         }
         let added_at = self
             .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_state()
             .placement(context_key)
             .and_then(|placement| placement.added_at);
         // A ticket the user did not add has an item of its own unless moved
@@ -163,10 +148,6 @@ impl SyncService {
     /// Takes back how the user placed the context `context_key`: a moved
     /// context goes back where tocca groups it, and a ticket the user added
     /// stops being read from Jira and leaves unless it is their own.
-    ///
-    /// # Errors
-    ///
-    /// [`SyncError::Store`] when the placement cannot be removed.
     pub async fn clear_placement(&self, context_key: &str) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         if !self.inner.store.clear_placement(context_key).await? {
@@ -185,13 +166,15 @@ mod tests {
         domain::{LinkType, Placed, StatusCategory, Thread, Ticket},
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, SourceError, SourceFetch, TicketFetcher, TicketLinker},
+        sync::{
+            ContextSource, SourceError, SourceFetch, SourceFuture, TicketFetcher, TicketLinker,
+        },
     };
     use claims::{assert_err, assert_matches, assert_ok, assert_some};
     use jiff::Timestamp;
     use rstest::rstest;
     use std::{
-        future::{Future, ready},
+        future::ready,
         sync::{
             Mutex,
             atomic::{AtomicUsize, Ordering},
@@ -242,21 +225,18 @@ mod tests {
             Source::Jira
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
-            ready(Ok(SourceFetch::contexts(vec![
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+            Box::pin(ready(Ok(SourceFetch::contexts(vec![
                 Context::Ticket(ticket("OPS-1", false)),
                 Context::Ticket(ticket("OPS-2", false)),
-            ])))
+            ]))))
         }
     }
 
     impl TicketFetcher for FakeJira {
-        fn fetch_tickets(
-            &self,
-            keys: &[TicketKey],
-        ) -> impl Future<Output = std::result::Result<Vec<Ticket>, SourceError>> + Send {
+        fn fetch_tickets<'a>(&'a self, keys: &'a [TicketKey]) -> SourceFuture<'a, Vec<Ticket>> {
             self.reads.fetch_add(1, Ordering::SeqCst);
-            ready(match self.reading {
+            Box::pin(ready(match self.reading {
                 Reading::Fails => Err(SourceError::new("Jira is down")),
                 Reading::Found => Ok(keys.iter().map(|key| ticket(key.as_str(), true)).collect()),
                 Reading::Missing => Ok(keys
@@ -266,39 +246,37 @@ mod tests {
                         ..ticket(key.as_str(), true)
                     })
                     .collect()),
-            })
+            }))
         }
     }
 
     impl TicketLinker for FakeJira {
-        fn link_types(
-            &self,
-        ) -> impl Future<Output = std::result::Result<Vec<LinkType>, SourceError>> {
-            ready(Ok(Vec::new()))
+        fn link_types(&self) -> SourceFuture<'_, Vec<LinkType>> {
+            Box::pin(ready(Ok(Vec::new())))
         }
 
-        fn link_tickets(
-            &self,
-            from: &TicketKey,
-            to: &TicketKey,
-            link_type: &str,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
+        fn link_tickets<'a>(
+            &'a self,
+            from: &'a TicketKey,
+            to: &'a TicketKey,
+            link_type: &'a str,
+        ) -> SourceFuture<'a, ()> {
             if self.refuse_links {
-                return ready(Err(SourceError::new("Jira refused the link")));
+                return Box::pin(ready(Err(SourceError::new("Jira refused the link"))));
             }
             self.links
                 .lock()
                 .expect("lock")
                 .push(format!("{from} {to} {link_type}"));
-            ready(Ok(()))
+            Box::pin(ready(Ok(())))
         }
 
-        fn set_parent(
-            &self,
-            _key: &TicketKey,
-            _parent: &TicketKey,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            ready(Ok(()))
+        fn set_parent<'a>(
+            &'a self,
+            _key: &'a TicketKey,
+            _parent: &'a TicketKey,
+        ) -> SourceFuture<'a, ()> {
+            Box::pin(ready(Ok(())))
         }
     }
 
@@ -333,7 +311,7 @@ mod tests {
             reads: Arc::default(),
         };
         let (store, service) = service(&dir, &jira).await;
-        assert_ok!(service.refresh_source(Source::Jira).await);
+        assert_ok!(service.refresh_sources(&[Source::Jira]).await);
         Setup {
             dir,
             store,
@@ -405,14 +383,14 @@ mod tests {
                 .threads
                 .iter()
                 .flat_map(|thread| &thread.contexts)
-                .find(|entry| entry.context.has_key("ticket:OPS-9"))
+                .find(|entry| entry.context.key() == "ticket:OPS-9")
         );
         assert_eq!(added.placed, Some(Placed::Added));
 
         drop(setup.service);
         let (_, restarted) = service(&setup.dir, &setup.jira).await;
         assert_eq!(items(&restarted.snapshot()), expected);
-        let refreshed = assert_ok!(restarted.refresh_source(Source::Jira).await);
+        let refreshed = assert_ok!(restarted.refresh_sources(&[Source::Jira]).await);
         assert_eq!(items(&refreshed.snapshot), expected);
         assert_eq!(setup.jira.reads.load(Ordering::SeqCst), 2);
     }
@@ -460,7 +438,7 @@ mod tests {
 
         assert_eq!(error.to_string(), message);
         assert_eq!(setup.service.snapshot().revision, before.revision);
-        assert_eq!(assert_ok!(setup.store.load_placements().await).len(), 0);
+        assert_eq!(setup.store.saved().await.placements.len(), 0);
     }
 
     #[tokio::test]
@@ -498,7 +476,7 @@ mod tests {
         );
         let own = assert_ok!(setup.service.move_context("ticket:OPS-2", None).await);
         assert_eq!(items(&own), split);
-        assert_eq!(assert_ok!(setup.store.load_placements().await).len(), 0);
+        assert_eq!(setup.store.saved().await.placements.len(), 0);
 
         assert_ok!(
             setup
@@ -551,6 +529,6 @@ mod tests {
             error,
             SyncError::UnknownContext(_) | SyncError::UnknownThread(_)
         );
-        assert_eq!(assert_ok!(setup.store.load_placements().await).len(), 0);
+        assert_eq!(setup.store.saved().await.placements.len(), 0);
     }
 }

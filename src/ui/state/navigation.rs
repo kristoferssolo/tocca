@@ -35,7 +35,7 @@ impl AppState {
     /// Shows item `id` with all its sources and makes it the one the user
     /// works in: in the main pane, or expanded in the list on show there.
     pub(in crate::ui) fn open(mut self, id: ThreadId) {
-        if self.attends_now() {
+        if self.attends() {
             self.open_whole(&id);
             return;
         }
@@ -48,7 +48,7 @@ impl AppState {
     /// Makes the expanded item `id` the one the user works in, which turns
     /// the right sidebar to its details when it was another one.
     pub(in crate::ui) fn activate(mut self, id: ThreadId) {
-        if self.attends_now() || !self.expanded.peek().contains(&id) {
+        if self.attends() || !self.expanded.peek().contains(&id) {
             return;
         }
         let listed = self.listed.peek();
@@ -295,17 +295,14 @@ impl AppState {
             .is_some_and(|shelves| shelves.contains(&which))
     }
 
-    pub(in crate::ui) fn toggle_shelf(self, which: Shelf) {
-        self.set_shelf(which, !self.shelf_open(which));
-    }
-
     /// Opens or closes shelf `which`. Settled opens at its first page; it
     /// keeps its rows while it closes, as they still show until it has.
     pub(in crate::ui) fn press_shelf(mut self, which: Shelf) {
-        if which == Shelf::Settled && !self.shelf_open(which) {
+        let open = !self.shelf_open(which);
+        if which == Shelf::Settled && open {
             self.settled_shown.set(navigator::SETTLED_FIRST);
         }
-        self.toggle_shelf(which);
+        self.set_shelf(which, open);
     }
 
     /// Opens or closes shelf `which` and remembers which are open. An opened

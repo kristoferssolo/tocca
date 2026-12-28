@@ -1,0 +1,49 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                SELECT\n                    lower(journal_mode) AS \"journal_mode!: String\",\n                    CAST(synchronous AS INTEGER) AS \"synchronous!: i64\",\n                    CAST(foreign_keys AS INTEGER) AS \"foreign_keys!: i64\",\n                    CAST(temp_store AS INTEGER) AS \"temp_store!: i64\",\n                    CAST(cache_size AS INTEGER) AS \"cache_size!: i64\"\n                FROM\n                    pragma_journal_mode,\n                    pragma_synchronous,\n                    pragma_foreign_keys,\n                    pragma_temp_store,\n                    pragma_cache_size\n                ",
+  "describe": {
+    "columns": [
+      {
+        "name": "journal_mode!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "synchronous!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "foreign_keys!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "temp_store!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "cache_size!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "0c0ca129d5f4dabb7426f24f0da9157e4d3b3949bf9fdb12a9b360aae4334f26"
+}

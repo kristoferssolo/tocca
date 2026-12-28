@@ -9,7 +9,7 @@ use crate::{
 use jiff::Timestamp;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, PoisonError},
+    sync::Arc,
 };
 
 impl SyncService {
@@ -18,10 +18,6 @@ impl SyncService {
     /// activity that arrived since stays unread. `None` reads a context
     /// marked unread by hand that has no activity. Contexts that are gone or
     /// already read are skipped.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::sync::SyncError::Store`] when the reads cannot be saved.
     pub async fn mark_read(
         &self,
         seen: &[(String, Option<Timestamp>)],
@@ -59,10 +55,6 @@ impl SyncService {
     /// Marks the contexts with `context_keys` unread until the user reads
     /// them again. Keys of notes, of contexts that are gone, and of ones
     /// already unread are skipped.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::sync::SyncError::Store`] when the marks cannot be saved.
     pub async fn mark_unread(&self, context_keys: &[String]) -> Result<Arc<InboxSnapshot>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
@@ -94,20 +86,12 @@ impl SyncService {
     /// the user answered. An ask counts as unread only until its context is
     /// first read, so without a read an edit would make it unread. Returns
     /// the snapshot when any were recorded.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::sync::SyncError::Store`] when the reads cannot be saved.
     pub(super) async fn record_read_asks(&self) -> Result<Option<Arc<InboxSnapshot>>> {
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
         let mut reads = Vec::new();
         {
-            let state = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let state = self.inner.lock_state();
             let mut key_buf = String::new();
             let mut seen = HashSet::new();
             for context in current.threads.iter().flat_map(|thread| &thread.contexts) {
@@ -138,12 +122,7 @@ impl SyncService {
     }
 
     fn read_since(&self) -> Timestamp {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .reads()
-            .since
+        self.inner.lock_state().reads().since
     }
 }
 
@@ -173,23 +152,16 @@ fn matching<T>(
 mod tests {
     use super::*;
     use crate::{
-        domain::{ChannelKind, Message, SlackThread, StatusCategory, Thread, TicketKey},
+        domain::{ChannelKind, Message, SlackThread, Source, StatusCategory, Thread, TicketKey},
         fixtures::builders,
-        store::{Source, Store},
-        sync::{ContextSource, SourceError, SourceFetch},
+        store::Store,
+        sync::tests::{FakeSource, open_store, ts},
     };
     use claims::{assert_ok, assert_some};
-    use std::{
-        future::{Future, ready},
-        sync::Mutex,
-    };
-    use tempfile::{TempDir, tempdir};
+    use std::sync::Mutex;
+    use tempfile::TempDir;
 
     const SLACK: &str = "slack:C1/1.0";
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
 
     fn slack(said: &[(bool, &str)]) -> Context {
         let messages = said
@@ -219,8 +191,7 @@ mod tests {
     /// A service over a Slack thread Pat wrote in at 10:00 and a note, with
     /// everything before 09:00 counted as read
     async fn setup() -> Setup {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (dir, store) = open_store().await;
         let synced = ts("2026-12-14T10:05:00Z");
         assert_ok!(
             store
@@ -310,25 +281,9 @@ mod tests {
         assert_eq!(slack_unread(&read), Some(saw));
     }
 
-    /// Jira whose tickets a test can change between fetches
-    struct FakeJira(Arc<Mutex<Vec<Context>>>);
-
-    impl ContextSource for FakeJira {
-        fn source(&self) -> Source {
-            Source::Jira
-        }
-
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
-            ready(Ok(SourceFetch::contexts(
-                self.0.lock().expect("lock").clone(),
-            )))
-        }
-    }
-
     #[tokio::test]
     async fn an_edit_does_not_make_an_ask_from_before_the_first_launch_unread() {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (_dir, store) = open_store().await;
         assert_ok!(store.set_read_since(ts("2026-12-14T09:00:00Z")).await);
         let assigned = |at: &str| {
             builders::ticket(
@@ -338,12 +293,12 @@ mod tests {
                 ts(at),
             )
         };
-        let jira = Arc::new(Mutex::new(vec![assigned("2026-12-14T08:00:00Z")]));
+        let jira = FakeSource::new(Source::Jira, vec![assigned("2026-12-14T08:00:00Z")]);
         let service = assert_ok!(
             SyncService::builder(store)
                 .jira_projects(["OPS"])
                 .with_clock(|| ts("2026-12-14T11:00:00Z"))
-                .with_source(FakeJira(Arc::clone(&jira)))
+                .with_source(jira.clone())
                 .build()
                 .await
         );
@@ -359,7 +314,7 @@ mod tests {
         let report = assert_ok!(service.refresh().await);
         assert_eq!(ask(&report.snapshot), (true, None));
 
-        *jira.lock().expect("lock") = vec![assigned("2026-12-14T10:30:00Z")];
+        jira.set(vec![assigned("2026-12-14T10:30:00Z")]);
         let report = assert_ok!(service.refresh().await);
         assert_eq!(ask(&report.snapshot), (true, None), "an edit is not news");
     }

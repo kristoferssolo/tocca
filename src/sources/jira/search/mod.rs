@@ -5,8 +5,6 @@
 mod map;
 mod model;
 
-#[cfg(test)]
-use crate::domain::Ticket;
 use crate::domain::TicketKey;
 pub use crate::sources::jira::search::{
     map::{ticket, unavailable},
@@ -15,8 +13,6 @@ pub use crate::sources::jira::search::{
 use dioxus::logger::tracing::warn;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-#[cfg(test)]
-use std::collections::HashMap;
 
 pub const SEARCH_PATH: &str = "/rest/api/3/search/jql";
 
@@ -38,11 +34,8 @@ pub const FIELDS: [&str; 10] = [
     "attachment",
 ];
 
-const FIELDS_CSV: &str =
-    "summary,status,updated,description,comment,assignee,parent,subtasks,issuelinks,attachment";
-
 /// Jira may return fewer per page when many fields are requested.
-const PAGE_SIZE: u32 = 100;
+pub const PAGE_SIZE: u32 = 100;
 
 /// Issues assigned to the account that are not done, or that moved to a done
 /// status within the last `done_within_days` days, most recently updated
@@ -57,42 +50,28 @@ pub fn assigned_jql(done_within_days: u32) -> String {
 /// The issues `keys`. Ticket keys hold only letters, digits, and one dash,
 /// so they need no quoting.
 pub fn keys_jql(keys: &[TicketKey]) -> String {
-    let mut jql = "key in (".to_owned();
-    for (index, key) in keys.iter().enumerate() {
-        if index > 0 {
-            jql.push_str(", ");
-        }
-        jql.push_str(key.as_str());
-    }
-    jql.push(')');
-    jql
+    let keys = keys
+        .iter()
+        .map(TicketKey::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("key in ({keys})")
 }
 
 /// Path of `GET /rest/api/3/issue/{key}` with the fields [`ticket`] reads
 pub fn issue_path(key: &TicketKey) -> String {
-    format!("/rest/api/3/issue/{key}?fields={FIELDS_CSV}")
+    format!("/rest/api/3/issue/{key}?fields={}", FIELDS.join(","))
 }
 
 /// Body of `POST /rest/api/3/search/jql`. The first page has no token.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchRequest<'a> {
-    jql: &'a str,
-    fields: [&'static str; FIELDS.len()],
-    max_results: u32,
+    pub jql: &'a str,
+    pub fields: [&'static str; FIELDS.len()],
+    pub max_results: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    next_page_token: Option<&'a str>,
-}
-
-impl<'a> SearchRequest<'a> {
-    pub const fn new(jql: &'a str, next_page_token: Option<&'a str>) -> Self {
-        Self {
-            jql,
-            fields: FIELDS,
-            max_results: PAGE_SIZE,
-            next_page_token,
-        }
-    }
+    pub next_page_token: Option<&'a str>,
 }
 
 /// One page of search results (`SearchAndReconcileResults`).
@@ -107,11 +86,6 @@ pub struct SearchPage {
 }
 
 impl SearchPage {
-    /// Number of raw issue entries in this page.
-    pub const fn issue_count(&self) -> usize {
-        self.issues.len()
-    }
-
     /// The token for the following page. Jira omits the token on the last
     /// page and also sets `isLast`, so either one ends the search.
     pub fn next_page_token(&self) -> Option<&str> {
@@ -137,19 +111,6 @@ impl SearchPage {
                 }
             })
     }
-
-    /// Converts valid issues to tickets and warns about skipped issues,
-    /// matching media to attachments by name only. `me` is the user's
-    /// account id, or `None` when every issue is assigned to the user.
-    #[cfg(test)]
-    pub fn into_tickets<'a>(
-        self,
-        site: &'a str,
-        me: Option<&'a str>,
-    ) -> impl Iterator<Item = Ticket> + 'a {
-        self.into_issues()
-            .filter_map(move |issue| ticket(site, issue, me, HashMap::new()).ok())
-    }
 }
 
 /// What kind of JSON problem `error` is, without the value it quotes
@@ -168,7 +129,7 @@ mod tests {
     use crate::{
         domain::{
             Discussion, LinkDirection, LinkType, Message, Person, RelatedTicket, Relations,
-            StatusCategory, TicketLink,
+            StatusCategory, Ticket, TicketLink,
         },
         sources::jira::{
             adf::Files,
@@ -180,6 +141,7 @@ mod tests {
     };
     use rstest::rstest;
     use serde_json::{Value, json};
+    use std::collections::HashMap;
 
     const SITE: &str = "https://your-domain.atlassian.net";
     const PAGE_1: &str = include_str!(concat!(
@@ -262,7 +224,10 @@ mod tests {
     #[test]
     fn issues_map_to_tickets() {
         let page: SearchPage = serde_json::from_str(PAGE_1).unwrap();
-        let tickets = page.into_tickets(SITE, None).collect::<Vec<_>>();
+        let tickets = page
+            .into_issues()
+            .map(|issue| ticket(SITE, issue, None, HashMap::new()).unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(
             tickets,
             [

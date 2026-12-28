@@ -7,7 +7,8 @@ use crate::{
         AppState,
         icons::{Glyph, Icon},
         navigator::{self, Blocker, Details, Entry, Fact, Opens, RailView, Side, Tone},
-        sidebars::Panel,
+        outline::PinButton,
+        sidebars::{Panel, UnreadMark},
         time,
         view::{self, ContextIcon},
     },
@@ -145,10 +146,7 @@ fn EntryButton(entry: Entry, current: bool, age: Option<String>) -> Element {
             }
             span { class: "rail-entry-text",
                 b {
-                    if unread {
-                        span { class: "new-dot", "aria-hidden": "true" }
-                        span { class: "sr-only", "Unread: " }
-                    }
+                    UnreadMark { unread }
                     "{title}"
                 }
                 if !detail.is_empty() {
@@ -216,18 +214,6 @@ fn ItemDetails(thread: ReadSignal<Arc<Thread>>) -> Element {
         &TimeZone::system(),
     );
     let key = view::key(&thread);
-    let pinned = use_memo({
-        let id = thread.id.clone();
-        move || {
-            state
-                .pins
-                .read()
-                .as_ref()
-                .is_some_and(|pins| pins.contains(&id))
-        }
-    })();
-    let pin_id = thread.id.clone();
-    let pin_label = if pinned { "Unpin" } else { "Pin" };
     rsx! {
         div { class: "px-1.5",
             div { class: "rail-title",
@@ -241,14 +227,7 @@ fn ItemDetails(thread: ReadSignal<Arc<Thread>>) -> Element {
                     FactRow { fact }
                 }
             }
-            button {
-                r#type: "button",
-                class: "btn-text -ml-1 mt-1 text-xs",
-                aria_pressed: pinned,
-                onclick: move |_| state.toggle_pin(&pin_id),
-                Icon { glyph: Glyph::Pin }
-                "{pin_label}"
-            }
+            PinButton { id: thread.id.clone(), class: "btn-text -ml-1 mt-1 text-xs" }
         }
         if !blockers.is_empty() {
             h3 { class: "side-subtitle text-pr-closed", "Blockers" }

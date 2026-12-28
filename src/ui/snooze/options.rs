@@ -13,6 +13,7 @@ use crate::ui::{
 };
 use dioxus::prelude::*;
 use std::iter;
+use strum::IntoEnumIterator;
 
 /// The Snooze section of Settings: edits the snooze menu's presets, and
 /// every change saves at once, apart from config.toml. Rows sort like the
@@ -152,10 +153,6 @@ fn PresetRow(
     // Switching between a duration and a set time keeps the other kind's
     // last value, so a misclick on When can be undone without retyping it.
     let mut memory = use_signal(|| (60_u32, TimeOfDay::default()));
-    let when = match preset {
-        SnoozePreset::After { .. } => "after",
-        SnoozePreset::At { day, .. } => day.key(),
-    };
     rsx! {
         li {
             class: "snooze-row",
@@ -166,8 +163,7 @@ fn PresetRow(
                 aria_label: "When",
                 onchange: move |event| {
                     let (minutes, time) = memory();
-                    let value = event.value();
-                    let next = match (preset, PresetDay::from_key(&value)) {
+                    let next = match (preset, event.value().parse::<PresetDay>().ok()) {
                         (SnoozePreset::After { .. }, None) => return,
                         (SnoozePreset::At { time, .. }, None) => {
                             memory.set((minutes, time));
@@ -181,9 +177,17 @@ fn PresetRow(
                     };
                     onchange.call(next);
                 },
-                option { value: "after", selected: when == "after", "In" }
-                for day in PresetDay::ALL {
-                    option { value: day.key(), selected: when == day.key(), {day.label()} }
+                option {
+                    value: "after",
+                    selected: matches!(preset, SnoozePreset::After { .. }),
+                    "In"
+                }
+                for day in PresetDay::iter() {
+                    option {
+                        value: "{day}",
+                        selected: matches!(preset, SnoozePreset::At { day: at, .. } if at == day),
+                        {day.label()}
+                    }
                 }
             }
             match preset {
@@ -249,7 +253,7 @@ fn DurationFields(minutes: u32, onchange: EventHandler<u32>) -> Element {
         .unwrap_or_default();
     // Keyed by unit and resets only: a commit leaves the typed amount in
     // place, so the field keeps focus while stepping.
-    let field = format!("{}-{}", unit.key(), resets());
+    let field = format!("{}-{}", unit.name(2), resets());
     rsx! {
         for key in iter::once(field) {
             input {
@@ -286,7 +290,7 @@ fn DurationFields(minutes: u32, onchange: EventHandler<u32>) -> Element {
                 }
             },
             for choice in DurationUnit::ALL {
-                option { value: choice.key(), selected: unit == choice, {choice.name(amount)} }
+                option { value: choice.name(2), selected: unit == choice, {choice.name(amount)} }
             }
         }
     }

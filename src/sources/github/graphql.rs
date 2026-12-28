@@ -6,16 +6,13 @@ use jiff::Timestamp;
 use reqwest::{
     Client, Method, RequestBuilder, StatusCode, Url,
     header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, RETRY_AFTER},
-    redirect,
 };
 use serde::{
     Deserialize, Serialize,
     de::{DeserializeOwned, IgnoredAny},
 };
 use serde_json::value::RawValue;
-use std::time::Duration;
-
-const QUERY: &str = include_str!("pull_requests.graphql");
+use std::{ops::Deref, time::Duration};
 
 /// Authenticated client for GitHub's GraphQL endpoint and REST API
 pub struct GraphQlClient {
@@ -26,29 +23,8 @@ pub struct GraphQlClient {
 }
 
 impl GraphQlClient {
-    pub fn new(token: &str, api_base: &str) -> Result<Self, GitHubError> {
-        let http = Client::builder()
-            .user_agent("tocca")
-            .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .build()?;
-        Self::with_http_client(http, token, api_base)
-    }
-
-    pub fn with_http_client(
-        http: Client,
-        token: &str,
-        api_base: &str,
-    ) -> Result<Self, GitHubError> {
-        let mut api_base = Url::parse(api_base).map_err(|_| GitHubError::InvalidApiBase)?;
-        if !matches!(api_base.scheme(), "http" | "https")
-            || api_base.query().is_some()
-            || api_base.fragment().is_some()
-            || !api_base.username().is_empty()
-            || api_base.password().is_some()
-        {
-            return Err(GitHubError::InvalidApiBase);
-        }
+    pub fn new(http: Client, token: &str, api_base: &Url) -> Result<Self, GitHubError> {
+        let mut api_base = api_base.clone();
         api_base
             .path_segments_mut()
             .map_err(|()| GitHubError::InvalidApiBase)?
@@ -98,9 +74,18 @@ impl GraphQlClient {
     }
 
     async fn rest<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, GitHubError> {
+        let request = request.header(ACCEPT, "application/vnd.github+json");
+        let (body, _) = self.execute(request).await?;
+        Ok(serde_json::from_slice(&body)?)
+    }
+
+    /// Signs and sends `request`, returning the body of a successful response
+    async fn execute(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<(impl Deref<Target = [u8]>, RateLimit), GitHubError> {
         let response = request
             .header(AUTHORIZATION, self.authorization.clone())
-            .header(ACCEPT, "application/vnd.github+json")
             .send()
             .await?;
         let status = response.status();
@@ -110,45 +95,22 @@ impl GraphQlClient {
         if status == StatusCode::FORBIDDEN {
             return Err(forbidden(&body, &rate_limit));
         }
-        Ok(serde_json::from_slice(&body)?)
-    }
-
-    /// Runs one of the sync queries
-    pub async fn post<T: DeserializeOwned>(
-        &self,
-        operation_name: &str,
-        variables: impl Serialize,
-    ) -> Result<T, GitHubError> {
-        self.post_document(QUERY, operation_name, variables).await
+        Ok((body, rate_limit))
     }
 
     /// Runs the operation `operation_name` of a GraphQL `document`
-    pub async fn post_document<T: DeserializeOwned>(
+    pub async fn post<T: DeserializeOwned>(
         &self,
         document: &'static str,
         operation_name: &str,
         variables: impl Serialize,
     ) -> Result<T, GitHubError> {
-        let response = self
-            .http
-            .post(self.endpoint.clone())
-            .header(AUTHORIZATION, self.authorization.clone())
-            .json(&Request {
-                query: document,
-                operation_name,
-                variables,
-            })
-            .send()
-            .await?;
-        let status = response.status();
-        let rate_limit = RateLimit::from_headers(response.headers());
-        check_status(status, &rate_limit)?;
-
-        let body = response.bytes().await?;
-        if status == StatusCode::FORBIDDEN {
-            return Err(forbidden(&body, &rate_limit));
-        }
-
+        let request = self.http.post(self.endpoint.clone()).json(&Request {
+            query: document,
+            operation_name,
+            variables,
+        });
+        let (body, rate_limit) = self.execute(request).await?;
         let response = serde_json::from_slice::<Response>(&body)?;
         if response.is_rate_limit() || (rate_limit.indicated() && response.data.is_none()) {
             return Err(rate_limit.error());

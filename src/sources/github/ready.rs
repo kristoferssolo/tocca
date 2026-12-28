@@ -70,7 +70,7 @@ impl GitHubClient {
             .ok_or(GitHubError::MissingData("repository"))?;
         let found: Found = self
             .graphql
-            .post_document(
+            .post(
                 DOCUMENT,
                 "FindDraft",
                 FindVariables {
@@ -92,7 +92,7 @@ impl GitHubClient {
         }
         let marked: Marked = self
             .graphql
-            .post_document(DOCUMENT, "MarkReady", MarkVariables { id: &pr.id })
+            .post(DOCUMENT, "MarkReady", MarkVariables { id: &pr.id })
             .await?;
         let still_draft = marked
             .mark_pull_request_ready_for_review
@@ -109,7 +109,9 @@ impl GitHubClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::http_client;
     use claims::{assert_err, assert_ok};
+    use reqwest::Url;
     use rstest::rstest;
     use serde_json::{Value, json};
     use std::assert_matches;
@@ -163,11 +165,12 @@ mod tests {
         )
         .await;
         let client = assert_ok!(GitHubClient::new(
+            assert_ok!(http_client()),
             "fixture-token",
-            &server.uri(),
-            "paper-grove",
-            "fern-owl",
-            &[],
+            &assert_ok!(Url::parse(&server.uri())),
+            "paper-grove".to_owned(),
+            "fern-owl".to_owned(),
+            Vec::new(),
         ));
         client.mark_ready("paper-grove/relay", 41).await
     }

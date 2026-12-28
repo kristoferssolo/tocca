@@ -5,6 +5,7 @@ use crate::{
         Context, LinkDirection, LinkType, NewRelation, RELATES, RelatedTicket, Relations,
         StatusCategory, Thread, ThreadId, ThreadState, Ticket, TicketKey,
     },
+    text::capitalize,
     ui::view::search::contains_ci,
 };
 use std::sync::Arc;
@@ -20,26 +21,10 @@ pub(super) fn blocked_by<'a>(tickets: impl IntoIterator<Item = &'a Ticket>) -> O
             keys.push(link.other.key.as_str());
         }
     }
-    let wording = wording?;
-    let mut out = String::with_capacity(
-        wording
-            .len()
-            .saturating_add(1)
-            .saturating_add(keys.len().saturating_mul(10)),
-    );
-    push_sentence_case(&mut out, wording);
-    out.push(' ');
-    for (index, key) in keys.iter().enumerate() {
-        if index > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(key);
-    }
-    Some(out)
+    Some(format!("{} {}", capitalize(wording?), keys.join(", ")))
 }
 
 /// The tickets of `thread` that wait on a ticket that is not done
-#[must_use]
 pub fn thread_blocked_by(thread: &Thread) -> Option<String> {
     blocked_by(
         thread
@@ -50,23 +35,6 @@ pub fn thread_blocked_by(thread: &Thread) -> Option<String> {
                 _ => None,
             }),
     )
-}
-
-/// `is blocked by` becomes `Is blocked by`.
-fn sentence_case(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    push_sentence_case(&mut out, text);
-    out
-}
-
-fn push_sentence_case(out: &mut String, text: &str) {
-    let mut chars = text.chars();
-    if let Some(first) = chars.next() {
-        for upper in first.to_uppercase() {
-            out.push(upper);
-        }
-        out.push_str(chars.as_str());
-    }
 }
 
 /// One line of a ticket's relations: how they relate, then the tickets.
@@ -81,7 +49,6 @@ pub struct RelationRow {
 
 /// A ticket's parent, then its sub-tasks, then its links grouped by how they
 /// read, those that block it first.
-#[must_use]
 pub fn relation_rows(relations: &Relations) -> Vec<RelationRow> {
     let mut rows = Vec::new();
     if let Some(parent) = &relations.parent {
@@ -100,7 +67,7 @@ pub fn relation_rows(relations: &Relations) -> Vec<RelationRow> {
     }
     let mut links: Vec<RelationRow> = Vec::new();
     for link in &relations.links {
-        let label = sentence_case(link.label());
+        let label = capitalize(link.label());
         let unresolved = link.blocks_this() && link.other.category != Some(StatusCategory::Done);
         if let Some(row) = links.iter_mut().find(|row| row.label == label) {
             row.blocking |= unresolved;
@@ -131,7 +98,6 @@ pub struct RelationChoice {
 /// What a ticket can become toward another: each side of each link type in
 /// Jira's wording, blocking ones first, then child of and parent of. A type
 /// that reads the same both ways, such as `relates to`, is offered once.
-#[must_use]
 pub fn relation_choices(types: &[LinkType]) -> Vec<RelationChoice> {
     let mut ordered = types.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|kind| !kind.is_blocking());
@@ -139,9 +105,9 @@ pub fn relation_choices(types: &[LinkType]) -> Vec<RelationChoice> {
     for kind in ordered {
         let wording = |side: &str| {
             if side.trim().is_empty() {
-                sentence_case(&kind.name)
+                capitalize(&kind.name)
             } else {
-                sentence_case(side)
+                capitalize(side)
             }
         };
         let (inward, outward) = (wording(&kind.inward), wording(&kind.outward));
@@ -173,101 +139,29 @@ pub fn relation_choices(types: &[LinkType]) -> Vec<RelationChoice> {
     choices
 }
 
-/// The other ticket of a new relation, as typed: surrounding space and case
-/// do not matter, and the input shows it in capitals.
+/// The key the user typed, in any case and with any space around it, to relate
+/// to `this` if given
 ///
 /// # Errors
 ///
 /// Why the text cannot be sent: it is empty, not a ticket key, or `this`.
-fn other_ticket_key(input: &str, this: &TicketKey) -> Result<TicketKey, String> {
-    let key = typed_ticket_key(input)?;
-    if key == *this {
-        return Err(format!("{key} cannot be related to itself"));
-    }
-    Ok(key)
-}
-
-/// The key the user typed, in any case, or why it is not one
-///
-/// # Errors
-///
-/// A message for blank text or text that is not a ticket key.
-fn typed_ticket_key(input: &str) -> Result<TicketKey, String> {
+fn typed_key(input: &str, this: Option<&TicketKey>) -> Result<TicketKey, String> {
     let typed = input.trim().to_ascii_uppercase();
     if typed.is_empty() {
         return Err("Enter a ticket key, such as OPS-123".to_owned());
     }
-    TicketKey::parse(&typed).ok_or_else(|| format!("{typed} is not a ticket key"))
+    match TicketKey::parse(&typed) {
+        Some(key) if Some(&key) == this => Err(format!("{key} cannot be related to itself")),
+        Some(key) => Ok(key),
+        None => Err(format!("{typed} is not a ticket key")),
+    }
 }
 
 /// Whether the Jira site has the link type an added ticket is linked with
-#[must_use]
 pub fn can_link_added(types: &[LinkType]) -> bool {
     types
         .iter()
         .any(|kind| kind.name.eq_ignore_ascii_case(RELATES))
-}
-
-/// The add-ticket form: the typed key, whether to link it in Jira too, and
-/// where the request stands.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TicketForm {
-    pub input: String,
-    pub link: bool,
-    pub phase: LinkPhase,
-}
-
-impl TicketForm {
-    #[must_use]
-    pub const fn sending(&self) -> bool {
-        self.phase.is_sending()
-    }
-
-    /// The message to show, if the last try failed
-    #[must_use]
-    pub fn problem(&self) -> Option<&str> {
-        self.phase.problem()
-    }
-
-    /// Takes new text, clearing the last problem
-    pub fn edit(&mut self, input: String) {
-        if self.sending() {
-            return;
-        }
-        self.input = input;
-        self.phase = LinkPhase::Editing;
-    }
-
-    /// Validates the key and returns it to send, or keeps the reason it
-    /// cannot be sent. Sends nothing while a request runs.
-    pub fn submit(&mut self) -> Option<TicketKey> {
-        if self.sending() {
-            return None;
-        }
-        match typed_ticket_key(&self.input) {
-            Ok(key) => {
-                self.phase = LinkPhase::Sending;
-                Some(key)
-            }
-            Err(message) => {
-                self.phase = LinkPhase::Invalid(message);
-                None
-            }
-        }
-    }
-
-    /// Shows why the request failed, keeping the typed key.
-    pub fn fail(&mut self, message: String) {
-        self.phase = LinkPhase::Failed(message);
-    }
-}
-
-/// A work item a context can move to
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MoveTarget {
-    pub id: ThreadId,
-    pub title: String,
-    pub project: Option<String>,
 }
 
 /// How many work items the move form lists
@@ -276,8 +170,7 @@ const MOVE_TARGETS: usize = 8;
 /// The work items a context of `from` can move to: the others that are not
 /// settled, in inbox order, whose title, project, or id has every word of
 /// `query`, ignoring case
-#[must_use]
-pub fn move_targets(threads: &[Arc<Thread>], from: &ThreadId, query: &str) -> Vec<MoveTarget> {
+pub fn move_targets(threads: &[Arc<Thread>], from: &ThreadId, query: &str) -> Vec<Arc<Thread>> {
     let words = query
         .split_whitespace()
         .map(str::to_lowercase)
@@ -297,67 +190,48 @@ pub fn move_targets(threads: &[Arc<Thread>], from: &ThreadId, query: &str) -> Ve
             })
         })
         .take(MOVE_TARGETS)
-        .map(|thread| MoveTarget {
-            id: thread.id.clone(),
-            title: thread.title.clone(),
-            project: thread.project.clone(),
-        })
+        .cloned()
         .collect()
 }
 
-/// The add-link form: the chosen relation, the typed key, and where the
-/// request stands.
+/// The relation among `choices` whose [`RelationChoice::value`] is `picked`;
+/// the first one until the user picks
+pub fn chosen_relation<'a>(
+    picked: Option<&str>,
+    choices: &'a [RelationChoice],
+) -> Option<&'a RelationChoice> {
+    picked
+        .and_then(|value| choices.iter().find(|choice| choice.value == value))
+        .or_else(|| choices.first())
+}
+
+/// The ticket key typed into a form, and where its request stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LinkForm {
-    /// [`RelationChoice::value`]; the first choice until the user picks one
-    pub choice: Option<String>,
+pub struct KeyForm {
     pub input: String,
-    pub phase: LinkPhase,
+    phase: KeyPhase,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum LinkPhase {
+enum KeyPhase {
     #[default]
     Editing,
-    /// The key was not sent, for this reason
-    Invalid(String),
     Sending,
-    /// Jira or tocca refused, with this message
+    /// The key was not sent, or Jira or tocca refused it, with this message
     Failed(String),
 }
 
-impl LinkPhase {
-    const fn is_sending(&self) -> bool {
-        matches!(self, Self::Sending)
-    }
-
-    fn problem(&self) -> Option<&str> {
-        match self {
-            Self::Invalid(message) | Self::Failed(message) => Some(message),
-            Self::Editing | Self::Sending => None,
-        }
-    }
-}
-
-impl LinkForm {
-    /// The chosen relation among `choices`
-    #[must_use]
-    pub fn chosen<'a>(&self, choices: &'a [RelationChoice]) -> Option<&'a RelationChoice> {
-        self.choice
-            .as_ref()
-            .and_then(|value| choices.iter().find(|choice| &choice.value == value))
-            .or_else(|| choices.first())
-    }
-
-    #[must_use]
+impl KeyForm {
     pub const fn sending(&self) -> bool {
-        self.phase.is_sending()
+        matches!(self.phase, KeyPhase::Sending)
     }
 
     /// The message to show, if the last try failed
-    #[must_use]
     pub fn problem(&self) -> Option<&str> {
-        self.phase.problem()
+        match &self.phase {
+            KeyPhase::Failed(message) => Some(message),
+            KeyPhase::Editing | KeyPhase::Sending => None,
+        }
     }
 
     /// Takes new text, clearing the last problem
@@ -366,27 +240,22 @@ impl LinkForm {
             return;
         }
         self.input = input;
-        self.phase = LinkPhase::Editing;
+        self.phase = KeyPhase::Editing;
     }
 
-    /// Validates the key and returns what to send, or keeps the reason it
-    /// cannot be sent. Sends nothing while a request runs.
-    pub fn submit(
-        &mut self,
-        this: &TicketKey,
-        choices: &[RelationChoice],
-    ) -> Option<(NewRelation, TicketKey)> {
+    /// Validates the key, which cannot be `this`, and returns it to send, or
+    /// keeps the reason it cannot be sent. Sends nothing while a request runs.
+    pub fn submit(&mut self, this: Option<&TicketKey>) -> Option<TicketKey> {
         if self.sending() {
             return None;
         }
-        let relation = self.chosen(choices)?.relation.clone();
-        match other_ticket_key(&self.input, this) {
-            Ok(other) => {
-                self.phase = LinkPhase::Sending;
-                Some((relation, other))
+        match typed_key(&self.input, this) {
+            Ok(key) => {
+                self.phase = KeyPhase::Sending;
+                Some(key)
             }
             Err(message) => {
-                self.phase = LinkPhase::Invalid(message);
+                self.fail(message);
                 None
             }
         }
@@ -394,7 +263,7 @@ impl LinkForm {
 
     /// Shows why the request failed, keeping the typed key.
     pub fn fail(&mut self, message: String) {
-        self.phase = LinkPhase::Failed(message);
+        self.phase = KeyPhase::Failed(message);
     }
 }
 
@@ -515,56 +384,48 @@ mod tests {
     }
 
     #[test]
-    fn link_form_validates_submits_and_recovers_from_failure() {
-        let choices = relation_choices(&[link_type("Blocks", "is blocked by", "blocks")]);
-        let mut form = LinkForm {
-            choice: Some("outward:Blocks".to_owned()),
-            input: "nope".to_owned(),
-            ..LinkForm::default()
-        };
-        assert_eq!(form.submit(&ops("OPS-7"), &choices), None);
+    fn the_key_form_validates_submits_and_recovers_from_failure() {
+        let this = ops("OPS-7");
+        let mut form = KeyForm::default();
+        form.edit("nope".to_owned());
+        assert_eq!(form.submit(Some(&this)), None);
         assert_eq!(form.problem(), Some("NOPE is not a ticket key"));
         form.edit("ops-7".to_owned());
-        assert_eq!(form.submit(&ops("OPS-7"), &choices), None);
+        assert_eq!(form.submit(Some(&this)), None);
         assert_eq!(form.problem(), Some("OPS-7 cannot be related to itself"));
         form.edit("ops-9".to_owned());
         assert_eq!(form.problem(), None);
 
-        let sent = form.submit(&ops("OPS-7"), &choices);
-        assert_eq!(
-            sent,
-            Some((
-                NewRelation::Link {
-                    link_type: "Blocks".to_owned(),
-                    direction: LinkDirection::Outward,
-                },
-                ops("OPS-9")
-            ))
-        );
+        assert_eq!(form.submit(Some(&this)), Some(ops("OPS-9")));
         assert!(form.sending());
-        assert_eq!(form.submit(&ops("OPS-7"), &choices), None);
+        assert_eq!(form.submit(Some(&this)), None);
         form.edit("OPS-10".to_owned());
         assert_eq!(form.input, "ops-9");
 
         form.fail("Jira could not find it".to_owned());
         assert_eq!(form.problem(), Some("Jira could not find it"));
         assert_eq!(form.input, "ops-9");
-        assert!(form.submit(&ops("OPS-7"), &choices).is_some());
+        assert!(form.submit(Some(&this)).is_some());
     }
 
     #[test]
     fn the_first_choice_stands_until_one_is_picked() {
-        let mut form = LinkForm::default();
         let before = relation_choices(&[]);
         assert_eq!(
-            form.chosen(&before).map(|choice| choice.label.as_str()),
+            chosen_relation(None, &before).map(|choice| choice.label.as_str()),
             Some("Child of")
         );
-        form.choice = Some("parent".to_owned());
         let loaded = relation_choices(&[link_type("Blocks", "is blocked by", "blocks")]);
         assert_eq!(
-            form.chosen(&loaded).map(|choice| choice.label.as_str()),
+            chosen_relation(Some("parent"), &loaded).map(|choice| choice.label.as_str()),
             Some("Parent of")
+        );
+        assert_eq!(
+            chosen_relation(Some("outward:Blocks"), &loaded).map(|choice| &choice.relation),
+            Some(&NewRelation::Link {
+                link_type: "Blocks".to_owned(),
+                direction: LinkDirection::Outward,
+            })
         );
     }
 
@@ -595,7 +456,7 @@ mod tests {
 
         let found = move_targets(&threads, &from, query)
             .into_iter()
-            .map(|target| target.title)
+            .map(|target| target.title.clone())
             .collect::<Vec<_>>();
 
         assert_eq!(found, titles);
@@ -613,7 +474,7 @@ mod tests {
 
         let found = move_targets(&threads, &from, "kelvin")
             .into_iter()
-            .map(|target| target.title)
+            .map(|target| target.title.clone())
             .collect::<Vec<_>>();
 
         assert_eq!(found, ["\u{212a}elvin payment holds"]);
@@ -623,11 +484,11 @@ mod tests {
     #[case::blank("  ", Err("Enter a ticket key, such as OPS-123"))]
     #[case::not_a_key("ops 7", Err("OPS 7 is not a ticket key"))]
     #[case::lowercase(" ops-7 ", Ok("OPS-7"))]
-    fn the_ticket_form_sends_only_keys(#[case] typed: &str, #[case] outcome: Result<&str, &str>) {
-        let mut form = TicketForm::default();
+    fn the_key_form_sends_only_keys(#[case] typed: &str, #[case] outcome: Result<&str, &str>) {
+        let mut form = KeyForm::default();
         form.edit(typed.to_owned());
 
-        let sent = form.submit();
+        let sent = form.submit(None);
 
         assert_eq!(
             sent.as_ref()
@@ -637,21 +498,7 @@ mod tests {
         );
         assert_eq!(form.input, typed);
         assert_eq!(form.sending(), outcome.is_ok());
-        assert_eq!(form.submit(), None);
-    }
-
-    #[test]
-    fn a_failed_add_keeps_the_key_until_it_is_edited() {
-        let mut form = TicketForm::default();
-        form.edit("OPS-7".to_owned());
-        assert_some!(form.submit());
-
-        form.fail("Jira did not return OPS-7".to_owned());
-
-        assert_eq!(form.problem(), Some("Jira did not return OPS-7"));
-        assert_eq!(form.input, "OPS-7");
-        form.edit("OPS-8".to_owned());
-        assert_eq!(form.problem(), None);
+        assert_eq!(form.submit(None), None);
     }
 
     #[rstest]

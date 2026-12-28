@@ -1,7 +1,9 @@
 use crate::{
-    domain::{Context, ContextMark, Mark, Note, Placement, ReadState, ThreadId, TicketKey, Wait},
+    domain::{
+        Context, ContextMark, Mark, Note, Placement, ReadState, Source, ThreadId, TicketKey, Wait,
+    },
     store::{
-        Result, Source, Store, SyncState,
+        Result, Store, SyncState,
         contexts::{
             SerializedContext, decode_payloads, replace_contexts_in_tx, serialize_snapshot,
         },
@@ -47,15 +49,10 @@ pub enum SourceSyncWrite<'a> {
     Failed { source: Source, error: &'a str },
 }
 
-enum ContextsWrite {
-    Unchanged,
-    Replace(Vec<SerializedContext>),
-}
-
 enum PreparedWrite<'a> {
     Succeeded {
         source_name: &'static str,
-        contexts: ContextsWrite,
+        contexts: Option<Vec<SerializedContext>>,
         shared_json: Option<String>,
         stored_at: String,
     },
@@ -76,23 +73,18 @@ impl Store {
     ///
     /// Keeping every read on the already-open connection avoids opening extra
     /// pool connections during startup and guarantees a consistent snapshot.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the transaction or any query fails, or if a stored row
-    /// cannot be decoded.
     pub async fn load_startup_snapshot(&self) -> Result<StartupSnapshot> {
         let mut tx = self.pool.begin().await?;
-        let context_payloads = Self::load_context_payloads_with(&mut *tx).await?;
-        let notes = Self::list_notes_with(&mut *tx).await?;
-        let marks = Self::load_marks_with(&mut *tx).await?;
-        let waits = Self::load_waits_with(&mut *tx).await?;
-        let context_marks = Self::load_context_marks_with(&mut *tx).await?;
-        let placements = Self::load_placements_with(&mut *tx).await?;
+        let context_payloads = Self::load_context_payloads_with(&mut tx).await?;
+        let notes = Self::list_notes_with(&mut tx).await?;
+        let marks = Self::load_marks_with(&mut tx).await?;
+        let waits = Self::load_waits_with(&mut tx).await?;
+        let context_marks = Self::load_context_marks_with(&mut tx).await?;
+        let placements = Self::load_placements_with(&mut tx).await?;
         let reads = Self::load_reads_with(&mut tx).await?;
-        let shared_prs = Self::load_shared_prs_with(&mut *tx).await?;
-        let auto_transitions = Self::load_auto_transitions_with(&mut *tx).await?;
-        let sync_states = Self::load_sync_states_with(&mut *tx).await?;
+        let shared_prs = Self::load_shared_prs_with(&mut tx).await?;
+        let auto_transitions = Self::load_auto_transitions_with(&mut tx).await?;
+        let sync_states = Self::load_sync_states_with(&mut tx).await?;
         tx.commit().await?;
 
         let contexts = decode_payloads(&context_payloads)?;
@@ -110,49 +102,19 @@ impl Store {
             sync_states,
         })
     }
-    /// Atomically replace cached contexts for `source` and record sync success at `synced_at`
-    ///
-    /// Validation and JSON serialization happen before opening the write
-    /// transaction. If any step fails, the transaction rolls back and both the
-    /// previous snapshot and prior sync state stay intact.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if any context does not belong to `source`, if JSON
-    /// serialization fails, or if the database transaction fails.
-    pub async fn save_sync_snapshot(
-        &self,
-        source: Source,
-        contexts: &[Context],
-        synced_at: Timestamp,
-    ) -> Result<()> {
-        self.save_sync_snapshot_with_shared_prs(source, contexts, &[], synced_at)
-            .await
-    }
 
-    /// Atomically replace cached contexts for `source`, record sync success at
-    /// `synced_at`, and record any newly discovered shared pull requests
-    ///
-    /// Existing rows in `shared_prs` keep their original timestamp so
-    /// re-observing a PR in the review channel never overwrites when it was
-    /// first shared.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if any context does not belong to `source`, if a pull
-    /// request number exceeds `SQLite`'s signed 64-bit integer range, if JSON
-    /// serialization fails, or if the database transaction fails.
-    pub async fn save_sync_snapshot_with_shared_prs(
+    /// Atomically replace cached contexts for `source` and record sync success at `synced_at`
+    #[cfg(test)]
+    pub(crate) async fn save_sync_snapshot(
         &self,
         source: Source,
         contexts: &[Context],
-        shared_prs: &[(&str, u64)],
         synced_at: Timestamp,
     ) -> Result<()> {
         self.save_refresh_batch(&[SourceSyncWrite::Succeeded {
             source,
             contexts: Some(contexts),
-            shared_prs,
+            shared_prs: &[],
             synced_at,
         }])
         .await
@@ -183,10 +145,9 @@ impl Store {
                     shared_prs,
                     synced_at,
                 } => {
-                    let contexts = match contexts {
-                        Some(slice) => ContextsWrite::Replace(serialize_snapshot(source, slice)?),
-                        None => ContextsWrite::Unchanged,
-                    };
+                    let contexts = contexts
+                        .map(|slice| serialize_snapshot(source, slice))
+                        .transpose()?;
                     let shared_json = serialize_shared_prs(shared_prs)?;
                     prepared.push(PreparedWrite::Succeeded {
                         source_name: source.as_str(),
@@ -201,6 +162,8 @@ impl Store {
             }
         }
 
+        // Acquire the WAL write lock up front so concurrent syncs wait on
+        // busy_timeout instead of failing with SQLITE_BUSY_SNAPSHOT mid-write.
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         for write in prepared {
             match write {
@@ -210,7 +173,7 @@ impl Store {
                     shared_json,
                     stored_at,
                 } => {
-                    if let ContextsWrite::Replace(rows) = contexts {
+                    if let Some(rows) = contexts {
                         replace_contexts_in_tx(&mut tx, source_name, &rows).await?;
                     }
                     Self::upsert_sync_success_in_tx(&mut tx, source_name, &stored_at).await?;
@@ -218,7 +181,7 @@ impl Store {
                         .await?;
                 }
                 PreparedWrite::Failed { source, error } => {
-                    Self::record_sync_error_with(&mut *tx, source, error).await?;
+                    Self::record_sync_error_with(&mut tx, source, error).await?;
                 }
             }
         }
@@ -301,19 +264,9 @@ mod tests {
     use crate::{
         domain::{StatusCategory, TicketKey},
         fixtures::builders,
-        store::{SyncState, TempStore, open_temp_store},
+        store::{SyncState, open_temp_store, ts},
     };
-    use claims::{assert_err, assert_ok, assert_ok_eq, assert_some, assert_some_eq};
-    use rstest::{fixture, rstest};
-
-    #[fixture]
-    async fn db() -> TempStore {
-        open_temp_store().await
-    }
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
+    use claims::{assert_err, assert_ok, assert_some};
 
     fn ticket(key: &str, summary: &str) -> Context {
         builders::ticket(
@@ -324,37 +277,40 @@ mod tests {
         )
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn saves_snapshot_and_clears_prior_error_atomically(#[future] db: TempStore) {
-        let db = db.await;
+    async fn saves_snapshot_and_clears_prior_error_atomically() {
+        let db = open_temp_store().await;
         let synced_at = ts("2026-04-08T12:00:00Z");
         let tickets = vec![ticket("OPS-1", "Fix retry budget")];
 
-        assert_ok!(db.store.record_sync_error(Source::Jira, "503").await);
+        assert_ok!(
+            db.store
+                .save_refresh_batch(&[SourceSyncWrite::Failed {
+                    source: Source::Jira,
+                    error: "503",
+                }])
+                .await
+        );
         assert_ok!(
             db.store
                 .save_sync_snapshot(Source::Jira, &tickets, synced_at)
                 .await
         );
 
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(Source::Jira).await,
-            tickets
-        );
-        assert_some_eq!(
-            assert_ok!(db.store.sync_state(Source::Jira).await),
-            SyncState {
+        let saved = db.store.saved().await;
+        assert_eq!(saved.contexts, tickets);
+        assert_eq!(
+            saved.sync_states.get(&Source::Jira),
+            Some(&SyncState {
                 last_synced_at: Some(synced_at),
                 last_error: None,
-            }
+            })
         );
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn rolls_back_snapshot_and_sync_state_together_on_failure(#[future] db: TempStore) {
-        let db = db.await;
+    async fn rolls_back_snapshot_and_sync_state_together_on_failure() {
+        let db = open_temp_store().await;
         let initial_at = ts("2026-04-08T09:00:00Z");
         let original = vec![ticket("OPS-1", "Original")];
 
@@ -363,7 +319,14 @@ mod tests {
                 .save_sync_snapshot(Source::Jira, &original, initial_at)
                 .await
         );
-        assert_ok!(db.store.record_sync_error(Source::Jira, "timeout").await);
+        assert_ok!(
+            db.store
+                .save_refresh_batch(&[SourceSyncWrite::Failed {
+                    source: Source::Jira,
+                    error: "timeout",
+                }])
+                .await
+        );
 
         let duplicate_batch = vec![
             ticket("OPS-2", "First"),
@@ -375,54 +338,43 @@ mod tests {
                 .await
         );
 
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(Source::Jira).await,
-            original
-        );
-        assert_some_eq!(
-            assert_ok!(db.store.sync_state(Source::Jira).await),
-            SyncState {
+        let saved = db.store.saved().await;
+        assert_eq!(saved.contexts, original);
+        assert_eq!(
+            saved.sync_states.get(&Source::Jira),
+            Some(&SyncState {
                 last_synced_at: Some(initial_at),
                 last_error: Some("timeout".to_owned()),
-            }
+            })
         );
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn records_discovered_shared_prs_without_overwriting_existing_timestamps(
-        #[future] db: TempStore,
-    ) {
-        let db = db.await;
+    async fn records_discovered_shared_prs_without_overwriting_existing_timestamps() {
+        let db = open_temp_store().await;
         let earlier = ts("2026-04-08T08:00:00Z");
         let synced_at = ts("2026-04-08T12:00:00Z");
 
         assert_ok!(db.store.mark_pr_shared("acme/api", 10, earlier).await);
         assert_ok!(
             db.store
-                .save_sync_snapshot_with_shared_prs(
-                    Source::Slack,
-                    &[],
-                    &[("acme/api", 10), ("acme/api", 11)],
+                .save_refresh_batch(&[SourceSyncWrite::Succeeded {
+                    source: Source::Slack,
+                    contexts: Some(&[]),
+                    shared_prs: &[("acme/api", 10), ("acme/api", 11)],
                     synced_at,
-                )
+                }])
                 .await
         );
 
-        assert_some_eq!(
-            assert_ok!(db.store.shared_pr_at("acme/api", 10).await),
-            earlier
-        );
-        assert_some_eq!(
-            assert_ok!(db.store.shared_pr_at("acme/api", 11).await),
-            synced_at
-        );
+        let shared = db.store.saved().await.shared_prs;
+        assert_eq!(shared.get(&("acme/api".to_owned(), 10)), Some(&earlier));
+        assert_eq!(shared.get(&("acme/api".to_owned(), 11)), Some(&synced_at));
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn loads_all_startup_tables_in_one_snapshot(#[future] db: TempStore) {
-        let db = db.await;
+    async fn loads_all_startup_tables_in_one_snapshot() {
+        let db = open_temp_store().await;
         let synced_at = ts("2026-04-08T12:00:00Z");
         let snooze_until = ts("2026-04-09T09:00:00Z");
         let tickets = vec![ticket("OPS-7", "Load everything at once")];
@@ -430,12 +382,12 @@ mod tests {
 
         assert_ok!(
             db.store
-                .save_sync_snapshot_with_shared_prs(
-                    Source::Jira,
-                    &tickets,
-                    &[("acme/api", 7)],
+                .save_refresh_batch(&[SourceSyncWrite::Succeeded {
+                    source: Source::Jira,
+                    contexts: Some(&tickets),
+                    shared_prs: &[("acme/api", 7)],
                     synced_at,
-                )
+                }])
                 .await
         );
         let note = assert_ok!(
@@ -483,12 +435,9 @@ mod tests {
         );
     }
 
-    #[rstest]
     #[tokio::test]
-    async fn refresh_batch_skips_unchanged_contexts_and_rolls_back_atomically(
-        #[future] db: TempStore,
-    ) {
-        let db = db.await;
+    async fn refresh_batch_skips_unchanged_contexts_and_rolls_back_atomically() {
+        let db = open_temp_store().await;
         let first_at = ts("2026-04-08T09:00:00Z");
         let second_at = ts("2026-04-08T10:00:00Z");
         let original = vec![ticket("OPS-1", "Original")];
@@ -516,23 +465,21 @@ mod tests {
                 ])
                 .await
         );
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(Source::Jira).await,
-            original
-        );
-        assert_some_eq!(
-            assert_ok!(db.store.sync_state(Source::Jira).await),
-            SyncState {
+        let saved = db.store.saved().await;
+        assert_eq!(saved.contexts, original);
+        assert_eq!(
+            saved.sync_states.get(&Source::Jira),
+            Some(&SyncState {
                 last_synced_at: Some(second_at),
                 last_error: None,
-            }
+            })
         );
-        assert_some_eq!(
-            assert_ok!(db.store.sync_state(Source::GitHub).await),
-            SyncState {
+        assert_eq!(
+            saved.sync_states.get(&Source::GitHub),
+            Some(&SyncState {
                 last_synced_at: None,
                 last_error: Some("503".to_owned()),
-            }
+            })
         );
 
         // A failure in one source rolls back the entire batch.
@@ -556,13 +503,8 @@ mod tests {
                 ])
                 .await
         );
-        assert_eq!(
-            assert_ok!(db.store.shared_pr_at("acme/api", 99).await),
-            None
-        );
-        assert_ok_eq!(
-            db.store.load_contexts_for_source(Source::Jira).await,
-            original
-        );
+        let saved = db.store.saved().await;
+        assert_eq!(saved.shared_prs.get(&("acme/api".to_owned(), 99)), None);
+        assert_eq!(saved.contexts, original);
     }
 }

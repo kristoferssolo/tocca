@@ -1,12 +1,12 @@
 //! Asks people to review the user's pull requests.
 
 use crate::{
-    domain::{PrState, ReviewState, ReviewerChange, ReviewerOptions},
-    store::Source,
+    domain::{PrState, ReviewState, ReviewerChange, ReviewerOptions, Source},
     sync::{
-        ActionOutcome, SyncService,
+        SyncService,
         error::{Result, SyncError},
-        source::ErasedReviewRequester,
+        source::PullRequestEditor,
+        state::InboxSnapshot,
     },
 };
 use std::sync::Arc;
@@ -21,14 +21,9 @@ pub(super) enum AskAgain {
 
 impl SyncService {
     /// Who can review pull requests of `repo`, an `owner/name`
-    ///
-    /// # Errors
-    ///
-    /// [`SyncError::SourceNotConfigured`] without GitHub, or
-    /// [`SyncError::ActionFailed`] when GitHub does not answer.
     pub async fn reviewer_options(&self, repo: &str) -> Result<ReviewerOptions> {
-        let requester = self.review_requester()?;
-        self.call_source(Source::GitHub, requester.reviewer_options(repo))
+        let editor = self.pull_request_editor()?;
+        self.call_source(Source::GitHub, editor.reviewer_options(repo))
             .await
     }
 
@@ -39,13 +34,13 @@ impl SyncService {
         repo: &str,
         number: u64,
         change: &ReviewerChange,
-    ) -> Result<ActionOutcome> {
+    ) -> Result<Arc<InboxSnapshot>> {
         let changed = self
             .change_reviewers(repo, &[number], change, AskAgain::Always)
             .await;
-        let outcome = self.finish_action_refresh(Source::GitHub).await;
+        let refreshed = self.finish_action_refresh(Source::GitHub).await;
         changed?;
-        outcome
+        refreshed
     }
 
     /// Applies `change` to each of pull requests `numbers` of `repo`, leaving
@@ -60,7 +55,7 @@ impl SyncService {
         if change.is_empty() {
             return Ok(());
         }
-        let requester = self.review_requester()?;
+        let editor = self.pull_request_editor()?;
         for &number in numbers {
             let change = self.missing(repo, number, change, again);
             if change.is_empty() {
@@ -68,7 +63,7 @@ impl SyncService {
             }
             self.call_source(
                 Source::GitHub,
-                requester.change_reviewers(repo, number, &change),
+                editor.change_reviewers(repo, number, &change),
             )
             .await?;
         }
@@ -121,11 +116,10 @@ impl SyncService {
         }
     }
 
-    fn review_requester(&self) -> Result<Arc<dyn ErasedReviewRequester>> {
+    pub(super) fn pull_request_editor(&self) -> Result<&dyn PullRequestEditor> {
         self.inner
-            .review_requester
-            .as_ref()
-            .map(Arc::clone)
+            .pull_request_editor
+            .as_deref()
             .ok_or(SyncError::SourceNotConfigured(Source::GitHub))
     }
 }

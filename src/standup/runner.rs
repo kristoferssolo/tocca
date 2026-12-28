@@ -73,11 +73,6 @@ impl Cli {
     ///
     /// The caller needs a Tokio runtime with I/O and time enabled. Dropping
     /// the request or reaching the timeout terminates the child process.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the CLI cannot be started, the request fails or
-    /// times out, or the CLI yields no readable text.
     pub async fn run(&self, prompt: &str) -> Result<String, RunError> {
         let mut child = self
             .command(env::var_os("PATH").as_deref(), env::home_dir().as_deref())

@@ -20,40 +20,31 @@ pub(super) struct Plan {
 pub(super) fn plan(direct: bool, history: Vec<SlackMessage>, me: &str) -> Plan {
     let in_window = history
         .iter()
-        .any(|message| message.broadcast_parent().is_some())
-        .then(|| {
-            history
-                .iter()
-                .map(|message| message.ts.clone())
-                .collect::<HashSet<_>>()
-        });
-    let mut seen_threads: HashSet<String> = HashSet::new();
+        .map(|message| message.ts.clone())
+        .collect::<HashSet<_>>();
+    let mut seen_threads = HashSet::new();
     let mut plan = Plan::default();
     let mut read_thread = |parent: &str| {
-        if !seen_threads.contains(parent) {
-            let owned = parent.to_owned();
-            seen_threads.insert(owned.clone());
-            plan.threads.push(owned);
+        if seen_threads.insert(parent.to_owned()) {
+            plan.threads.push(parent.to_owned());
         }
     };
     for message in history.into_iter().rev() {
-        let is_broadcast = if let Some(parent) = message.broadcast_parent() {
+        if let Some(parent) = message.broadcast_parent() {
             // A parent in the window decides for its thread; an older one has
             // to be read to tell.
-            if !in_window
-                .as_ref()
-                .is_some_and(|timestamps| timestamps.contains(parent))
-            {
+            if !in_window.contains(parent) {
                 read_thread(parent);
             }
-            true
-        } else {
-            if message.reply_count > 0 && (direct || message.may_involve_thread(me)) {
+            continue;
+        }
+        if message.reply_count > 0 {
+            if direct || message.may_involve_thread(me) {
                 read_thread(&message.ts);
             }
-            false
-        };
-        if !message.is_conversation() || is_broadcast || message.reply_count > 0 {
+            continue;
+        }
+        if !message.is_conversation() {
             continue;
         }
         if direct {
@@ -123,15 +114,14 @@ mod tests {
     use super::*;
     use crate::sources::slack::{
         Page,
-        messages::MessagePage,
         tests::{ME, fixture_json},
     };
     use rstest::rstest;
     use serde_json::{Value, json};
 
     fn history(name: &str) -> Vec<SlackMessage> {
-        let page: MessagePage = serde_json::from_value(fixture_json(name)).unwrap();
-        page.into_parts().0
+        let page: Page<SlackMessage> = serde_json::from_value(fixture_json(name)).unwrap();
+        page.items
     }
 
     fn message(value: Value) -> SlackMessage {

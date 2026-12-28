@@ -6,6 +6,7 @@
 | `just run`     | Serve the desktop app with hot reloading                |
 | `just web`     | Serve the browser client and its server                 |
 | `just check`   | Formatting, lint, CSS, Clippy, tests, docs              |
+| `just bench`   | Run the benchmarks and print their timings              |
 | `just bundle`  | Bundle the release app for the native platform          |
 | `just package` | Build the native packages that a release publishes      |
 | `just install` | Install a quicker build (`/Applications` or `~/.local`) |

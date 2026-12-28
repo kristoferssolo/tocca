@@ -12,12 +12,11 @@ use crate::{
     domain::{Attachment, Context},
     sources::jira::{JiraClient, JiraError},
 };
-use base64::{Engine, encoded_len, engine::general_purpose::STANDARD};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use dioxus::logger::tracing::warn;
 use std::{
     cmp::Reverse,
     ffi::OsStr,
-    fmt::Write as _,
     io,
     path::{Path, PathBuf},
     process,
@@ -41,11 +40,6 @@ static WRITES: AtomicU64 = AtomicU64::new(0);
 impl Backend {
     /// The image attachment `id` as a `data:` URL. Only an image that a
     /// ticket in the inbox shows in place can be asked for.
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or Jira, for any other attachment, or
-    /// when Jira does not send it.
     pub async fn jira_attachment(&self, id: &str) -> Result<String, ApiError> {
         let live = self.live()?;
         let images = live
@@ -81,7 +75,6 @@ pub struct AttachmentImages {
 impl AttachmentImages {
     /// Downloads with `client` and caches in `dir`, which is created when
     /// first needed
-    #[must_use]
     pub const fn new(client: JiraClient, dir: PathBuf) -> Self {
         Self {
             client,
@@ -95,11 +88,6 @@ impl AttachmentImages {
 
     /// `attachment` as a `data:` URL, from the cache or else from Jira.
     /// Failing to cache is only logged.
-    ///
-    /// # Errors
-    ///
-    /// Any [`JiraError`] from the download, such as one for an image larger
-    /// than [`Attachment::INLINE_LIMIT`].
     pub async fn data_url(&self, attachment: &Attachment) -> Result<String, JiraError> {
         if let Some(bytes) = self.cache.read(&attachment.id).await {
             return Ok(data_url(attachment, &bytes));
@@ -116,14 +104,7 @@ impl AttachmentImages {
 }
 
 fn data_url(attachment: &Attachment, bytes: &[u8]) -> String {
-    let encoded = encoded_len(bytes.len(), true).unwrap_or(0);
-    let mut out = String::with_capacity(
-        "data:;base64,"
-            .len()
-            .saturating_add(attachment.mime_type.len())
-            .saturating_add(encoded),
-    );
-    let _ = write!(out, "data:{};base64,", attachment.mime_type);
+    let mut out = format!("data:{};base64,", attachment.mime_type);
     STANDARD.encode_string(bytes, &mut out);
     out
 }
@@ -226,6 +207,7 @@ async fn remove(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::http_client;
     use claims::{assert_none, assert_ok, assert_some};
     use reqwest::Url;
     use std::fs::File;
@@ -250,7 +232,12 @@ mod tests {
 
     fn images(server: &MockServer, dir: &TempDir) -> AttachmentImages {
         let site = assert_ok!(Url::parse(&server.uri()));
-        let client = assert_ok!(JiraClient::new(&site, "dev@example.com", "test-token"));
+        let client = JiraClient::new(
+            assert_ok!(http_client()),
+            &site,
+            "dev@example.com",
+            "test-token",
+        );
         AttachmentImages::new(client, dir.path().join("attachments"))
     }
 

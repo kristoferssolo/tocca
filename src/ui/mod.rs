@@ -144,6 +144,13 @@ fn reveal(id: String) {
     send_eval(REVEAL_AFTER_RENDER_SCRIPT, id);
 }
 
+/// Adds one to `counter` without subscribing to it, and returns the new count.
+fn count_up(mut counter: Signal<u64>) -> u64 {
+    let next = counter.peek().wrapping_add(1);
+    counter.set(next);
+    next
+}
+
 /// Which of two identical animation classes to show so that a change in
 /// `value` replays the animation. See [`Phase`].
 fn use_replay<T: PartialEq + Clone + 'static>(value: T) -> Phase {
@@ -322,10 +329,7 @@ mod tests {
     use dioxus::core::{Mutations, NoOpMutations};
     use jiff::Timestamp;
     use rstest::rstest;
-    use std::{
-        sync::Arc,
-        time::{Duration, Instant},
-    };
+    use std::{sync::Arc, time::Instant};
 
     fn bench_inbox(revision: u64, threads: Arc<[Arc<Thread>]>) -> Inbox {
         let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
@@ -394,6 +398,19 @@ mod tests {
         rsx! {}
     }
 
+    /// Renders `component` once and returns it with the state it created
+    fn mount(component: fn(HarnessProps) -> Element, initial: Inbox) -> (VirtualDom, AppState) {
+        let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
+        let props = HarnessProps {
+            initial,
+            handle: Rc::clone(&handle),
+        };
+        let mut vdom = VirtualDom::new_with_props(component, props);
+        vdom.rebuild_in_place();
+        let state = handle.borrow().expect("state initialized");
+        (vdom, state)
+    }
+
     /// App state hosted in a `VirtualDom` without rendering HTML
     pub(super) struct Screen {
         vdom: VirtualDom,
@@ -409,16 +426,7 @@ mod tests {
         }
 
         pub(super) fn start_arc(threads: Arc<[Arc<Thread>]>) -> Self {
-            let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
-            let mut vdom = VirtualDom::new_with_props(
-                StateHarness,
-                HarnessProps {
-                    initial: bench_inbox(1, Arc::clone(&threads)),
-                    handle: Rc::clone(&handle),
-                },
-            );
-            vdom.rebuild_in_place();
-            let state = handle.borrow().expect("state initialized");
+            let (vdom, state) = mount(StateHarness, bench_inbox(1, Arc::clone(&threads)));
             let mut screen = Self {
                 vdom,
                 state,
@@ -531,20 +539,11 @@ mod tests {
     #[test]
     fn navigation_guards_storage_panels_and_go_to() {
         // Before preferences load, shelf/pin/panel clicks are inert
-        let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
         let threads: Arc<[Arc<Thread>]> = bench::threads().into();
-        let mut vdom = VirtualDom::new_with_props(
-            StateHarness,
-            HarnessProps {
-                initial: bench_inbox(1, Arc::clone(&threads)),
-                handle: Rc::clone(&handle),
-            },
-        );
-        vdom.rebuild_in_place();
-        let raw_state = handle.borrow().expect("state initialized");
+        let (vdom, raw_state) = mount(StateHarness, bench_inbox(1, Arc::clone(&threads)));
         let first_id = threads[0].id.clone();
         vdom.in_runtime(|| {
-            raw_state.toggle_shelf(Shelf::Snoozed);
+            raw_state.press_shelf(Shelf::Snoozed);
             raw_state.toggle_pin(&first_id);
             raw_state.toggle_panel(Side::Left);
         });
@@ -628,18 +627,8 @@ mod tests {
 
     #[test]
     fn receive_ignores_same_or_older_revisions_and_updates_newer() {
-        let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
         let base_threads: Arc<[Arc<Thread>]> = bench::threads().into();
-        let initial = bench_inbox(2, Arc::clone(&base_threads));
-        let mut vdom = VirtualDom::new_with_props(
-            TestHarness,
-            HarnessProps {
-                initial,
-                handle: Rc::clone(&handle),
-            },
-        );
-        vdom.rebuild(&mut Mutations::default());
-        let state = handle.borrow().expect("state initialized");
+        let (mut vdom, state) = mount(TestHarness, bench_inbox(2, Arc::clone(&base_threads)));
 
         // Same revision or older revision causes zero mutations.
         for rev in [1, 2] {
@@ -662,17 +651,8 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn the_sidebar_marks_only_the_step_on_show() {
-        let handle: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
         let threads = fixture_threads().into_iter().map(Arc::new).collect();
-        let mut vdom = VirtualDom::new_with_props(
-            TestHarness,
-            HarnessProps {
-                initial: bench_inbox(1, threads),
-                handle: Rc::clone(&handle),
-            },
-        );
-        vdom.rebuild_in_place();
-        let state = handle.borrow().expect("state initialized");
+        let (mut vdom, state) = mount(TestHarness, bench_inbox(1, threads));
         let marks = |vdom: &VirtualDom| {
             let html = dioxus::ssr::render(vdom);
             html.matches(r#"aria-current="step""#).count()
@@ -777,21 +757,10 @@ mod tests {
             unrelated_edits = m.edits.len();
         }
 
-        let print = |label: &str, mut samples: Vec<Duration>, edits: usize| {
-            samples.sort_unstable();
-            let count = u32::try_from(samples.len()).expect("fits u32");
-            let total_ms: f64 = samples.iter().map(|d| d.as_secs_f64() * 1000.0).sum();
-            let p50_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
-            let mean_ms = total_ms / f64::from(count);
-            println!("{label}: p50={p50_ms:.4} mean={mean_ms:.4} edits={edits}");
-        };
         println!("BENCHMARK_UI_VDOM_200_THREADS mount_ms={mount_ms:.3} mount_edits={mount_edits}");
-        print("toggle_expand_ms", toggle_times, toggle_edits);
-        print("same_revision_receive_ms", same_rev_times, same_rev_edits);
-        print(
-            "unrelated_thread_update_ms",
-            unrelated_update_times,
-            unrelated_edits,
-        );
+        println!("edits: toggle={toggle_edits} same={same_rev_edits} unrelated={unrelated_edits}");
+        bench::print_stats("toggle_expand_ms", toggle_times);
+        bench::print_stats("same_revision_receive_ms", same_rev_times);
+        bench::print_stats("unrelated_thread_update_ms", unrelated_update_times);
     }
 }

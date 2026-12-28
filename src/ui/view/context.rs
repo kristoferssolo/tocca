@@ -26,7 +26,6 @@ pub enum ContextIcon {
 }
 
 impl ContextIcon {
-    #[must_use]
     pub const fn for_context(context: &Context) -> Self {
         match context {
             Context::Ticket(_) => Self::Ticket,
@@ -41,7 +40,6 @@ impl ContextIcon {
     }
 
     /// The theme color name behind [`Self::app_class`], such as `slack`.
-    #[must_use]
     pub const fn tint(self) -> &'static str {
         match self {
             Self::Ticket => "jira",
@@ -60,7 +58,6 @@ impl ContextIcon {
     /// The text color of the app the context comes from, so rows show their
     /// sources at a glance. Pull requests take GitHub's color for their
     /// state instead: draft, open, merged, or closed.
-    #[must_use]
     pub const fn app_class(self) -> &'static str {
         match self {
             Self::Ticket => "text-jira",
@@ -88,7 +85,6 @@ pub struct RowIcon {
 
 /// One icon per kind of context, in thread order. Several pull requests share
 /// one icon, which is lit when any of them is the user's move.
-#[must_use]
 pub fn row_icons(thread: &Thread) -> Vec<RowIcon> {
     let mut kinds: [Option<Discriminant<Context>>; 4] = [None; 4];
     let mut icons: Vec<RowIcon> = Vec::with_capacity(thread.contexts.len().min(4));
@@ -122,15 +118,13 @@ fn row_icon(context: &ThreadContext, mine: bool) -> RowIcon {
 }
 
 /// A context's status: the one the user set, else [`status`].
-#[must_use]
-pub(super) fn context_status(context: &ThreadContext) -> Cow<'static, str> {
+pub fn context_status(context: &ThreadContext) -> Cow<'static, str> {
     context.manual.map_or_else(
         || status(&context.context),
         |manual| Cow::Borrowed(status_label(manual)),
     )
 }
 
-#[must_use]
 pub const fn status_label(status: ContextStatus) -> &'static str {
     match status {
         ContextStatus::NeedsReply => "Needs reply",
@@ -152,7 +146,6 @@ pub enum QuickDone {
 }
 
 impl QuickDone {
-    #[must_use]
     pub const fn new(manual: Option<ContextStatus>, done: bool) -> Self {
         match manual {
             Some(ContextStatus::Done) => Self::Unmark,
@@ -162,20 +155,17 @@ impl QuickDone {
     }
 
     /// The context is done, so the button shows as active.
-    #[must_use]
     pub const fn active(self) -> bool {
         !matches!(self, Self::Mark)
     }
 
     /// A click changes the status; not when tocca already derives Done.
-    #[must_use]
     pub const fn clickable(self) -> bool {
         !matches!(self, Self::AutoDone)
     }
 
     /// What a click passes to `set_status`: Done, or `None` to hand the
     /// status back to tocca.
-    #[must_use]
     pub const fn sets(self) -> Option<ContextStatus> {
         match self {
             Self::Mark => Some(ContextStatus::Done),
@@ -183,7 +173,6 @@ impl QuickDone {
         }
     }
 
-    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Mark => "Mark done",
@@ -194,7 +183,6 @@ impl QuickDone {
 }
 
 /// The muted status beside a context's name.
-#[must_use]
 pub fn status(context: &Context) -> Cow<'static, str> {
     match context {
         Context::Ticket(ticket) => Cow::Owned(ticket.status.clone()),
@@ -232,13 +220,11 @@ fn pull_request_status(pr: &PullRequest) -> Cow<'static, str> {
 }
 
 /// The one-click fix offered for `context`, if any.
-#[must_use]
 pub fn context_action<'a>(context: &Context, actions: &'a [Action]) -> Option<&'a Action> {
     actions.iter().find(|action| acts_on(action, context))
 }
 
 /// What finishes `context` while it is the user's draft, its stack first.
-#[must_use]
 pub fn ready_actions(thread: &Thread, context: &Context) -> Vec<Action> {
     thread
         .ready
@@ -264,7 +250,6 @@ fn acts_on(action: &Action, context: &Context) -> bool {
 }
 
 /// The button text of a one-click fix.
-#[must_use]
 pub fn action_label(action: &Action) -> String {
     match action {
         Action::TransitionTicket { to_status, .. } => format!("Move to {to_status}"),
@@ -298,7 +283,6 @@ pub fn action_label(action: &Action) -> String {
 
 /// The short key beside a work item's title: its ticket key, else the number
 /// of its first pull request.
-#[must_use]
 pub fn key(thread: &Thread) -> Option<Cow<'_, str>> {
     let contexts = || thread.contexts.iter().map(|context| &context.context);
     contexts()
@@ -319,7 +303,6 @@ pub fn key(thread: &Thread) -> Option<Cow<'_, str>> {
 }
 
 /// `acme/ledger-api` becomes `ledger-api`.
-#[must_use]
 pub fn repo_name(repo: &str) -> &str {
     repo.rsplit('/').next().unwrap_or(repo)
 }
@@ -332,7 +315,6 @@ pub(super) fn channel_label(slack: &SlackThread) -> String {
 }
 
 /// Where a context lives, for the line above its conversation.
-#[must_use]
 pub fn place(context: &Context) -> String {
     match context {
         Context::Ticket(ticket) if ticket.unavailable.is_some() => ticket.key.to_string(),
@@ -350,7 +332,6 @@ pub fn place(context: &Context) -> String {
 }
 
 /// The address that opens a context where it lives. Notes live only here.
-#[must_use]
 pub fn context_url(context: &Context) -> Option<&str> {
     match context {
         Context::Ticket(ticket) => Some(&ticket.url),

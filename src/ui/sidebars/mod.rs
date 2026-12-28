@@ -20,6 +20,18 @@ use crate::ui::{
 };
 use dioxus::prelude::*;
 
+/// The dot before the title of something unread, which a screen reader reads
+/// out
+#[component]
+pub fn UnreadMark(unread: bool) -> Element {
+    rsx! {
+        if unread {
+            span { class: "new-dot", "aria-hidden": "true" }
+            span { class: "sr-only", "Unread: " }
+        }
+    }
+}
+
 impl Side {
     const fn panel_id(self) -> &'static str {
         match self {

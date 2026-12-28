@@ -3,11 +3,11 @@ mod reconcile;
 
 use crate::{
     domain::{
-        Context, ContextMark, Mark, Placement, ReadState, Thread, ThreadId, ThreadState, TicketKey,
-        Wait,
+        Context, ContextMark, Mark, Placement, ReadState, Source, Thread, ThreadId, ThreadState,
+        TicketKey, Wait,
     },
-    engine::{Input, WorkflowConfig, build_threads_from_slices},
-    store::{Source, Store, SyncState},
+    engine::{Input, WorkflowConfig, build_threads},
+    store::{Store, SyncState},
     sync::{error::Result, source::PullRequestRef},
 };
 use jiff::Timestamp;
@@ -30,39 +30,18 @@ pub struct InboxSnapshot {
     pub sync_states: HashMap<Source, SyncState>,
 }
 
-/// Cheap subscription handle that yields new [`InboxSnapshot`] revisions
-///
-/// Backed by [`tokio::sync::watch`], so slow consumers never lag or queue
-/// stale snapshots and reads clone only an [`Arc`].
-#[derive(Debug)]
-pub struct InboxSubscription {
-    rx: watch::Receiver<Arc<InboxSnapshot>>,
-}
-
-impl InboxSubscription {
-    pub(super) const fn new(rx: watch::Receiver<Arc<InboxSnapshot>>) -> Self {
-        Self { rx }
-    }
-
-    /// Read the latest snapshot without waiting, marking it as seen
-    #[must_use]
-    pub fn current(&mut self) -> Arc<InboxSnapshot> {
-        Arc::clone(&self.rx.borrow_and_update())
-    }
-
-    /// Wait until a newer snapshot revision is published and return it
-    ///
-    /// Returns `None` once the owning [`crate::sync::SyncService`] is dropped.
-    pub async fn next_change(&mut self) -> Option<Arc<InboxSnapshot>> {
-        self.rx.changed().await.ok()?;
-        Some(Arc::clone(&self.rx.borrow_and_update()))
-    }
-
-    /// Report whether a newer snapshot is ready to be read
-    #[must_use]
-    pub fn has_changed(&self) -> bool {
-        self.rx.has_changed().unwrap_or(false)
-    }
+/// The earliest time a snooze ends or a wait's reminder falls due
+pub(super) fn earliest_expiry<'a>(
+    threads: impl IntoIterator<Item = &'a Thread>,
+) -> Option<Timestamp> {
+    threads
+        .into_iter()
+        .filter_map(|thread| match thread.state {
+            ThreadState::Snoozed { until } => Some(until),
+            ThreadState::Waiting => thread.waiting.and_then(|waiting| waiting.remind_at),
+            ThreadState::Inbox | ThreadState::Todo | ThreadState::Settled { .. } => None,
+        })
+        .min()
 }
 
 #[derive(Debug, Clone)]
@@ -205,7 +184,6 @@ impl CachedInputs {
             .map(String::as_str)
             .collect::<Vec<_>>();
         let input = Input {
-            contexts: &[],
             marks: &self.marks,
             waits: &self.waits,
             context_marks: &self.context_marks,
@@ -217,7 +195,7 @@ impl CachedInputs {
             placements: &self.placements,
             reads: &self.reads,
         };
-        build_threads_from_slices(
+        build_threads(
             &input,
             &[&self.jira, &self.github, &self.slack, &self.notes],
             now,
@@ -242,18 +220,7 @@ impl CachedInputs {
 
     fn record_expiry(&mut self, threads: &[Thread], now: Timestamp) {
         self.last_built_at = now;
-        let mut earliest: Option<Timestamp> = None;
-        for thread in threads {
-            let candidate = match thread.state {
-                ThreadState::Snoozed { until } => Some(until),
-                ThreadState::Waiting => thread.waiting.and_then(|waiting| waiting.remind_at),
-                _ => None,
-            };
-            if let Some(at) = candidate {
-                earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
-            }
-        }
-        self.next_expiry = earliest;
+        self.next_expiry = earliest_expiry(threads);
     }
 
     /// Moves each wait whose item is present in `threads` without it, which
@@ -281,7 +248,7 @@ impl CachedInputs {
         watch_tx: &watch::Sender<Arc<InboxSnapshot>>,
     ) -> Arc<InboxSnapshot> {
         let previous = Arc::clone(&watch_tx.borrow());
-        if !self.dirty_threads && self.snooze_state_unchanged(&previous.threads, now) {
+        if !self.dirty_threads && self.snooze_state_unchanged(now) {
             if previous.sync_states == self.sync_states {
                 return previous;
             }
@@ -344,33 +311,10 @@ impl CachedInputs {
         next
     }
 
-    /// Whether no snooze ended and no wait reminder fell due since
-    /// `previous` was built
-    fn snooze_state_unchanged(&self, previous: &[Arc<Thread>], now: Timestamp) -> bool {
-        if now >= self.last_built_at {
-            return self.next_expiry.is_none_or(|at| now < at);
-        }
-        let any_snooze = self
-            .marks
-            .values()
-            .any(|mark| matches!(mark, Mark::Snoozed { .. }));
-        let any_reminder = self.waits.values().any(|wait| wait.remind_at.is_some());
-        if !any_snooze && !any_reminder {
-            return true;
-        }
-        previous.iter().all(|thread| {
-            let reminder_due = thread.state == ThreadState::Waiting
-                && thread
-                    .waiting
-                    .and_then(|waiting| waiting.remind_at)
-                    .is_some_and(|remind_at| remind_at <= now);
-            !reminder_due
-                && match (thread.state, self.marks.get(&thread.id)) {
-                    (ThreadState::Snoozed { until }, _) => until > now,
-                    (_, Some(Mark::Snoozed { until })) => *until <= now,
-                    _ => true,
-                }
-        })
+    /// Whether no snooze ended and no wait reminder fell due since the last
+    /// build. A clock that moved backwards counts as a change.
+    fn snooze_state_unchanged(&self, now: Timestamp) -> bool {
+        now >= self.last_built_at && self.next_expiry.is_none_or(|at| now < at)
     }
 
     /// Return true when cached contexts for `source` already equal `incoming`
@@ -412,7 +356,8 @@ impl CachedInputs {
                         self.dirty_threads = true;
                     }
                     for pr in shared_prs {
-                        self.shared_for_review.insert(pr.to_thread_id());
+                        self.shared_for_review
+                            .insert(ThreadId::for_shared_pull_request(&pr.repo, pr.number));
                     }
                     self.sync_states.insert(
                         source,

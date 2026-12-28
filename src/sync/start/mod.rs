@@ -8,10 +8,10 @@ mod moves;
 pub(super) use crate::sync::start::moves::{FetchedMoves, TicketMoves};
 use crate::{
     domain::{
-        Context, ContextMark, ContextStatus, Thread, ThreadContext, ThreadId, TicketKey, Turn,
+        Context, ContextMark, ContextStatus, Source, Thread, ThreadContext, ThreadId, TicketKey,
+        Turn,
     },
     engine::{asks, incoming_at},
-    store::Source,
     sync::{
         SyncService,
         error::{Result, SyncError},
@@ -20,10 +20,7 @@ use crate::{
     },
 };
 use jiff::Timestamp;
-use std::{
-    collections::HashMap,
-    sync::{Arc, MutexGuard, PoisonError},
-};
+use std::{collections::HashMap, sync::Arc};
 
 impl SyncService {
     /// Sets the status of the context with `context_key` by hand, or with
@@ -44,7 +41,7 @@ impl SyncService {
             .threads
             .iter()
             .flat_map(|thread| &thread.contexts)
-            .find(|context| context.context.has_key(context_key))
+            .find(|context| context.context.key() == context_key)
         else {
             return Err(SyncError::UnknownContext(context_key.to_owned()));
         };
@@ -57,7 +54,10 @@ impl SyncService {
             }));
         };
         let auto = if context.manual.is_some() {
-            self.stored_auto(context_key).unwrap_or(context.turn)
+            self.inner
+                .lock_state()
+                .context_mark(context_key)
+                .map_or(context.turn, |mark| mark.auto)
         } else {
             context.turn
         };
@@ -88,7 +88,7 @@ impl SyncService {
         let thread = self.current_thread(thread_id)?;
         let to_start = tickets_to_start(&thread);
         if !to_start.is_empty() {
-            let to_status = self.inner.rebuild_config.workflow.start_status.clone();
+            let to_status = self.inner.rebuild_config.workflow.start.clone();
             for key in &to_start {
                 self.transition(key, &to_status).await?;
                 self.inner.mutate_and_rebuild(|inputs| {
@@ -102,7 +102,7 @@ impl SyncService {
             let marks = self.take_up_marks(&thread.contexts);
             self.save_take_up(marks).await?;
         }
-        if !to_start.is_empty() && self.inner.sources.contains_key(&Source::Jira) {
+        if !to_start.is_empty() {
             // The move already succeeded; a failed fetch shows in the sync status
             self.inner.refresh_selected(&[Source::Jira]).await?;
         }
@@ -118,23 +118,12 @@ impl SyncService {
     /// up, so one that came later still asks. A failed save keeps the moves
     /// for the next refresh.
     pub(super) async fn follow_ticket_moves(&self) -> Result<Option<Arc<InboxSnapshot>>> {
-        if !self
-            .inner
-            .ticket_moves
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .has_seen()
-        {
+        if !self.inner.ticket_moves().has_seen() {
             return Ok(None);
         }
         let _transitions = self.inner.automatic_lock.lock().await;
         let _mutation = self.inner.mutation_lock.lock().await;
-        let seen = self
-            .inner
-            .ticket_moves
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take_seen();
+        let seen = self.inner.ticket_moves().take_seen();
         let current = self.snapshot();
         let asks = current.threads.iter().flat_map(|thread| {
             let seen_at = thread
@@ -156,11 +145,7 @@ impl SyncService {
         let handed_back = self.taken_up_before_return(&current.threads, &seen);
         let followed = self.save_followed_moves(marks, &handed_back).await;
         if followed.is_err() {
-            self.inner
-                .ticket_moves
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .restore(seen);
+            self.inner.ticket_moves().restore(seen);
         }
         followed
     }
@@ -179,11 +164,7 @@ impl SyncService {
         {
             return Vec::new();
         }
-        let state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let state = self.inner.lock_state();
         if !state.has_context_marks() {
             return Vec::new();
         }
@@ -267,22 +248,14 @@ impl SyncService {
     /// turn they were set over does not revive them. Returns the snapshot
     /// when any were forgotten.
     pub(super) async fn prune_context_marks(&self) -> Result<Option<Arc<InboxSnapshot>>> {
-        if !self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .has_context_marks()
-        {
+        if !self.inner.lock_state().has_context_marks() {
             return Ok(None);
         }
         let _mutation = self.inner.mutation_lock.lock().await;
         let current = self.snapshot();
         let lapsed = self
             .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_state()
             .lapsed_context_marks(&current.threads);
         if lapsed.is_empty() {
             return Ok(None);
@@ -295,22 +268,13 @@ impl SyncService {
         })))
     }
 
-    fn current_thread(&self, thread_id: &ThreadId) -> Result<Arc<Thread>> {
+    pub(super) fn current_thread(&self, thread_id: &ThreadId) -> Result<Arc<Thread>> {
         self.snapshot()
             .threads
             .iter()
             .find(|thread| thread.id == *thread_id)
             .cloned()
             .ok_or_else(|| SyncError::UnknownThread(thread_id.clone()))
-    }
-
-    fn stored_auto(&self, context_key: &str) -> Option<Turn> {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .context_mark(context_key)
-            .map(|mark| mark.auto)
     }
 
     /// A mark set now. It dates from the latest message in the context when
@@ -330,32 +294,24 @@ impl SyncService {
         let transitioner = self
             .inner
             .ticket_transitioner
-            .as_ref()
-            .map(Arc::clone)
+            .as_deref()
             .ok_or(SyncError::SourceNotConfigured(Source::Jira))?;
         // Recorded first, as a poll may fetch the moved ticket before it returns
-        self.ticket_moves().begin(key.clone());
+        self.inner.ticket_moves().begin(key.clone());
         match self
-            .call_jira(transitioner.transition_ticket(key, to_status))
+            .call_source(Source::Jira, transitioner.transition_ticket(key, to_status))
             .await
         {
             Ok(()) => {
                 let finished_at = (self.inner.clock)();
-                self.ticket_moves().finish(key, finished_at);
+                self.inner.ticket_moves().finish(key, finished_at);
                 Ok(())
             }
             Err(error) => {
-                self.ticket_moves().abandon(key);
+                self.inner.ticket_moves().abandon(key);
                 Err(error)
             }
         }
-    }
-
-    fn ticket_moves(&self) -> MutexGuard<'_, TicketMoves> {
-        self.inner
-            .ticket_moves
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -369,8 +325,8 @@ mod tests {
         fixtures::builders,
         store::Store,
         sync::{
-            ContextSource, SourceError, SourceFetch, TicketTransitioner,
-            tests::{open_store, ts},
+            ContextSource, SourceError, SourceFetch, SourceFuture, TicketTransitioner,
+            tests::{FakeSource, open_store, ts},
         },
     };
     use claims::{assert_err, assert_matches, assert_ok, assert_some};
@@ -433,45 +389,28 @@ mod tests {
             Source::Jira
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             let status = self.status.lock().expect("lock").clone();
             let mut context = ticket(&status, self.at);
             if let Context::Ticket(ticket) = &mut context {
                 ticket.not_mine = self.not_mine;
             }
-            ready(Ok(SourceFetch::contexts(vec![context])))
+            Box::pin(ready(Ok(SourceFetch::contexts(vec![context]))))
         }
     }
 
     impl TicketTransitioner for FakeJira {
-        fn transition_ticket(
-            &self,
-            _key: &TicketKey,
-            to_status: &str,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
+        fn transition_ticket<'a>(
+            &'a self,
+            _key: &'a TicketKey,
+            to_status: &'a str,
+        ) -> SourceFuture<'a, ()> {
             if self.refuse.load(Ordering::SeqCst) {
-                return ready(Err(SourceError::new("no transition to In Progress")));
+                return Box::pin(ready(Err(SourceError::new("no transition to In Progress"))));
             }
             self.transitions.fetch_add(1, Ordering::SeqCst);
             to_status.clone_into(&mut self.status.lock().expect("lock"));
-            ready(Ok(()))
-        }
-    }
-
-    /// Slack whose threads a test can change between fetches
-    struct FakeSlack {
-        contexts: Arc<Mutex<Vec<Context>>>,
-    }
-
-    impl ContextSource for FakeSlack {
-        fn source(&self) -> Source {
-            Source::Slack
-        }
-
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
-            ready(Ok(SourceFetch::contexts(
-                self.contexts.lock().expect("lock").clone(),
-            )))
+            Box::pin(ready(Ok(())))
         }
     }
 
@@ -481,7 +420,7 @@ mod tests {
         service: SyncService,
         transitions: Arc<AtomicUsize>,
         refuse: Arc<AtomicBool>,
-        slack: Arc<Mutex<Vec<Context>>>,
+        slack: FakeSource,
         jira_status: Arc<Mutex<String>>,
     }
 
@@ -530,7 +469,7 @@ mod tests {
         );
         let transitions = Arc::new(AtomicUsize::new(0));
         let refuse = Arc::new(AtomicBool::new(false));
-        let slack = Arc::new(Mutex::new(vec![slack_context]));
+        let slack = FakeSource::new(Source::Slack, vec![slack_context]);
         let jira_status = Arc::new(Mutex::new(status.to_owned()));
         let service = assert_ok!(
             SyncService::builder(store.clone())
@@ -543,9 +482,7 @@ mod tests {
                     refuse: Arc::clone(&refuse),
                     at: earlier,
                 })
-                .with_source(FakeSlack {
-                    contexts: Arc::clone(&slack),
-                })
+                .with_source(slack.clone())
                 .build()
                 .await
         );
@@ -587,14 +524,7 @@ mod tests {
     fn thread_of(contexts: impl IntoIterator<Item = Context>) -> Thread {
         let contexts = contexts
             .into_iter()
-            .map(|context| ThreadContext {
-                context,
-                turn: Turn::New,
-                manual: None,
-                ask: None,
-                placed: None,
-                unread: None,
-            })
+            .map(|context| ThreadContext::new(context, Turn::New))
             .collect();
         builders::thread(
             ThreadId::for_ticket(&key()),
@@ -661,7 +591,7 @@ mod tests {
         let thread = only_thread(&setup.service.snapshot());
         assert_eq!(thread.state, ThreadState::Todo);
         assert_eq!(statuses(&thread), [(Turn::New, None), (Turn::New, None)]);
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
 
         setup.refuse.store(false, Ordering::SeqCst);
         let thread = only_thread(&assert_ok!(setup.service.start(&id).await));
@@ -695,7 +625,7 @@ mod tests {
         );
 
         "In Progress".clone_into(&mut setup.jira_status.lock().expect("lock"));
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(setup.transitions.load(Ordering::SeqCst), 0);
         assert_eq!(thread.state, ThreadState::Inbox);
@@ -703,13 +633,13 @@ mod tests {
             slack_status(&thread),
             (Turn::Mine, Some(ContextStatus::NeedsReply), false)
         );
-        let marks = assert_ok!(setup.store.load_context_marks().await);
+        let marks = setup.store.saved().await.context_marks;
         assert_eq!(marks.len(), 1);
 
         // The next refresh sees no move and marks nothing again
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         assert_eq!(statuses(&only_thread(&report.snapshot)), statuses(&thread));
-        assert_eq!(assert_ok!(setup.store.load_context_marks().await), marks);
+        assert_eq!(setup.store.saved().await.context_marks, marks);
     }
 
     #[tokio::test]
@@ -717,20 +647,20 @@ mod tests {
         let asked_at = ts("2026-12-14T09:30:00Z");
         let setup = setup("To Do", slack(&[(false, asked_at)])).await;
         "In Progress".clone_into(&mut setup.jira_status.lock().expect("lock"));
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         assert_eq!(
             slack_status(&only_thread(&report.snapshot)),
             (Turn::Mine, Some(ContextStatus::NeedsReply), false)
         );
 
-        *setup.slack.lock().expect("lock") = vec![slack(&[
+        setup.slack.set(vec![slack(&[
             (false, asked_at),
             (false, ts("2026-12-14T10:30:00Z")),
-        ])];
-        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        ])]);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Slack]).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(slack_status(&thread), (Turn::New, None, true));
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
     }
 
     #[tokio::test]
@@ -741,16 +671,16 @@ mod tests {
         // A refresh after an action sees the move but leaves it to the next one
         assert_ok!(setup.service.inner.refresh_selected(&[Source::Jira]).await);
 
-        *setup.slack.lock().expect("lock") = vec![slack(&[
+        setup.slack.set(vec![slack(&[
             (false, asked_at),
             (false, ts("2026-12-14T10:30:00Z")),
-        ])];
-        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        ])]);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Slack]).await);
         assert_eq!(
             slack_status(&only_thread(&report.snapshot)),
             (Turn::New, None, true)
         );
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
     }
 
     #[tokio::test]
@@ -762,20 +692,20 @@ mod tests {
             to_status: "QA".to_owned(),
         };
         assert_ok!(setup.service.perform_action(&action).await);
-        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Slack]).await);
         assert_eq!(
             slack_status(&only_thread(&report.snapshot)),
             (Turn::New, None, true)
         );
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
 
         // After Start, only its own marks hold and a new ask still asks
         assert_ok!(setup.service.start(&ThreadId::for_ticket(&key())).await);
-        *setup.slack.lock().expect("lock") = vec![slack(&[
+        setup.slack.set(vec![slack(&[
             (false, asked_at),
             (false, ts("2026-12-14T10:30:00Z")),
-        ])];
-        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        ])]);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Slack]).await);
         assert_eq!(
             slack_status(&only_thread(&report.snapshot)),
             (Turn::New, None, true)
@@ -792,17 +722,17 @@ mod tests {
             assert_ok!(setup.service.start(&ThreadId::for_ticket(&key())).await);
         } else {
             "In Progress".clone_into(&mut setup.jira_status.lock().expect("lock"));
-            assert_ok!(setup.service.refresh_source(Source::Jira).await);
+            assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         }
         let started = only_thread(&setup.service.snapshot());
         assert_eq!(started.state, ThreadState::Inbox);
 
         "To Do".clone_into(&mut setup.jira_status.lock().expect("lock"));
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(slack_status(&thread), (Turn::New, None, true));
         assert_eq!(thread.state, ThreadState::Todo);
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
     }
 
     #[tokio::test]
@@ -818,7 +748,7 @@ mod tests {
         );
 
         "To Do".clone_into(&mut setup.jira_status.lock().expect("lock"));
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         assert_eq!(
             slack_status(&only_thread(&report.snapshot)),
             (Turn::Theirs, Some(ContextStatus::Waiting), false)
@@ -906,10 +836,10 @@ mod tests {
     ) {
         let asked = slack(&[(false, ts("2026-12-14T09:30:00Z"))]);
         let setup = setup_with(cached, "In Progress", not_mine, asked).await;
-        let report = assert_ok!(setup.service.refresh_source(Source::Jira).await);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Jira]).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(slack_status(&thread), (Turn::New, None, true));
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
     }
 
     #[tokio::test]
@@ -938,14 +868,14 @@ mod tests {
         );
 
         // A reply addressed to the user ends the status and the mark is forgotten
-        *setup.slack.lock().expect("lock") = vec![slack(&[
+        setup.slack.set(vec![slack(&[
             (true, posted_at),
             (false, ts("2026-12-14T09:45:00Z")),
-        ])];
-        let report = assert_ok!(setup.service.refresh_source(Source::Slack).await);
+        ])]);
+        let report = assert_ok!(setup.service.refresh_sources(&[Source::Slack]).await);
         let thread = only_thread(&report.snapshot);
         assert_eq!(statuses(&thread).last().copied(), Some((Turn::New, None)));
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
     }
 
     #[tokio::test]
@@ -963,7 +893,7 @@ mod tests {
             setup.service.set_context_status(&context_key, None).await
         ));
         assert_eq!(statuses(&thread).last().copied(), Some((Turn::Done, None)));
-        assert!(assert_ok!(setup.store.load_context_marks().await).is_empty());
+        assert!(setup.store.saved().await.context_marks.is_empty());
 
         let error = assert_err!(
             setup
@@ -1029,9 +959,7 @@ mod tests {
             SyncService::builder(store)
                 .jira_projects(["OPS"])
                 .with_clock(move || now)
-                .with_source(FakeSlack {
-                    contexts: Arc::new(Mutex::new(split.clone())),
-                })
+                .with_source(FakeSource::new(Source::Slack, split.clone()))
                 .build()
         };
         let service = assert_ok!(build(store.clone()).await);
@@ -1080,10 +1008,10 @@ mod tests {
             ),
         ];
         for _ in 0..2 {
-            let report = assert_ok!(service.refresh_source(Source::Slack).await);
+            let report = assert_ok!(service.refresh_sources(&[Source::Slack]).await);
             assert_eq!(statuses(&report.snapshot), expected);
         }
-        let marks = assert_ok!(store.load_context_marks().await);
+        let marks = store.saved().await.context_marks;
         let keys = marks.keys().collect::<Vec<_>>();
         assert_eq!(
             keys,

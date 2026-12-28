@@ -16,14 +16,13 @@
 mod files;
 
 use crate::mrkdwn::{is_rule, join_lines, push_escaped, table_row, table_rule};
-pub use crate::sources::jira::adf::files::{Files, needs_media_ids_for_names};
+pub use crate::sources::jira::adf::files::{Files, needs_media_ids};
 use jiff::Timestamp;
 use serde_json::Value;
-use std::{borrow::Cow, fmt::Write, slice};
+use std::{fmt::Write, slice};
 
 /// The document `doc` as mrkdwn, with an empty line between blocks. Media
 /// refers to the attachments in `files`.
-#[must_use]
 pub fn to_mrkdwn(doc: &Value, files: &Files) -> String {
     let mut lines = Vec::new();
     blocks(children(doc), files, &mut lines);
@@ -131,19 +130,8 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
             "rule" => {}
             "mediaSingle" | "mediaGroup" => {
                 for child in children(node) {
-                    let mut line = String::new();
-                    if kind(child) == "media" {
-                        push_media(child, files, &mut line);
-                    } else {
-                        push_inline(children(child), files, &mut line);
-                    }
-                    out.push(line);
+                    out.push(inline(slice::from_ref(child), files));
                 }
-            }
-            "media" => {
-                let mut line = String::new();
-                push_media(node, files, &mut line);
-                out.push(line);
             }
             _ if node.get("content").is_some() => {
                 blocks(children(node), files, out);
@@ -179,13 +167,11 @@ fn list(node: &Value, depth: usize, files: &Files, out: &mut Vec<String>) {
             list(item, depth.saturating_add(1), files, out);
             continue;
         }
-        let marker: Cow<'static, str> = match kind(item) {
-            "taskItem" | "blockTaskItem" if attr(item, "state") == Some("DONE") => {
-                Cow::Borrowed("• ☑")
-            }
-            "taskItem" | "blockTaskItem" => Cow::Borrowed("• ☐"),
-            _ if ordered => Cow::Owned(format!("{number}.")),
-            _ => Cow::Borrowed("•"),
+        let marker = match kind(item) {
+            "taskItem" | "blockTaskItem" if attr(item, "state") == Some("DONE") => "• ☑".to_owned(),
+            "taskItem" | "blockTaskItem" => "• ☐".to_owned(),
+            _ if ordered => format!("{number}."),
+            _ => "•".to_owned(),
         };
         // These hold text directly, where other items hold blocks.
         let holds_text = matches!(kind(item), "taskItem" | "decisionItem");
@@ -261,7 +247,7 @@ fn push_inline_node(node: &Value, files: &Files, out: &mut String) {
                 let _ = write!(out, "{}", at.strftime("%Y-%m-%d"));
             }
         }
-        "mediaInline" => push_media(node, files, out),
+        "media" | "mediaInline" => push_media(node, files, out),
         _ => push_inline(children(node), files, out),
     }
 }
@@ -295,78 +281,37 @@ fn push_marked(node: &Value, out: &mut String) {
         .get("marks")
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
-    if marks.is_empty() {
+    let text = raw.trim();
+    let Some((lead, trail)) = raw.split_once(text).filter(|_| !text.is_empty()) else {
         push_escaped(out, raw);
         return;
-    }
-
-    let mut code = false;
-    let mut strike = false;
-    let mut em = false;
-    let mut strong = false;
-    let mut href: Option<&str> = None;
-    for mark in marks {
-        match kind(mark) {
-            "code" => code = true,
-            "strike" => strike = true,
-            "em" => em = true,
-            "strong" => strong = true,
-            "link" if href.is_none() => href = attr(mark, "href"),
-            _ => {}
-        }
-    }
-    if !code && !strike && !em && !strong && href.is_none() {
-        push_escaped(out, raw);
-        return;
-    }
-
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        push_escaped(out, raw);
-        return;
-    }
-    let lead_len = raw.len().saturating_sub(raw.trim_start().len());
-    let (lead, rest) = raw.split_at_checked(lead_len).unwrap_or(("", raw));
-    let trail = rest.get(trimmed.len()..).unwrap_or_default();
+    };
+    let has = |name| marks.iter().any(|mark| kind(mark) == name);
+    let href = marks
+        .iter()
+        .filter(|mark| kind(mark) == "link")
+        .find_map(|mark| attr(mark, "href"));
+    let code = if has("code") { "`" } else { "" };
+    let styles = [("strong", '*'), ("em", '_'), ("strike", '~')]
+        .into_iter()
+        .filter(|(name, _)| code.is_empty() && has(name))
+        .map(|(_, marker)| marker)
+        .collect::<String>();
 
     out.push_str(lead);
-    if !code {
-        if strong {
-            out.push('*');
-        }
-        if em {
-            out.push('_');
-        }
-        if strike {
-            out.push('~');
-        }
-    }
+    out.push_str(&styles);
     if let Some(href) = href {
         out.push('<');
         push_escaped(out, href);
         out.push('|');
     }
-    if code {
-        out.push('`');
-        push_escaped(out, trimmed);
-        out.push('`');
-    } else {
-        push_escaped(out, trimmed);
-    }
+    out.push_str(code);
+    push_escaped(out, text);
+    out.push_str(code);
     if href.is_some() {
         out.push('>');
     }
-    if !code {
-        if strike {
-            out.push('~');
-        }
-        if em {
-            out.push('_');
-        }
-        if strong {
-            out.push('*');
-        }
-    }
+    out.extend(styles.chars().rev());
     out.push_str(trail);
 }
 
@@ -531,6 +476,15 @@ mod tests {
         marked_text("x", json!([{ "type": "code" }, { "type": "strong" }])),
         "`x`"
     )]
+    #[case::code_in_a_styled_link(
+        marked_text("x", json!([
+            { "type": "link", "attrs": { "href": "https://example.test/a" } },
+            { "type": "code" },
+            { "type": "em" },
+        ])),
+        "<https://example.test/a|`x`>"
+    )]
+    #[case::only_spaces(marked_text("  ", json!([{ "type": "strong" }])), "  ")]
     #[case::hard_break(json!({ "type": "hardBreak" }), "\n")]
     #[case::smart_link(json!({ "type": "inlineCard", "attrs": { "url": "https://example.test/a" } }), "<https://example.test/a>")]
     #[case::date(json!({ "type": "date", "attrs": { "timestamp": "1796860800000" } }), "2026-12-10")]
@@ -699,7 +653,6 @@ mod tests {
 
     #[rstest]
     #[case::named_by_alt(json!({ "type": "file", "id": "m", "alt": "api.json" }), false)]
-    #[case::known_media_id(json!({ "type": "file", "id": "media-json" }), false)]
     #[case::inline_without_alt(json!({ "type": "file", "id": "m" }), true)]
     #[case::alt_names_no_attachment(json!({ "type": "file", "id": "m", "alt": "x.png" }), true)]
     #[case::alt_names_two_attachments(json!({ "type": "file", "id": "m", "alt": "shot.png" }), true)]
@@ -711,7 +664,8 @@ mod tests {
         let comment = doc(json!([paragraph(json!([
             { "type": "mediaInline", "attrs": attrs },
         ]))]));
-        assert_eq!(files().needs_media_ids(&comment), expected);
+        let filenames = ["shot.png", "api.json", "shot.png"];
+        assert_eq!(needs_media_ids(&comment, &filenames), expected);
     }
 
     #[rstest]

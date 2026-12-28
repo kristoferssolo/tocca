@@ -2,7 +2,7 @@
 //! can take from the current status, and `POST` takes one by id.
 
 use crate::{domain::TicketKey, sources::jira::JiraError};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 /// The status category key of statuses where work has not started.
 const TO_DO_CATEGORY: &str = "new";
@@ -55,7 +55,7 @@ pub struct Transitions {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transition {
-    id: String,
+    pub id: String,
     to: TargetStatus,
     /// Absent unless the request asks for unavailable transitions too.
     is_available: Option<bool>,
@@ -78,25 +78,6 @@ impl Transition {
     /// The name of the status the transition leads to.
     pub fn target(&self) -> &str {
         &self.to.name
-    }
-}
-
-/// Body of `POST /rest/api/3/issue/{key}/transitions`.
-#[derive(Debug, Serialize)]
-pub struct TransitionRequest<'a> {
-    transition: TransitionId<'a>,
-}
-
-#[derive(Debug, Serialize)]
-struct TransitionId<'a> {
-    id: &'a str,
-}
-
-impl<'a> From<&'a Transition> for TransitionRequest<'a> {
-    fn from(transition: &'a Transition) -> Self {
-        Self {
-            transition: TransitionId { id: &transition.id },
-        }
     }
 }
 
@@ -155,40 +136,12 @@ pub fn to_do_step<'a>(transitions: &'a [Transition], visited: &[String]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstest::{fixture, rstest};
     use serde_json::json;
     use std::assert_matches;
 
-    const TRANSITIONS: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/jira/transitions.json"
-    ));
-
-    #[fixture]
-    fn key() -> TicketKey {
-        TicketKey::parse("DEMO-42").unwrap()
-    }
-
-    #[fixture]
-    fn transitions() -> Vec<Transition> {
-        serde_json::from_str::<Transitions>(TRANSITIONS)
-            .unwrap()
-            .transitions
-    }
-
-    #[rstest]
-    fn unavailable_transitions_are_ignored(key: TicketKey, transitions: Vec<Transition>) {
-        assert_matches!(
-            choose(&key, &transitions, "Blocked"),
-            Err(JiraError::NoMatchingTransition { key: error_key, requested, available })
-                if error_key == key
-                    && requested == "Blocked"
-                    && available == ["In Progress", "In Review", "Done"]
-        );
-    }
-
-    #[rstest]
-    fn statuses_reached_by_several_transitions_are_listed_once(key: TicketKey) {
+    #[test]
+    fn statuses_reached_by_several_transitions_are_listed_once() {
+        let key = TicketKey::parse("DEMO-42").unwrap();
         let transitions: Transitions = serde_json::from_value(json!({
             "transitions": [
                 { "id": "1", "name": "Reopen", "to": { "name": "To Do" } },

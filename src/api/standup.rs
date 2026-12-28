@@ -20,7 +20,6 @@ pub enum StandupDraft {
 
 impl StandupDraft {
     /// The draft as plain text for the clipboard
-    #[must_use]
     pub fn text(&self) -> String {
         match self {
             Self::Items {
@@ -98,10 +97,6 @@ pub struct StandupPlan {
 }
 
 /// What the next standup covers, and the one already saved for it, if any
-///
-/// # Errors
-///
-/// Fails when the app is not set up or the standups cannot be read.
 #[get("/api/standup/plan")]
 pub async fn standup_plan() -> Result<StandupPlan, ServerFnError> {
     backend::shared()
@@ -112,11 +107,6 @@ pub async fn standup_plan() -> Result<StandupPlan, ServerFnError> {
 }
 
 /// Drafts a standup update for `period` from the inbox with the configured CLI
-///
-/// # Errors
-///
-/// Fails when the app is not set up, the period is empty, or the CLI does not
-/// return a reply.
 #[post("/api/standup")]
 pub async fn draft_standup(period: StandupPeriod) -> Result<DraftedStandup, ServerFnError> {
     backend::shared()
@@ -127,10 +117,6 @@ pub async fn draft_standup(period: StandupPeriod) -> Result<DraftedStandup, Serv
 }
 
 /// Saves `text` as the standup drafted as `id`, keeping the ones saved before
-///
-/// # Errors
-///
-/// Fails when the text is blank or the standup cannot be saved.
 #[post("/api/standup/save")]
 pub async fn save_standup(id: StandupId, text: String) -> Result<SavedStandup, ServerFnError> {
     backend::shared()

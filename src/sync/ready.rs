@@ -1,42 +1,39 @@
 //! Marks the user's drafts ready for review and shares them in one step.
 
 use crate::{
-    domain::ReviewerChange,
-    store::Source,
+    domain::{ReviewerChange, Source},
     sync::{
-        ActionOutcome, SyncService,
+        SyncService,
         error::{Result, SyncError},
         reviewers::AskAgain,
-        source::ErasedDraftFinisher,
+        source::PullRequestEditor,
+        state::InboxSnapshot,
     },
 };
+use std::sync::Arc;
 
 impl SyncService {
     /// Marks the drafts among pull requests `numbers` of `repo` ready for
     /// review, bottom first, applies `reviewers` to each, then posts all of
     /// them for review if `share`.
     ///
-    /// Nobody is asked and nothing is posted unless every one is ready. Those marked before a
-    /// failure stay ready, and the refresh that follows either way offers
-    /// what is left to do.
+    /// Nobody is asked and nothing is posted unless every one is ready. Those
+    /// marked before a failure stay ready, and the refresh that follows either
+    /// way offers what is left to do.
     pub(super) async fn finish_drafts(
         &self,
         repo: &str,
         numbers: &[u64],
         share: bool,
         reviewers: &ReviewerChange,
-    ) -> Result<ActionOutcome> {
+    ) -> Result<Arc<InboxSnapshot>> {
         // Marking a draft ready notifies its reviewers, so find out first
         // that the post can follow
         if share && self.inner.review_sharer.is_none() {
             return Err(SyncError::SourceNotConfigured(Source::Slack));
         }
-        let finisher = self
-            .inner
-            .draft_finisher
-            .as_deref()
-            .ok_or(SyncError::SourceNotConfigured(Source::GitHub))?;
-        let mut result = self.mark_ready(finisher, repo, numbers).await;
+        let editor = self.pull_request_editor()?;
+        let mut result = self.mark_ready(editor, repo, numbers).await;
         if result.is_ok() {
             result = self
                 .change_reviewers(repo, numbers, reviewers, AskAgain::Drafts)
@@ -51,22 +48,17 @@ impl SyncService {
             .refresh_selected(&[Source::GitHub, Source::Slack])
             .await;
         result?;
-        let mut report = refreshed?;
-        Ok(ActionOutcome {
-            source: Source::GitHub,
-            refresh: report.outcomes.remove(&Source::GitHub),
-            snapshot: report.snapshot,
-        })
+        Ok(refreshed?.snapshot)
     }
 
     async fn mark_ready(
         &self,
-        finisher: &dyn ErasedDraftFinisher,
+        editor: &dyn PullRequestEditor,
         repo: &str,
         numbers: &[u64],
     ) -> Result<()> {
         for &number in numbers {
-            self.call_source(Source::GitHub, finisher.mark_ready(repo, number))
+            self.call_source(Source::GitHub, editor.mark_ready(repo, number))
                 .await?;
         }
         Ok(())
@@ -81,17 +73,17 @@ mod tests {
         fixtures::builders,
         store::Store,
         sync::{
-            ContextSource, DraftFinisher, ReviewRequester, ReviewSharer, SharePullRequest,
-            SourceError, SourceFetch, tests::open_store,
+            ContextSource, ReviewSharer, SharePullRequest, SourceError, SourceFetch, SourceFuture,
+            tests::open_store,
         },
     };
-    use claims::{assert_err, assert_ok, assert_some};
+    use claims::{assert_err, assert_none, assert_ok};
     use jiff::Timestamp;
     use rstest::rstest;
     use std::{
         assert_matches,
-        future::{Future, ready},
-        sync::{Arc, Mutex, PoisonError},
+        future::ready,
+        sync::{Mutex, PoisonError},
     };
     use tempfile::TempDir;
 
@@ -164,65 +156,53 @@ mod tests {
             Source::GitHub
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
-            ready(Ok(SourceFetch::contexts(self.0.pull_requests())))
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+            Box::pin(ready(Ok(SourceFetch::contexts(self.0.pull_requests()))))
         }
     }
 
-    impl DraftFinisher for FakeGitHub {
-        fn mark_ready(
-            &self,
-            _repo: &str,
-            number: u64,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            ready(self.0.with(|world| {
+    impl PullRequestEditor for FakeGitHub {
+        fn mark_ready<'a>(&'a self, _repo: &'a str, number: u64) -> SourceFuture<'a, ()> {
+            Box::pin(ready(self.0.with(|world| {
                 if world.refuses_ready == Some(number) {
                     return Err(SourceError::new("no write access"));
                 }
                 world.ready.push(number);
                 Ok(())
-            }))
-        }
-    }
-
-    impl ReviewRequester for FakeGitHub {
-        fn reviewer_options(
-            &self,
-            _repo: &str,
-        ) -> impl Future<Output = std::result::Result<ReviewerOptions, SourceError>> {
-            ready(Ok(ReviewerOptions::default()))
+            })))
         }
 
-        fn change_reviewers(
-            &self,
-            _repo: &str,
+        fn reviewer_options<'a>(&'a self, _repo: &'a str) -> SourceFuture<'a, ReviewerOptions> {
+            Box::pin(ready(Ok(ReviewerOptions::default())))
+        }
+
+        fn change_reviewers<'a>(
+            &'a self,
+            _repo: &'a str,
             number: u64,
-            change: &ReviewerChange,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            ready(self.0.with(|world| {
+            change: &'a ReviewerChange,
+        ) -> SourceFuture<'a, ()> {
+            Box::pin(ready(self.0.with(|world| {
                 if world.refuses_changes {
                     return Err(SourceError::new("not a collaborator"));
                 }
                 world.changes.push((number, change.clone()));
                 Ok(())
-            }))
+            })))
         }
     }
 
     struct FakeSlack(World);
 
     impl ReviewSharer for FakeSlack {
-        fn share_for_review(
-            &self,
-            prs: &[SharePullRequest],
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
-            ready(self.0.with(|world| {
+        fn share_for_review<'a>(&'a self, prs: &'a [SharePullRequest]) -> SourceFuture<'a, ()> {
+            Box::pin(ready(self.0.with(|world| {
                 if world.refuses_posts {
                     return Err(SourceError::new("channel_not_found"));
                 }
                 world.posts.push(prs.iter().map(|pr| pr.number).collect());
                 Ok(())
-            }))
+            })))
         }
     }
 
@@ -232,8 +212,7 @@ mod tests {
     }
 
     async fn service_on(store: Store, world: &World, slack: bool) -> SyncService {
-        let mut builder =
-            SyncService::builder(store).with_github_action_source(FakeGitHub(world.clone()));
+        let mut builder = SyncService::builder(store).with_github(FakeGitHub(world.clone()));
         if slack {
             builder = builder.with_review_sharer(FakeSlack(world.clone()));
         }
@@ -308,10 +287,9 @@ mod tests {
             )
         );
 
-        let outcome = assert_ok!(service.perform_action(&mark_ready_and_ask(numbers)).await);
+        let snapshot = assert_ok!(service.perform_action(&mark_ready_and_ask(numbers)).await);
 
-        assert!(outcome.refresh_succeeded());
-        assert_some!(outcome.refresh);
+        assert_none!(&snapshot.sync_states[&Source::GitHub].last_error);
         assert_eq!(world.with(|world| world.ready.clone()), numbers);
         assert_eq!(world.with(|world| world.changes.clone()), changes);
         assert_eq!(world.with(|world| world.posts.clone()), [numbers]);
@@ -431,9 +409,9 @@ mod tests {
             change: change(&["dace"], &["elza", "rihards"]),
         };
 
-        let outcome = assert_ok!(service.perform_action(&action).await);
+        let snapshot = assert_ok!(service.perform_action(&action).await);
 
-        assert!(outcome.refresh_succeeded());
+        assert_none!(&snapshot.sync_states[&Source::GitHub].last_error);
         assert_eq!(
             world.with(|world| world.changes.clone()),
             [(10, change(&["dace"], &["elza"]))]

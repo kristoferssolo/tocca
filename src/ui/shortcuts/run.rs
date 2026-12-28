@@ -62,7 +62,7 @@ pub struct Fits {
 }
 
 /// Where the user was when they pressed the key
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Focused {
     /// The item with the keyboard focus, on its row or inside it
     pub item: Option<ThreadId>,
@@ -262,7 +262,7 @@ impl AppState {
 
     /// Whether all of item `id` is on show
     fn is_expanded(self, id: &ThreadId) -> bool {
-        if self.attends_now() {
+        if self.attends() {
             return self.opened_thread().is_some_and(|thread| thread.id == *id);
         }
         self.expanded.peek().contains(id)

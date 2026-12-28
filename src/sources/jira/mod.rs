@@ -29,31 +29,26 @@ pub use crate::sources::jira::error::{JiraError, JiraErrorBody};
 use crate::{
     domain::{LinkType, Ticket, TicketKey},
     sources::jira::{
-        links::{IssueLinkTypes, LinkRequest, ParentRequest},
-        search::{Issue, Myself, SEARCH_PATH, SearchPage, SearchRequest},
-        transitions::{IssueStatus, Transition, TransitionRequest, Transitions},
+        links::IssueLinkTypes,
+        search::{FIELDS, Issue, Myself, PAGE_SIZE, SEARCH_PATH, SearchPage, SearchRequest},
+        transitions::{IssueStatus, Transition, Transitions},
     },
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dioxus::logger::tracing::warn;
 use jiff::Timestamp;
 use reqwest::{
     Client, RequestBuilder, Response, StatusCode, Url,
-    header::{ACCEPT, AUTHORIZATION, HeaderValue, RETRY_AFTER},
-    redirect::Policy,
+    header::{ACCEPT, RETRY_AFTER},
 };
 use serde::de::DeserializeOwned;
+use serde_json::json;
 use std::{
     collections::HashMap,
     fmt,
     sync::{Mutex, OnceLock},
-    time::Duration,
 };
 
 const MYSELF_PATH: &str = "/rest/api/3/myself";
-
-/// A whole search can take several requests, but no single one should hang.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How many to-do statuses [`JiraClient::transition`] steps through at most
 /// on the way to the requested status.
@@ -67,7 +62,6 @@ pub struct JiraClient {
     site_url: Url,
     email: String,
     api_token: String,
-    authorization: Option<HeaderValue>,
     /// The signed-in account's id, read once from `/myself`
     account_id: OnceLock<String>,
     /// Media Services file id by attachment id, or `None` when Jira did not
@@ -77,59 +71,21 @@ pub struct JiraClient {
 
 impl JiraClient {
     /// Creates a client for `site`, such as `https://acme.atlassian.net`,
-    /// that signs in with the account `email` and its API token.
-    ///
-    /// # Errors
-    ///
-    /// [`JiraError::Http`] if the HTTP client cannot be set up, such as when
-    /// the TLS backend fails to load.
+    /// that signs in with the account `email` and its API token. `http` must
+    /// not follow redirects: the client follows them itself, so that the
+    /// account's credentials go only to the site.
     pub fn new(
-        site: &Url,
-        email: impl Into<String>,
-        api_token: impl Into<String>,
-    ) -> Result<Self, JiraError> {
-        let http = Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(Policy::none())
-            .build()?;
-        Ok(Self::with_http_client(http, site, email, api_token))
-    }
-
-    /// Creates a client reusing a caller-supplied `http` client so connection
-    /// pools and TLS configuration are shared across sources. `http` must not
-    /// follow redirects: the client follows them itself, so that the account's
-    /// credentials go only to the site.
-    #[must_use]
-    pub fn with_http_client(
         http: Client,
         site: &Url,
         email: impl Into<String>,
         api_token: impl Into<String>,
     ) -> Self {
-        let email = email.into();
-        let api_token = api_token.into();
-        let mut raw = String::with_capacity(
-            email
-                .len()
-                .saturating_add(1)
-                .saturating_add(api_token.len()),
-        );
-        raw.push_str(&email);
-        raw.push(':');
-        raw.push_str(&api_token);
-        let mut header = String::from("Basic ");
-        STANDARD.encode_string(&raw, &mut header);
-        let authorization = HeaderValue::from_str(&header).ok().map(|mut value| {
-            value.set_sensitive(true);
-            value
-        });
         Self {
             http,
             site: site.as_str().trim_end_matches('/').to_owned(),
             site_url: site.clone(),
-            email,
-            api_token,
-            authorization,
+            email: email.into(),
+            api_token: api_token.into(),
             account_id: OnceLock::new(),
             media_ids: Mutex::default(),
         }
@@ -139,10 +95,6 @@ impl JiraClient {
     /// moved to a done status within the last `done_within_days` days, most
     /// recently updated first. Reads every page of results, logging and
     /// skipping individual issues that cannot be converted to tickets.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`JiraError`] if a request fails or its page cannot be decoded.
     pub async fn assigned_tickets(&self, done_within_days: u32) -> Result<Vec<Ticket>, JiraError> {
         self.search(&search::assigned_jql(done_within_days), None)
             .await
@@ -208,10 +160,6 @@ impl JiraClient {
 
     /// The display name of the signed-in account, or its id when Jira gives
     /// no name. One read-only request, which checks the site and token.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`JiraError`] if the request fails or Jira refuses it.
     pub async fn signed_in_as(&self) -> Result<String, JiraError> {
         let myself: Myself = self
             .send_for_json(self.http.get(self.url(MYSELF_PATH)))
@@ -235,7 +183,12 @@ impl JiraClient {
         let mut tickets = Vec::new();
         let mut next_page_token: Option<String> = None;
         loop {
-            let request = SearchRequest::new(jql, next_page_token.as_deref());
+            let request = SearchRequest {
+                jql,
+                fields: FIELDS,
+                max_results: PAGE_SIZE,
+                next_page_token: next_page_token.as_deref(),
+            };
             let page: SearchPage = self
                 .send_for_json(self.http.post(self.url(SEARCH_PATH)).json(&request))
                 .await?;
@@ -244,7 +197,6 @@ impl JiraClient {
                 return Err(JiraError::RepeatedPage);
             }
             next_page_token = following;
-            tickets.reserve(page.issue_count());
             for issue in page.into_issues() {
                 tickets.extend(self.ticket(issue, me).await);
             }
@@ -330,12 +282,8 @@ impl JiraClient {
     }
 
     async fn take_transition(&self, url: &str, transition: &Transition) -> Result<(), JiraError> {
-        self.send(
-            self.http
-                .post(url)
-                .json(&TransitionRequest::from(transition)),
-        )
-        .await?;
+        let body = json!({ "transition": { "id": transition.id } });
+        self.send(self.http.post(url).json(&body)).await?;
         Ok(())
     }
 
@@ -371,8 +319,14 @@ impl JiraClient {
     ) -> Result<(), JiraError> {
         let types = self.link_types().await?;
         let kind = links::find_type(&types, link_type)?;
-        let request = LinkRequest::new(kind, from, to);
-        self.send(self.http.post(self.url(links::LINK_PATH)).json(&request))
+        // Jira calls the outward issue the "from" issue; this was read from
+        // the API reference, not checked against a live site.
+        let body = json!({
+            "type": { "name": kind.name },
+            "inwardIssue": { "key": to.as_str() },
+            "outwardIssue": { "key": from.as_str() },
+        });
+        self.send(self.http.post(self.url(links::LINK_PATH)).json(&body))
             .await
             .map_err(links::link_error)?;
         Ok(())
@@ -386,14 +340,10 @@ impl JiraClient {
     /// for issue types the hierarchy does not allow, or any [`JiraError`]
     /// from the request.
     pub async fn set_parent(&self, key: &TicketKey, parent: &TicketKey) -> Result<(), JiraError> {
-        let request = ParentRequest::new(parent);
-        self.send(
-            self.http
-                .put(self.url(&links::issue_path(key)))
-                .json(&request),
-        )
-        .await
-        .map_err(|error| links::parent_error(error, key, parent))?;
+        let body = json!({ "fields": { "parent": { "key": parent.as_str() } } });
+        self.send(self.http.put(self.url(&links::issue_path(key))).json(&body))
+            .await
+            .map_err(|error| links::parent_error(error, key, parent))?;
         Ok(())
     }
 
@@ -423,10 +373,7 @@ impl JiraClient {
     }
 
     fn sign(&self, request: RequestBuilder) -> RequestBuilder {
-        match &self.authorization {
-            Some(header) => request.header(AUTHORIZATION, header.clone()),
-            None => request.basic_auth(&self.email, Some(&self.api_token)),
-        }
+        request.basic_auth(&self.email, Some(&self.api_token))
     }
 }
 
@@ -459,18 +406,18 @@ impl fmt::Debug for JiraClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::StatusCategory;
+    use crate::{domain::StatusCategory, sources::http_client};
     use claims::{assert_err, assert_ok, assert_some};
     use rstest::{fixture, rstest};
-    use serde_json::{Value, json};
-    use std::{assert_matches, fs};
+    use serde_json::Value;
+    use std::{assert_matches, fs, time::Duration};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{body_json, header, method, path, query_param},
     };
 
     /// `dev@example.com:test-token`, base64-encoded.
-    const BASIC_AUTH: &str = "Basic ZGV2QGV4YW1wbGUuY29tOnRlc3QtdG9rZW4=";
+    pub const BASIC_AUTH: &str = "Basic ZGV2QGV4YW1wbGUuY29tOnRlc3QtdG9rZW4=";
     const JQL: &str = "assignee = currentUser() AND (statusCategory != Done OR \
                        statusCategoryChangedDate >= -14d) ORDER BY updated DESC";
 
@@ -484,9 +431,14 @@ mod tests {
         MockServer::start().await
     }
 
-    fn client(server: &MockServer) -> JiraClient {
+    pub fn client(server: &MockServer) -> JiraClient {
         let site = Url::parse(&server.uri()).unwrap();
-        JiraClient::new(&site, "dev@example.com", "test-token").unwrap()
+        JiraClient::new(
+            http_client().unwrap(),
+            &site,
+            "dev@example.com",
+            "test-token",
+        )
     }
 
     fn key() -> TicketKey {
@@ -764,9 +716,11 @@ mod tests {
             .await;
 
         assert_matches!(
-            client(&server).transition(&key(), "Closed").await,
-            Err(JiraError::NoMatchingTransition { available, .. })
-                if available == ["In Progress", "In Review", "Done"]
+            client(&server).transition(&key(), "Blocked").await,
+            Err(JiraError::NoMatchingTransition { key: error_key, requested, available })
+                if error_key == key()
+                    && requested == "Blocked"
+                    && available == ["In Progress", "In Review", "Done"]
         );
     }
 
@@ -1104,7 +1058,7 @@ mod tests {
             .and(header("authorization", BASIC_AUTH))
             .and(body_json(json!({
                 "jql": "key in (DEMO-57, DEMO-7, DEMO-42)",
-                "fields": search::FIELDS,
+                "fields": FIELDS,
                 "maxResults": 100,
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(page))
@@ -1158,7 +1112,7 @@ mod tests {
         let issue = assert_some!(page.pointer("/issues/0")).clone();
         Mock::given(method("GET"))
             .and(path("/rest/api/3/issue/DEMO-42"))
-            .and(query_param("fields", search::FIELDS.join(",")))
+            .and(query_param("fields", FIELDS.join(",")))
             .and(header("authorization", BASIC_AUTH))
             .respond_with(ResponseTemplate::new(200).set_body_json(issue))
             .expect(1)

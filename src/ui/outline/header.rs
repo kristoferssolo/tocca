@@ -32,10 +32,6 @@ pub(super) fn Header(
     title: &'static str,
     count: usize,
     pop: &'static str,
-    searching: bool,
-    todo_count: usize,
-    todo_unread: usize,
-    any_unread: bool,
 ) -> Element {
     let state = use_context::<AppState>();
     let unread_only = (state.unread_only)();
@@ -55,13 +51,7 @@ pub(super) fn Header(
             }
             div { class: "ml-auto flex items-center gap-1",
                 if !reviews {
-                    HeaderActions {
-                        searching,
-                        reviews,
-                        todo_count,
-                        todo_unread,
-                        any_unread,
-                    }
+                    HeaderActions {}
                 } else if unread_only && !tools_open() {
                     button {
                         r#type: "button",
@@ -87,13 +77,7 @@ pub(super) fn Header(
             }
             if reviews && tools_open() {
                 div { class: "flex w-full flex-wrap items-center justify-end gap-1",
-                    HeaderActions {
-                        searching,
-                        reviews,
-                        todo_count,
-                        todo_unread,
-                        any_unread,
-                    }
+                    HeaderActions {}
                 }
             }
         }
@@ -103,20 +87,21 @@ pub(super) fn Header(
 /// Action buttons in the outline header, mounted only when visible so PR
 /// reviews do not build or clone hidden controls.
 #[component]
-fn HeaderActions(
-    searching: bool,
-    reviews: bool,
-    todo_count: usize,
-    todo_unread: usize,
-    any_unread: bool,
-) -> Element {
+fn HeaderActions() -> Element {
     let state = use_context::<AppState>();
-    let section = (state.section)();
+    let (todo_count, todo_unread, any_unread) = use_memo(move || {
+        let groups = state.groups.read();
+        (
+            groups.todo.len(),
+            groups.section_unread(Section::Todo),
+            !groups.unread.is_empty(),
+        )
+    })();
     let search_open = use_memo(move || state.query.read().is_some())();
     let unread_only = (state.unread_only)();
     let navigator_shown = use_panel_shown(Side::Left);
     let shortcuts = state.shortcuts;
-    let in_work = !searching && section == Section::Inbox;
+    let in_work = state.active_query.read().is_none() && (state.section)() == Section::Inbox;
     rsx! {
         if any_unread {
             button {
@@ -134,7 +119,7 @@ fn HeaderActions(
             onclick: move |_| state.toggle_unread_only(),
             "Unread"
         }
-        if !reviews {
+        if !state.reviewing() {
             button {
                 r#type: "button",
                 class: "btn-text",

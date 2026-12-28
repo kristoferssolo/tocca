@@ -18,17 +18,17 @@ pub struct PullRequestNode {
     pub merged_at: Option<Timestamp>,
     pub review_threads: Option<Page<ReviewThread>>,
     /// Each reviewer's latest review, fetched with the review threads
-    latest_reviews: Option<ReviewConnection>,
+    latest_reviews: Option<Connection<Review>>,
     /// Each reviewer's latest approval or request for changes, which stands
     /// when they only comment afterwards
-    latest_opinionated_reviews: Option<OpinionConnection>,
+    latest_opinionated_reviews: Option<Connection<Opinion>>,
     /// Who still has to review, or review again
-    review_requests: Option<RequestConnection>,
+    review_requests: Option<Connection<ReviewRequest>>,
     /// The user's latest review that was not only a comment, fetched for
     /// others' pull requests
-    my_verdict: Option<VerdictConnection>,
+    my_verdict: Option<Connection<Verdict>>,
     /// The user's latest review of any kind, fetched for others' pull requests
-    my_latest_review: Option<ReviewConnection>,
+    my_latest_review: Option<Connection<Review>>,
     repository: Repository,
     number: u64,
     title: String,
@@ -81,53 +81,41 @@ impl PullRequestNode {
         };
         let approved_by_me = self
             .my_verdict
-            .and_then(|reviews| reviews.nodes)
             .into_iter()
-            .flatten()
-            .flatten()
+            .flat_map(Connection::into_items)
             .any(|review| review.state == VerdictState::Approved);
         let my_reviewed_at = self
             .my_latest_review
-            .and_then(|reviews| reviews.nodes)
             .into_iter()
-            .flatten()
-            .flatten()
+            .flat_map(Connection::into_items)
             .filter_map(|review| review.submitted_at)
             .max();
         let ticket = TicketKey::find_in(&self.head_ref_name, ticket_projects)
             .or_else(|| TicketKey::find_in(&self.title, ticket_projects));
-        let reviewers = if role == PrRole::Author {
-            reviewers(
+        let (reviewers, unanswered, reviewed_at) = if role == PrRole::Author {
+            let reviews = self
+                .latest_reviews
+                .into_iter()
+                .flat_map(Connection::into_items)
+                .collect::<Vec<_>>();
+            let reviewers = reviewers(
                 login,
                 self.review_requests,
                 self.latest_opinionated_reviews,
-                self.latest_reviews.as_ref(),
-            )
-        } else {
-            Vec::new()
-        };
-        let (unanswered, reviewed_at) = if role == PrRole::Author {
+                &reviews,
+            );
             let unanswered = threads
                 .into_iter()
                 .filter_map(|thread| thread.unanswered(login))
                 .collect();
-            let reviewed_at = self
-                .latest_reviews
-                .and_then(|reviews| reviews.nodes)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter(|review| {
-                    !review
-                        .author
-                        .as_ref()
-                        .is_some_and(|author| author.is(login))
-                })
+            let reviewed_at = reviews
+                .iter()
+                .filter(|review| !review.author.as_ref().is_some_and(|by| by.is(login)))
                 .filter_map(|review| review.submitted_at)
                 .max();
-            (unanswered, reviewed_at)
+            (reviewers, unanswered, reviewed_at)
         } else {
-            (Vec::new(), None)
+            (Vec::new(), Vec::new(), None)
         };
 
         PullRequest {
@@ -135,11 +123,7 @@ impl PullRequestNode {
             number: self.number,
             title: self.title,
             url: self.url,
-            description: if self.body.is_empty() {
-                String::new()
-            } else {
-                markdown::to_mrkdwn(&self.body)
-            },
+            description: markdown::to_mrkdwn(&self.body),
             author: Actor::person(self.author),
             role,
             state,
@@ -267,6 +251,18 @@ pub struct Page<T> {
     pub page_info: PageInfo,
 }
 
+/// Items read without their next page
+#[derive(Deserialize)]
+pub struct Connection<T> {
+    nodes: Option<Vec<Option<T>>>,
+}
+
+impl<T> Connection<T> {
+    pub fn into_items(self) -> impl Iterator<Item = T> {
+        self.nodes.into_iter().flatten().flatten()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageInfo {
@@ -290,7 +286,7 @@ impl PageInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ReviewThread {
     is_resolved: bool,
-    comments: CommentConnection,
+    comments: Connection<Comment>,
 }
 
 impl ReviewThread {
@@ -298,7 +294,7 @@ impl ReviewThread {
         if self.is_resolved {
             return None;
         }
-        let comment = self.comments.nodes?.into_iter().flatten().next()?;
+        let comment = self.comments.into_items().next()?;
         if comment
             .author
             .as_ref()
@@ -339,11 +335,6 @@ fn mentions(text: &str, login: &str) -> bool {
 }
 
 #[derive(Deserialize)]
-struct ReviewConnection {
-    nodes: Option<Vec<Option<Review>>>,
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Review {
     author: Option<Actor>,
@@ -352,19 +343,9 @@ struct Review {
 }
 
 #[derive(Deserialize)]
-struct OpinionConnection {
-    nodes: Option<Vec<Option<Opinion>>>,
-}
-
-#[derive(Deserialize)]
 struct Opinion {
     author: Option<Actor>,
     state: VerdictState,
-}
-
-#[derive(Deserialize)]
-struct RequestConnection {
-    nodes: Option<Vec<Option<ReviewRequest>>>,
 }
 
 #[derive(Deserialize)]
@@ -384,15 +365,13 @@ struct RequestedReviewer {
 /// those who reviewed and were not asked again. Bots and `login` are left out.
 fn reviewers(
     login: &str,
-    requests: Option<RequestConnection>,
-    opinions: Option<OpinionConnection>,
-    reviews: Option<&ReviewConnection>,
+    requests: Option<Connection<ReviewRequest>>,
+    opinions: Option<Connection<Opinion>>,
+    reviews: &[Review],
 ) -> Vec<Reviewer> {
     let mut found = requests
-        .and_then(|requests| requests.nodes)
         .into_iter()
-        .flatten()
-        .flatten()
+        .flat_map(Connection::into_items)
         .filter_map(|request| {
             let RequestedReviewer { login, name } = request.requested_reviewer?;
             Some(Reviewer {
@@ -402,16 +381,11 @@ fn reviewers(
         })
         .collect::<Vec<_>>();
     let opinions = opinions
-        .and_then(|opinions| opinions.nodes)
         .into_iter()
-        .flatten()
-        .flatten()
+        .flat_map(Connection::into_items)
         .collect::<Vec<_>>();
     let reviewed = reviews
-        .and_then(|reviews| reviews.nodes.as_ref())
-        .into_iter()
-        .flatten()
-        .flatten()
+        .iter()
         .filter(|review| review.submitted_at.is_some())
         .filter_map(|review| review.author.as_ref())
         .filter(|author| !author.is(login) && !author.is_bot());
@@ -438,11 +412,6 @@ fn reviewers(
 }
 
 #[derive(Deserialize)]
-struct VerdictConnection {
-    nodes: Option<Vec<Option<Verdict>>>,
-}
-
-#[derive(Deserialize)]
 struct Verdict {
     state: VerdictState,
 }
@@ -453,11 +422,6 @@ enum VerdictState {
     Approved,
     ChangesRequested,
     Dismissed,
-}
-
-#[derive(Deserialize)]
-struct CommentConnection {
-    nodes: Option<Vec<Option<Comment>>>,
 }
 
 #[derive(Deserialize)]

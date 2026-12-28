@@ -19,13 +19,16 @@ mod plan;
 
 use crate::{
     domain::{ChannelKind, SlackThread},
-    sources::slack::{
-        PAGE_SIZE, SlackClient, SlackError,
-        conversations::{self, Conversation, ConversationPage},
-        error,
-        messages::{self, MessagePage, SlackMessage},
-        review::SharedPullRequests,
-        threads::plan::{Plan, dm_roots, plan},
+    sources::{
+        slack::{
+            PAGE_SIZE, SlackClient, SlackError,
+            conversations::{self, Conversation},
+            error,
+            messages::{self, SlackMessage},
+            review::{SharedPullRequest, shared_pull_requests},
+            threads::plan::{Plan, dm_roots, plan},
+        },
+        try_in_fours,
     },
 };
 use dioxus::logger::tracing::debug;
@@ -47,11 +50,10 @@ impl SlackClient {
         Ok(threads)
     }
 
-    #[cfg(feature = "sync")]
     pub(super) async fn threads_and_shared_pull_requests(
         &self,
         review_channel_id: &str,
-    ) -> Result<(Vec<SlackThread>, SharedPullRequests), SlackError> {
+    ) -> Result<(Vec<SlackThread>, Vec<SharedPullRequest>), SlackError> {
         let oldest = self.oldest();
         let (threads, shared) = self
             .threads_and_shared_since(oldest, Some(review_channel_id))
@@ -86,14 +88,14 @@ impl SlackClient {
         &self,
         oldest: Timestamp,
         review_channel_id: Option<&str>,
-    ) -> Result<(Vec<SlackThread>, Option<SharedPullRequests>), SlackError> {
+    ) -> Result<(Vec<SlackThread>, Option<Vec<SharedPullRequest>>), SlackError> {
         let query = [
             ("types", conversations::TYPES),
             ("exclude_archived", "true"),
             ("limit", PAGE_SIZE),
         ];
         let conversations = self
-            .get_all::<ConversationPage>(conversations::METHOD, &query)
+            .get_all::<Conversation>(conversations::METHOD, &query)
             .await?;
         let projects = self.project_prefixes();
         // An excluded review channel is still read for its posts, through the
@@ -102,33 +104,19 @@ impl SlackClient {
             .iter()
             .filter(|conversation| !conversation.is_listed_in(&self.excluded))
             .collect::<Vec<_>>();
-        let mut histories = Vec::with_capacity(included.len());
-        let (chunks, remainder) = included.as_chunks::<4>();
-        for &[a, b, c, d] in chunks {
-            let (ha, hb, hc, hd) = try_join!(
-                self.fetch_readable_history(&a.id, oldest),
-                self.fetch_readable_history(&b.id, oldest),
-                self.fetch_readable_history(&c.id, oldest),
-                self.fetch_readable_history(&d.id, oldest),
-            )?;
-            histories.extend([(a, ha), (b, hb), (c, hc), (d, hd)]);
-        }
-        for &conversation in remainder {
-            histories.push((
-                conversation,
-                self.fetch_readable_history(&conversation.id, oldest)
-                    .await?,
-            ));
-        }
+        let histories = try_in_fours(&included, |conversation| {
+            self.fetch_readable_history(&conversation.id, oldest)
+        })
+        .await?;
 
         let mut threads = Vec::new();
         let mut shared = None;
-        for (conversation, history) in histories {
+        for (conversation, history) in included.into_iter().zip(histories) {
             let Some(history) = history else {
                 continue;
             };
             if review_channel_id == Some(conversation.id.as_str()) {
-                shared = Some(SharedPullRequests::from_messages(&history)?);
+                shared = Some(shared_pull_requests(&history)?);
             }
             if !history.is_empty() {
                 threads.extend(
@@ -150,7 +138,7 @@ impl SlackClient {
             ("ts", parent),
             ("limit", PAGE_SIZE),
         ];
-        self.get_all::<MessagePage>(REPLIES, &query).await
+        self.get_all::<SlackMessage>(REPLIES, &query).await
     }
 
     async fn conversation_threads(
@@ -195,29 +183,11 @@ impl SlackClient {
                     .await?,
             );
         }
-        let mut reply_batches = Vec::with_capacity(parents.len());
-        let (chunks, remainder) = parents.as_chunks::<4>();
-        for [a, b, c, d] in chunks {
-            let (ra, rb, rc, rd) = try_join!(
-                self.fetch_replies(&conversation.id, a),
-                self.fetch_replies(&conversation.id, b),
-                self.fetch_replies(&conversation.id, c),
-                self.fetch_replies(&conversation.id, d),
-            )?;
-            reply_batches.extend([
-                (a.as_str(), ra),
-                (b.as_str(), rb),
-                (c.as_str(), rc),
-                (d.as_str(), rd),
-            ]);
-        }
-        for parent in remainder {
-            reply_batches.push((
-                parent.as_str(),
-                self.fetch_replies(&conversation.id, parent).await?,
-            ));
-        }
-        for (parent, mut replies) in reply_batches {
+        let replies = try_in_fours(&parents, |parent| {
+            self.fetch_replies(&conversation.id, parent)
+        })
+        .await?;
+        for (parent, mut replies) in parents.into_iter().zip(replies) {
             if jira_app {
                 replies.retain(|message| !message.is_from_bot());
             }
@@ -227,14 +197,8 @@ impl SlackClient {
                     .any(|reply| reply.is_conversation() && reply.involves(&self.user_id));
             if involved {
                 threads.extend(
-                    self.thread(
-                        conversation,
-                        &channel_name,
-                        parent.to_owned(),
-                        replies,
-                        projects,
-                    )
-                    .await?,
+                    self.thread(conversation, &channel_name, parent, replies, projects)
+                        .await?,
                 );
             }
         }
@@ -286,7 +250,7 @@ impl SlackClient {
                     .chain(message.mentions())
             })
             .collect::<Vec<_>>();
-        let (permalink, names) = tokio::try_join!(
+        let (permalink, names) = try_join!(
             self.permalink(&conversation.id, &thread_ts),
             self.names(user_ids)
         )?;
@@ -369,14 +333,14 @@ mod tests {
             .await;
     }
 
-    async fn mount_history(server: &MockServer, channel: &str, fixture: &str) {
+    async fn mount_history(server: &MockServer, channel: &str, body: &Value) {
         Mock::given(method("GET"))
             .and(path("/api/conversations.history"))
             .and(header("authorization", "Bearer xoxp-test-token"))
             .and(query_param("channel", channel))
             .and(query_param("oldest", OLDEST))
             .and(query_param("limit", "200"))
-            .respond_with(ok_json(&fixture_json(fixture)))
+            .respond_with(ok_json(body))
             .expect(1)
             .mount(server)
             .await;
@@ -457,7 +421,7 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(path("/api/conversations.history"))
-            .respond_with(ok_json(&fixture_json("history_empty.json")))
+            .respond_with(ok_json(&json!({ "ok": true, "messages": [] })))
             .mount(&server)
             .await;
 
@@ -640,10 +604,10 @@ mod tests {
         #[future(awt)] server: MockServer,
     ) {
         mount_conversations(&server).await;
-        mount_history(&server, "C0BILLING", "history_channel.json").await;
-        mount_history(&server, "D0ADA", "history_dm.json").await;
+        mount_history(&server, "C0BILLING", &fixture_json("history_channel.json")).await;
+        mount_history(&server, "D0ADA", &fixture_json("history_dm.json")).await;
         for quiet in ["G0INFRA", "C0MPDM", "C0RANDOM"] {
-            mount_history(&server, quiet, "history_empty.json").await;
+            mount_history(&server, quiet, &json!({ "ok": true, "messages": [] })).await;
         }
         Mock::given(method("GET"))
             .and(path("/api/conversations.replies"))

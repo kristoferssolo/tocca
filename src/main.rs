@@ -5,19 +5,17 @@ use dioxus::desktop::{LogicalPosition, tao::platform::macos::WindowBuilderExtMac
 #[cfg(all(feature = "desktop", windows))]
 use dioxus::desktop::{icon_from_memory, tao::window::Icon};
 use dioxus::prelude::*;
-#[cfg(feature = "config")]
+#[cfg(feature = "server")]
 use std::env;
 use std::process::ExitCode;
-#[cfg(feature = "config")]
-use tocca::cli::{Command, InvalidCommand, parse_command};
-#[cfg(feature = "config")]
-use tocca::config::TokenKind;
-#[cfg(all(feature = "config", unix))]
-use tocca::config::{authenticate, open_store};
-use tocca::ui::App;
+use tocca::App;
+#[cfg(feature = "server")]
+use tocca::{Command, InvalidCommand, Source, parse_command};
+#[cfg(all(feature = "server", unix))]
+use tocca::{authenticate, open_store};
 
-#[cfg(all(feature = "config", unix))]
-fn run_auth(kind: TokenKind) -> ExitCode {
+#[cfg(all(feature = "server", unix))]
+fn run_auth(kind: Source) -> ExitCode {
     match open_store().and_then(|store| authenticate(&*store, kind)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -27,14 +25,14 @@ fn run_auth(kind: TokenKind) -> ExitCode {
     }
 }
 
-#[cfg(all(feature = "config", not(unix)))]
-fn run_auth(kind: TokenKind) -> ExitCode {
+#[cfg(all(feature = "server", not(unix)))]
+fn run_auth(kind: Source) -> ExitCode {
     eprintln!("`tocca auth` requires macOS or Linux. Add the {kind} token in Settings");
     ExitCode::FAILURE
 }
 
 fn main() -> ExitCode {
-    #[cfg(feature = "config")]
+    #[cfg(feature = "server")]
     match parse_command(env::args_os().skip(1)) {
         Ok(Command::Ui) => {}
         Ok(Command::Auth(kind)) => return run_auth(kind),
@@ -44,7 +42,7 @@ fn main() -> ExitCode {
         }
     }
     #[cfg(feature = "server")]
-    tocca::logging::init();
+    tocca::init_logging();
     LaunchBuilder::new()
         .with_cfg(desktop! {
             let window = WindowBuilder::new()

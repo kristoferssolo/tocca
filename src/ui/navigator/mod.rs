@@ -39,7 +39,6 @@ pub struct Focus {
 
 impl Focus {
     /// Starts with `open` as the active item, showing its details.
-    #[must_use]
     pub fn new(open: impl IntoIterator<Item = ThreadId>) -> Self {
         let recent = open.into_iter().collect::<Vec<_>>();
         let view = if recent.is_empty() {
@@ -52,7 +51,6 @@ impl Focus {
 
     /// Whether [`Self::activate`] with `id` and `visible` would change
     /// anything.
-    #[must_use]
     pub fn activates(&self, id: &ThreadId, visible: impl Fn(&ThreadId) -> bool) -> bool {
         self.recent.last() != Some(id)
             || (self.view == RailView::Activity && self.active(visible) != Some(id))
@@ -92,7 +90,6 @@ impl Focus {
     }
 
     /// The page to show; activity when no item is active.
-    #[must_use]
     pub const fn view(&self, has_active: bool) -> RailView {
         if has_active {
             self.view
@@ -130,33 +127,18 @@ pub enum Side {
     Right,
 }
 
-/// What the outline lists.
-#[derive(Debug, Clone, Copy)]
-pub struct Listing<'a> {
-    pub threads: &'a [Arc<Thread>],
-    pub groups: &'a Groups,
-    pub section: Section,
-    /// The open search's query, if it has one
-    pub query: Option<&'a SearchQuery>,
-    pub unread_only: bool,
-    /// Items read while open in an unread list, which stay listed until
-    /// they close or the list changes
-    pub held: &'a HashSet<ThreadId>,
-}
-
 /// The threads the outline lists: search results while a query is typed,
 /// else the section's threads, then only the unread ones when the unread
-/// filter is on. An unread list keeps the items in `held`.
-#[must_use]
-pub fn outline_threads(listing: Listing<'_>) -> Vec<Arc<Thread>> {
-    let Listing {
-        threads,
-        groups,
-        section,
-        query,
-        unread_only,
-        held,
-    } = listing;
+/// filter is on. An unread list keeps the items in `held`, which were read
+/// while open, until they close or the list changes.
+pub fn outline_threads(
+    threads: &[Arc<Thread>],
+    groups: &Groups,
+    section: Section,
+    query: Option<&SearchQuery>,
+    unread_only: bool,
+    held: &HashSet<ThreadId>,
+) -> Vec<Arc<Thread>> {
     let kept = |thread: &Thread| view::is_unread(thread) || held.contains(&thread.id);
     let newest_first = |keep: &dyn Fn(&Thread) -> bool| {
         let mut found = threads
@@ -189,19 +171,14 @@ pub const SETTLED_PAGE: usize = 25;
 
 /// How many Settled items to list so that the one at `index` shows, keeping
 /// whole pages
-#[must_use]
 pub const fn settled_shown_for(index: usize) -> usize {
-    let past_first = index.saturating_sub(SETTLED_FIRST);
-    if index < SETTLED_FIRST {
-        return SETTLED_FIRST;
-    }
-    let pages = (past_first / SETTLED_PAGE).saturating_add(1);
+    let past_first = index.saturating_add(1).saturating_sub(SETTLED_FIRST);
+    let pages = past_first.div_ceil(SETTLED_PAGE);
     SETTLED_FIRST.saturating_add(pages.saturating_mul(SETTLED_PAGE))
 }
 
 /// The ids of the items on the open shelves in the order they show, the first
 /// `settled_shown` of Settled
-#[must_use]
 pub fn shelved_ids(
     groups: &Groups,
     shelves: Option<&HashSet<Shelf>>,
@@ -226,19 +203,13 @@ pub fn shelved_ids(
 }
 
 /// Keeps the first of each pinned id, in pin order.
-#[must_use]
-pub fn sanitize_pins(pins: Vec<ThreadId>) -> Vec<ThreadId> {
-    let mut kept: Vec<ThreadId> = Vec::with_capacity(pins.len());
-    for pin in pins {
-        if !kept.contains(&pin) {
-            kept.push(pin);
-        }
-    }
-    kept
+pub fn sanitize_pins(mut pins: Vec<ThreadId>) -> Vec<ThreadId> {
+    let mut seen = HashSet::new();
+    pins.retain(|pin| seen.insert(pin.clone()));
+    pins
 }
 
 /// The pinned threads that the inbox still has, in pin order.
-#[must_use]
 pub fn pinned(pins: &[ThreadId], threads: &[Arc<Thread>]) -> Vec<Arc<Thread>> {
     pins.iter()
         .filter_map(|pin| threads.iter().find(|thread| thread.id == *pin))
@@ -250,55 +221,15 @@ pub fn pinned(pins: &[ThreadId], threads: &[Arc<Thread>]) -> Vec<Arc<Thread>> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Context, PullRequest, ThreadState},
-        fixtures,
+        domain::ThreadState,
+        ui::view::tests::{fixture, fixture_threads, with_unread},
     };
-    use claims::{assert_ok, assert_some};
-    use jiff::Timestamp;
     use rstest::rstest;
-
-    pub(super) fn ts(text: &str) -> Timestamp {
-        assert_ok!(text.parse())
-    }
 
     pub(super) const NOW: &str = "2026-12-10T12:00:00Z";
 
-    pub(super) fn threads() -> Vec<Arc<Thread>> {
-        assert_some!(fixtures::threads(ts(NOW)))
-            .into_iter()
-            .map(Arc::new)
-            .collect()
-    }
-
-    fn by_title(threads: &[Arc<Thread>], title: &str) -> Arc<Thread> {
-        Arc::clone(assert_some!(
-            threads.iter().find(|thread| thread.title == title)
-        ))
-    }
-
     pub(super) fn id(name: &str) -> ThreadId {
         ThreadId::from_stored(name.to_owned())
-    }
-
-    fn mark_unread(thread: &Thread) -> Arc<Thread> {
-        let mut thread = thread.clone();
-        if let Some(context) = thread.contexts.first_mut() {
-            context.unread = Some(ts("2026-12-01T00:00:00Z"));
-        }
-        Arc::new(thread)
-    }
-
-    pub(super) fn pr_thread(threads: &[Arc<Thread>]) -> Thread {
-        (*by_title(threads, "Payment holds API")).clone()
-    }
-
-    pub(super) fn with_pr(thread: &mut Thread, change: impl FnOnce(&mut PullRequest)) {
-        for context in &mut thread.contexts {
-            if let Context::PullRequest(pr) = &mut context.context {
-                change(pr);
-                return;
-            }
-        }
     }
 
     #[rstest]
@@ -345,23 +276,16 @@ mod tests {
 
     #[test]
     fn unread_lists_keep_items_read_while_open_and_count_only_unread() {
-        let threads = threads();
-        let read = by_title(&threads, "Hold expiry");
-        let unread = mark_unread(&by_title(&threads, "Payment holds API"));
+        let read = Arc::new(fixture("Hold expiry"));
+        let unread = with_unread(fixture("Payment holds API"), 0, "2026-12-01T00:00:00Z");
+        let unread = Arc::new(unread);
         let all: Vec<Arc<Thread>> = vec![Arc::clone(&read), Arc::clone(&unread)];
         let groups = Groups::of(&all);
         let listing = |held: &HashSet<ThreadId>, section, unread_only| {
-            outline_threads(Listing {
-                threads: &all,
-                groups: &groups,
-                section,
-                query: None,
-                unread_only,
-                held,
-            })
-            .iter()
-            .map(|thread| thread.title.clone())
-            .collect::<Vec<_>>()
+            outline_threads(&all, &groups, section, None, unread_only, held)
+                .iter()
+                .map(|thread| thread.title.clone())
+                .collect::<Vec<_>>()
         };
         let none = HashSet::new();
         assert_eq!(
@@ -389,7 +313,7 @@ mod tests {
 
     #[test]
     fn pull_request_lists_hold_each_thread_once_and_skip_settled() {
-        let threads = threads();
+        let threads = fixture_threads();
         let groups = Groups::of(&threads);
         let titles = |list: &[Arc<Thread>]| -> Vec<String> {
             list.iter().map(|thread| thread.title.clone()).collect()
@@ -432,9 +356,9 @@ mod tests {
 
     #[test]
     fn pins_keep_their_order_once_each_and_skip_gone_items() {
-        let threads = threads();
-        let first = by_title(&threads, "Hold expiry").id.clone();
-        let second = by_title(&threads, "Payment holds API").id.clone();
+        let threads = fixture_threads();
+        let first = fixture("Hold expiry").id;
+        let second = fixture("Payment holds API").id;
         let pins = sanitize_pins(vec![
             first.clone(),
             second.clone(),

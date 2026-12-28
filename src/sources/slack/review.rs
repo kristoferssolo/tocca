@@ -2,20 +2,14 @@
 //! shares. The normal Slack thread fetch handles inbox contexts, with each
 //! top-level channel post belonging to its own Slack thread.
 
-#[cfg(test)]
-use crate::domain::PullRequest;
 use crate::{
     domain::pull_request_url,
     mrkdwn::push_escaped,
-    sources::slack::{
-        SlackClient, SlackError,
-        error::{self, SlackPayload},
-        messages::SlackMessage,
-    },
+    sources::slack::{SlackClient, SlackError, error, messages::SlackMessage},
 };
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
-use std::{fmt::Write, slice};
+use serde::{Serialize, de::IgnoredAny};
+use std::{borrow::Cow, fmt::Write};
 
 const POST_MESSAGE: &str = "chat.postMessage";
 
@@ -36,56 +30,31 @@ impl SharedPullRequest {
     }
 }
 
-/// Every pull request posted to the review channel in the lookback window,
-/// once each, in the order they were first posted.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SharedPullRequests(Vec<SharedPullRequest>);
-
-impl SharedPullRequests {
-    /// The post of pull request `number` in `repo`, which is `owner/name` in
-    /// any case.
-    #[must_use]
-    pub fn get(&self, repo: &str, number: u64) -> Option<&SharedPullRequest> {
-        self.0.iter().find(|shared| shared.is(repo, number))
-    }
-
-    pub fn iter(&self) -> slice::Iter<'_, SharedPullRequest> {
-        self.0.iter()
-    }
-
-    /// Collects the pull request links in `messages`, keeping each one's
-    /// earliest post.
-    pub(super) fn from_messages(messages: &[SlackMessage]) -> Result<Self, SlackError> {
-        let mut shared: Vec<SharedPullRequest> = Vec::new();
-        for message in messages {
-            let mut links = pull_request_links(&message.text).peekable();
-            if links.peek().is_none() {
-                continue;
-            }
-            let at = error::timestamp(&message.ts)?;
-            for (repo, number) in links {
-                match shared.iter_mut().find(|known| known.is(repo, number)) {
-                    Some(known) => known.shared_at = known.shared_at.min(at),
-                    None => shared.push(SharedPullRequest {
-                        repo: repo.to_owned(),
-                        number,
-                        shared_at: at,
-                    }),
-                }
+/// Every pull request linked in the review channel's `messages`, once each
+/// with its earliest post, in the order they were first posted
+pub(super) fn shared_pull_requests(
+    messages: &[SlackMessage],
+) -> Result<Vec<SharedPullRequest>, SlackError> {
+    let mut shared: Vec<SharedPullRequest> = Vec::new();
+    for message in messages {
+        let mut links = pull_request_links(&message.text).peekable();
+        if links.peek().is_none() {
+            continue;
+        }
+        let at = error::timestamp(&message.ts)?;
+        for (repo, number) in links {
+            match shared.iter_mut().find(|known| known.is(repo, number)) {
+                Some(known) => known.shared_at = known.shared_at.min(at),
+                None => shared.push(SharedPullRequest {
+                    repo: repo.to_owned(),
+                    number,
+                    shared_at: at,
+                }),
             }
         }
-        shared.sort_by_key(|known| known.shared_at);
-        Ok(Self(shared))
     }
-}
-
-impl<'a> IntoIterator for &'a SharedPullRequests {
-    type Item = &'a SharedPullRequest;
-    type IntoIter = slice::Iter<'a, SharedPullRequest>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
+    shared.sort_by_key(|known| known.shared_at);
+    Ok(shared)
 }
 
 /// The `(owner/name, number)` of every GitHub pull request URL in a
@@ -96,33 +65,23 @@ fn pull_request_links(text: &str) -> impl Iterator<Item = (&str, u64)> {
         .filter_map(pull_request_url)
 }
 
-/// Appends a pull request's linked title to `out`. Slack needs `&`, `<`, and
-/// `>` escaped in message text, and shows them unescaped.
-fn push_review_text(out: &mut String, title: &str, url: &str) {
-    out.push('<');
-    out.push_str(url);
-    out.push('|');
-    push_escaped(out, title);
-    out.push('>');
+/// A pull request's linked title. Slack needs `&`, `<`, and `>` escaped in
+/// message text, and shows them unescaped.
+fn review_text(post: &ReviewPost<'_>) -> String {
+    let mut title = String::new();
+    push_escaped(&mut title, &post.title);
+    format!("<{}|{title}>", post.url)
 }
 
 /// The text of one review post. A single pull request is its linked title;
 /// several are a stack, numbered in the order to review them.
 fn post_text(posts: &[ReviewPost<'_>]) -> String {
     if let [post] = posts {
-        let mut out = String::with_capacity(
-            post.url
-                .len()
-                .saturating_add(post.title.len())
-                .saturating_add(3),
-        );
-        push_review_text(&mut out, post.title, post.url);
-        return out;
+        return review_text(post);
     }
     let mut out = String::from("Stacked, review in order:");
     for (position, post) in (1_u32..).zip(posts) {
-        let _ = write!(out, "\n{position}. ");
-        push_review_text(&mut out, post.title, post.url);
+        let _ = write!(out, "\n{position}. {}", review_text(post));
     }
     out
 }
@@ -130,20 +89,8 @@ fn post_text(posts: &[ReviewPost<'_>]) -> String {
 pub(super) struct ReviewPost<'a> {
     pub(super) repo: &'a str,
     pub(super) number: u64,
-    pub(super) title: &'a str,
-    pub(super) url: &'a str,
-}
-
-#[cfg(test)]
-impl<'a> From<&'a PullRequest> for ReviewPost<'a> {
-    fn from(pr: &'a PullRequest) -> Self {
-        Self {
-            repo: &pr.repo,
-            number: pr.number,
-            title: &pr.title,
-            url: &pr.url,
-        }
-    }
+    pub(super) title: Cow<'a, str>,
+    pub(super) url: Cow<'a, str>,
 }
 
 /// Body of `chat.postMessage`.
@@ -155,29 +102,14 @@ struct PostMessage<'a> {
     unfurl_media: bool,
 }
 
-/// Response of `chat.postMessage`, of which only the new message's `ts` is
-/// read.
-#[derive(Debug, Deserialize)]
-struct Posted {
-    #[serde(default)]
-    ok: bool,
-    ts: String,
-}
-
-impl SlackPayload for Posted {
-    fn is_ok(&self) -> bool {
-        self.ok
-    }
-}
-
 impl SlackClient {
     pub(super) async fn shared_since(
         &self,
         channel_id: &str,
         oldest: Timestamp,
-    ) -> Result<SharedPullRequests, SlackError> {
+    ) -> Result<Vec<SharedPullRequest>, SlackError> {
         let messages = self.history(channel_id, oldest).await?;
-        SharedPullRequests::from_messages(&messages)
+        shared_pull_requests(&messages)
     }
 
     pub(super) async fn share_since(
@@ -185,15 +117,17 @@ impl SlackClient {
         channel_id: &str,
         posts: &[ReviewPost<'_>],
         oldest: Timestamp,
-    ) -> Result<Vec<SharedPullRequest>, SlackError> {
+    ) -> Result<(), SlackError> {
         if posts.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let shared = self.shared_since(channel_id, oldest).await?;
-        if let Some((post, known)) = posts
-            .iter()
-            .find_map(|post| Some((post, shared.get(post.repo, post.number)?)))
-        {
+        if let Some((post, known)) = posts.iter().find_map(|post| {
+            let known = shared
+                .iter()
+                .find(|known| known.is(post.repo, post.number))?;
+            Some((post, known))
+        }) {
             return Err(SlackError::AlreadyShared {
                 repo: post.repo.to_owned(),
                 number: post.number,
@@ -206,34 +140,25 @@ impl SlackClient {
             unfurl_links: false,
             unfurl_media: false,
         };
-        let posted: Posted = self.post(POST_MESSAGE, &body).await?;
-        let shared_at = error::timestamp(&posted.ts)?;
-        Ok(posts
-            .iter()
-            .map(|post| SharedPullRequest {
-                repo: post.repo.to_owned(),
-                number: post.number,
-                shared_at,
-            })
-            .collect())
+        // Slack posted the message, whatever the rest of its answer holds
+        let _: IgnoredAny = self.post(POST_MESSAGE, &body).await?;
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        domain::PrRole,
-        fixtures::builders,
-        sources::slack::tests::{client, fixture_json, ok_json, server},
+    use crate::sources::slack::tests::{
+        client, fixture_json, mount_review_posts, ok_json, review_history, server,
     };
-    use claims::{assert_none, assert_ok, assert_some};
-    use rstest::{fixture, rstest};
+    use claims::assert_ok;
+    use rstest::rstest;
     use serde_json::json;
     use std::assert_matches;
     use wiremock::{
-        Mock, MockBuilder, MockServer, ResponseTemplate,
-        matchers::{body_json, header, method, path, query_param, query_param_is_missing},
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_json, header, method, path, query_param},
     };
 
     /// 2026-12-11T00:00:00Z
@@ -247,20 +172,20 @@ mod tests {
         time.parse().unwrap()
     }
 
-    #[fixture]
-    fn pull_request() -> PullRequest {
-        PullRequest {
-            repo: "northwind/billing-api".to_owned(),
-            url: "https://github.com/northwind/billing-api/pull/400".to_owned(),
-            role: PrRole::Author,
-            ..builders::pull_request(
-                ("billing-api", 400),
-                "DEMO-60: Map pre-offer status",
-                builders::person("sam", "Sam Rivers"),
-                at("2026-12-11T12:00:00Z"),
-            )
-        }
-    }
+    const POST: ReviewPost<'static> = ReviewPost {
+        repo: "northwind/billing-api",
+        number: 400,
+        title: Cow::Borrowed("DEMO-60: Map pre-offer status"),
+        url: Cow::Borrowed("https://github.com/northwind/billing-api/pull/400"),
+    };
+
+    /// The top of a stack on [`POST`], with a title to escape
+    const SECOND: ReviewPost<'static> = ReviewPost {
+        repo: "northwind/billing-api",
+        number: 401,
+        title: Cow::Borrowed("DEMO-60: Use <T> & | in offers"),
+        url: Cow::Borrowed("https://github.com/northwind/billing-api/pull/401"),
+    };
 
     fn post_of(repo: &str, number: u64, shared_at: &str) -> SharedPullRequest {
         SharedPullRequest {
@@ -294,56 +219,34 @@ mod tests {
         assert_eq!(pull_request_links(text).collect::<Vec<_>>(), expected);
     }
 
-    fn review_history() -> MockBuilder {
-        Mock::given(method("GET"))
-            .and(path("/api/conversations.history"))
-            .and(header("authorization", "Bearer xoxp-test-token"))
-            .and(query_param("channel", "C0REVIEW"))
-            .and(query_param("oldest", OLDEST))
-            .and(query_param("limit", "200"))
-    }
-
-    async fn mount_review_history(server: &MockServer) {
-        review_history()
-            .and(query_param_is_missing("cursor"))
-            .respond_with(ok_json(&fixture_json("history_review_page_1.json")))
-            .expect(1)
-            .mount(server)
-            .await;
-        review_history()
-            .and(query_param("cursor", "bmV4dF90czoxNzk2OTgzMjAw"))
-            .respond_with(ok_json(&fixture_json("history_review_page_2.json")))
-            .expect(1)
-            .mount(server)
-            .await;
+    async fn mount_history(server: &MockServer) {
+        mount_review_posts(server, || {
+            review_history().and(query_param("oldest", OLDEST))
+        })
+        .await;
     }
 
     #[rstest]
     #[tokio::test]
     async fn shared_pull_requests_read_every_page(#[future(awt)] server: MockServer) {
-        mount_review_history(&server).await;
+        mount_history(&server).await;
 
         let shared = assert_ok!(client(&server).shared_since("C0REVIEW", oldest()).await);
 
         assert_eq!(
-            shared.iter().cloned().collect::<Vec<_>>(),
+            shared,
             [
                 post_of("northwind/billing-api", 365, "2026-12-11T08:00:00.0004Z"),
                 post_of("northwind/web", 88, "2026-12-11T11:00:00.0002Z"),
                 post_of("northwind/web", 91, "2026-12-11T11:00:00.0002Z"),
             ]
         );
-        assert_some!(shared.get("Northwind/Billing-API", 365));
-        assert_none!(shared.get("northwind/billing-api", 366));
     }
 
     #[rstest]
     #[tokio::test]
-    async fn sharing_posts_the_linked_title_without_unfurling(
-        #[future(awt)] server: MockServer,
-        pull_request: PullRequest,
-    ) {
-        mount_review_history(&server).await;
+    async fn sharing_posts_the_linked_title_without_unfurling(#[future(awt)] server: MockServer) {
+        mount_history(&server).await;
         Mock::given(method("POST"))
             .and(path("/api/chat.postMessage"))
             .and(header("authorization", "Bearer xoxp-test-token"))
@@ -359,33 +262,11 @@ mod tests {
             .mount(&server)
             .await;
 
-        let posted = assert_ok!(
+        assert_ok!(
             client(&server)
-                .share_since("C0REVIEW", &[(&pull_request).into()], oldest())
+                .share_since("C0REVIEW", &[POST], oldest())
                 .await
         );
-
-        assert_eq!(
-            posted,
-            [post_of(
-                "northwind/billing-api",
-                400,
-                "2026-12-11T13:00:00.0001Z"
-            )]
-        );
-    }
-
-    /// The bottom and top of a two-PR stack, the top with a title to escape
-    fn stack(bottom: &PullRequest) -> [ReviewPost<'_>; 2] {
-        [
-            bottom.into(),
-            ReviewPost {
-                repo: "northwind/billing-api",
-                number: 401,
-                title: "DEMO-60: Use <T> & | in offers",
-                url: "https://github.com/northwind/billing-api/pull/401",
-            },
-        ]
     }
 
     const STACK_TEXT: &str = "Stacked, review in order:\n\
@@ -396,9 +277,8 @@ mod tests {
     #[tokio::test]
     async fn sharing_a_stack_posts_one_message_that_reads_back_as_every_member(
         #[future(awt)] server: MockServer,
-        pull_request: PullRequest,
     ) {
-        mount_review_history(&server).await;
+        mount_history(&server).await;
         Mock::given(method("POST"))
             .and(path("/api/chat.postMessage"))
             .and(body_json(json!({
@@ -412,24 +292,24 @@ mod tests {
             .mount(&server)
             .await;
 
-        let posted = assert_ok!(
+        assert_ok!(
             client(&server)
-                .share_since("C0REVIEW", &stack(&pull_request), oldest())
+                .share_since("C0REVIEW", &[POST, SECOND], oldest())
                 .await
         );
 
-        let expected = [
-            post_of("northwind/billing-api", 400, "2026-12-11T13:00:00.0001Z"),
-            post_of("northwind/billing-api", 401, "2026-12-11T13:00:00.0001Z"),
-        ];
-        assert_eq!(posted, expected);
         let message: SlackMessage = assert_ok!(serde_json::from_value(json!({
             "ts": "1796994000.000100",
             "text": STACK_TEXT,
             "user": "U0ME",
         })));
-        let read_back = assert_ok!(SharedPullRequests::from_messages(&[message]));
-        assert_eq!(read_back.iter().cloned().collect::<Vec<_>>(), expected);
+        assert_eq!(
+            assert_ok!(shared_pull_requests(&[message])),
+            [
+                post_of("northwind/billing-api", 400, "2026-12-11T13:00:00.0001Z"),
+                post_of("northwind/billing-api", 401, "2026-12-11T13:00:00.0001Z"),
+            ]
+        );
     }
 
     #[rstest]
@@ -438,11 +318,10 @@ mod tests {
     #[tokio::test]
     async fn refuses_already_shared_pull_requests_without_posting(
         #[future(awt)] server: MockServer,
-        pull_request: PullRequest,
         #[case] in_stack: bool,
         #[case] shared_repo: &str,
     ) {
-        mount_review_history(&server).await;
+        mount_history(&server).await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(500))
             .expect(0)
@@ -451,11 +330,11 @@ mod tests {
         let shared = ReviewPost {
             repo: shared_repo,
             number: 365,
-            title: "DEMO-59: Already posted",
-            url: "https://github.com/northwind/billing-api/pull/365",
+            title: "DEMO-59: Already posted".into(),
+            url: "https://github.com/northwind/billing-api/pull/365".into(),
         };
         let posts = if in_stack {
-            vec![(&pull_request).into(), shared]
+            vec![POST, shared]
         } else {
             vec![shared]
         };
@@ -469,11 +348,8 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    async fn sharing_to_a_channel_the_user_left_is_reported(
-        #[future(awt)] server: MockServer,
-        pull_request: PullRequest,
-    ) {
-        mount_review_history(&server).await;
+    async fn sharing_to_a_channel_the_user_left_is_reported(#[future(awt)] server: MockServer) {
+        mount_history(&server).await;
         Mock::given(method("POST"))
             .and(path("/api/chat.postMessage"))
             .respond_with(ok_json(&json!({ "ok": false, "error": "not_in_channel" })))
@@ -482,7 +358,7 @@ mod tests {
 
         assert_matches!(
             client(&server)
-                .share_since("C0REVIEW", &[(&pull_request).into()], oldest())
+                .share_since("C0REVIEW", &[POST], oldest())
                 .await,
             Err(SlackError::NotInChannel {
                 method: "chat.postMessage"

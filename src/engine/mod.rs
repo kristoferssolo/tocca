@@ -150,9 +150,7 @@ use crate::{
             MessageActivity, context_turn, holds_at, quiet_channel_since, unread_since, with_mark,
         },
         waits::{unanswered_question, with_wait},
-        workflow::{
-            AuthoredPrSummary, TicketStep, collect_thread_actions, ready_actions, ticket_step,
-        },
+        workflow::{AuthoredPrs, TicketStep, collect_thread_actions, ready_actions, ticket_step},
     },
 };
 use jiff::Timestamp;
@@ -161,7 +159,6 @@ use std::collections::{HashMap, HashSet};
 /// Snapshot used to derive threads without reading any sources or storage
 #[derive(Debug)]
 pub struct Input<'a> {
-    pub contexts: &'a [Context],
     pub marks: &'a HashMap<ThreadId, Mark>,
     /// Work items the user put in Waiting by hand
     pub waits: &'a HashMap<ThreadId, Wait>,
@@ -180,16 +177,10 @@ pub struct Input<'a> {
     pub reads: &'a ReadState,
 }
 
-/// Builds the current threads. Pass the snapshot time to evaluate snoozes
-#[must_use]
-pub fn build_threads(input: &Input<'_>, now: Timestamp) -> Vec<Thread> {
-    build_threads_from_slices(input, &[input.contexts], now)
-}
-
 /// Builds the current threads from pre-partitioned context slices without
-/// concatenating them into a single buffer.
-#[must_use]
-pub(crate) fn build_threads_from_slices(
+/// concatenating them into a single buffer. Pass the snapshot time to evaluate
+/// snoozes
+pub fn build_threads(
     input: &Input<'_>,
     context_slices: &[&[Context]],
     now: Timestamp,
@@ -231,7 +222,7 @@ fn evaluate_contexts(
     id: &ThreadId,
     contexts: &[&Context],
     (ticket, step): (Option<&Ticket>, &TicketStep),
-    authored: &AuthoredPrSummary,
+    authored: &AuthoredPrs<'_>,
     stored: Option<Mark>,
     input: &Input<'_>,
     key_buf: &mut String,
@@ -244,6 +235,7 @@ fn evaluate_contexts(
         latest_call: None,
         has_unmoved_ticket: false,
     };
+    let has_open_pr = authored.has_open_pr();
     for &context in contexts {
         let own_step = match context {
             Context::Ticket(this) if ticket.is_some_and(|ticket| ticket.key == this.key) => step,
@@ -259,7 +251,7 @@ fn evaluate_contexts(
         {
             evaluated.has_unmoved_ticket = true;
         }
-        let auto = context_turn(context, id, authored.has_open_pr(), own_step);
+        let auto = context_turn(context, id, has_open_pr, own_step);
         let (mark, placement, read) = lookup_context_state(context, input, key_buf);
         let mut activity = MessageActivity::of(context);
         evaluated.latest_others = evaluated.latest_others.max(activity.others);
@@ -300,7 +292,7 @@ fn build_thread(
     key_buf: &mut String,
 ) -> Thread {
     let ticket = leading_ticket(&id, contexts);
-    let authored = AuthoredPrSummary::of(contexts);
+    let authored = AuthoredPrs::of(contexts);
     let step = ticket
         .filter(|ticket| !ticket.not_mine)
         .map_or(TicketStep::None, |ticket| {
@@ -325,7 +317,6 @@ fn build_thread(
     );
     let (manual, automatic) = step.into_actions();
     let actions = collect_thread_actions(
-        contexts,
         &authored,
         manual,
         share_stacks,
@@ -336,8 +327,8 @@ fn build_thread(
     // Settling hides the thread, so a ticket still to be moved on, by hand or
     // once its code is on staging, keeps it in view
     let settled_on_merge = authored
-        .merged_at
-        .filter(|_| input.auto_settle_on_merge && authored.all_finished() && !has_unmoved_ticket);
+        .merged_at()
+        .filter(|_| input.auto_settle_on_merge && !authored.has_open_pr() && !has_unmoved_ticket);
     let mark = with_merge_settle(stored, settled_on_merge, now);
     let active_at = latest_active.unwrap_or(updated_at);
     let derived = thread_state(
@@ -356,7 +347,6 @@ fn build_thread(
         &actions,
         latest_others,
         now,
-        key_buf,
     );
     let asked = if waiting.is_none() && state == ThreadState::Inbox && actions.is_empty() {
         unanswered_question(&thread_contexts, latest_others)
@@ -372,13 +362,7 @@ fn build_thread(
         state,
         actions,
         automatic,
-        ready: ready_actions(
-            contexts,
-            &authored,
-            ready_stacks,
-            input.shared_for_review,
-            key_buf,
-        ),
+        ready: ready_actions(&authored, ready_stacks, input.shared_for_review, key_buf),
         waiting,
         asked,
         updated_at,
@@ -548,6 +532,45 @@ mod tests {
         builders::ticket(key, "Build a tower", (status, category), time(8))
     }
 
+    /// What the engine reads besides contexts, empty unless a test fills it in
+    #[derive(Default)]
+    pub(super) struct Stored {
+        pub marks: HashMap<ThreadId, Mark>,
+        pub waits: HashMap<ThreadId, Wait>,
+        pub context_marks: HashMap<String, ContextMark>,
+        pub shared: HashSet<ThreadId>,
+        pub workflow: WorkflowConfig,
+        pub auto_transitions: HashMap<TicketKey, Timestamp>,
+        pub keep_after_merge: bool,
+        pub placements: HashMap<String, Placement>,
+        pub reads: ReadState,
+    }
+
+    impl Stored {
+        pub(super) fn threads(&self, contexts: &[Context], now: i64) -> Vec<Thread> {
+            let input = Input {
+                marks: &self.marks,
+                waits: &self.waits,
+                context_marks: &self.context_marks,
+                shared_for_review: &self.shared,
+                jira_projects: &["TWR", "INV"],
+                workflow: &self.workflow,
+                auto_transitions: &self.auto_transitions,
+                auto_settle_on_merge: !self.keep_after_merge,
+                placements: &self.placements,
+                reads: &self.reads,
+            };
+            build_threads(&input, &[contexts], time(now))
+        }
+
+        /// The one thread `contexts` make
+        pub(super) fn thread(&self, contexts: &[Context], now: i64) -> Thread {
+            let threads = self.threads(contexts, now);
+            assert_eq!(threads.len(), 1);
+            assert_some!(threads.into_iter().next())
+        }
+    }
+
     pub(super) fn single_thread(
         contexts: &[Context],
         shared: &HashSet<ThreadId>,
@@ -556,24 +579,12 @@ mod tests {
         let marks = mark.map_or_else(HashMap::new, |mark| {
             HashMap::from([(ThreadId::for_pull_request("example/blocks", 1), mark)])
         });
-        let threads = build_threads(
-            &Input {
-                contexts,
-                marks: &marks,
-                waits: &HashMap::new(),
-                context_marks: &HashMap::new(),
-                shared_for_review: shared,
-                jira_projects: &["TWR"],
-                workflow: &WorkflowConfig::default(),
-                auto_transitions: &HashMap::new(),
-                auto_settle_on_merge: true,
-                placements: &HashMap::new(),
-                reads: &ReadState::default(),
-            },
-            time(20),
-        );
-        assert_eq!(threads.len(), 1);
-        assert_some!(threads.into_iter().next())
+        Stored {
+            marks,
+            shared: shared.clone(),
+            ..Stored::default()
+        }
+        .thread(contexts, 20)
     }
 
     /// A Slack thread with messages `(from_me, second)`
@@ -595,20 +606,6 @@ mod tests {
         pr.merged_at = Some(time(MERGED_AT));
         pr.staging = staging;
         Context::PullRequest(pr)
-    }
-
-    fn slack_reply(from_me: bool, second: i64) -> Context {
-        Context::Slack(SlackThread {
-            skipped: 0,
-            skipped_mention_at: None,
-            channel_id: "C-TOWERS".to_owned(),
-            channel_name: "tower-planning".to_owned(),
-            kind: ChannelKind::Channel,
-            thread_ts: "1784548800.000100".to_owned(),
-            permalink: "https://example.test/slack/towers".to_owned(),
-            messages: vec![message(from_me, second)],
-            ticket: Some(tower_key()),
-        })
     }
 
     /// Builds the TWR-17 thread with every authored PR already shared and any
@@ -645,24 +642,15 @@ mod tests {
                 (context.key(), placement)
             })
             .collect();
-        let threads = build_threads(
-            &Input {
-                contexts,
-                marks: &marks,
-                waits: &HashMap::new(),
-                context_marks: &HashMap::new(),
-                shared_for_review: &shared,
-                jira_projects: &["TWR"],
-                workflow: &WorkflowConfig::default(),
-                auto_transitions: &auto_transitions,
-                auto_settle_on_merge: on_merge,
-                placements: &placements,
-                reads: &ReadState::default(),
-            },
-            time(20),
-        );
-        assert_eq!(threads.len(), 1);
-        assert_some!(threads.into_iter().next())
+        Stored {
+            marks,
+            shared,
+            auto_transitions,
+            keep_after_merge: !on_merge,
+            placements,
+            ..Stored::default()
+        }
+        .thread(contexts, 20)
     }
 
     pub(super) fn said(from_me: bool, second: i64, mentions_me: bool) -> Message {
@@ -695,24 +683,11 @@ mod tests {
             .iter()
             .map(|(context, mark)| (context.key(), *mark))
             .collect();
-        let threads = build_threads(
-            &Input {
-                contexts,
-                marks: &HashMap::new(),
-                waits: &HashMap::new(),
-                context_marks: &context_marks,
-                shared_for_review: &HashSet::new(),
-                jira_projects: &["TWR"],
-                workflow: &WorkflowConfig::default(),
-                auto_transitions: &HashMap::new(),
-                auto_settle_on_merge: true,
-                placements: &HashMap::new(),
-                reads: &ReadState::default(),
-            },
-            time(20),
-        );
-        assert_eq!(threads.len(), 1);
-        assert_some!(threads.into_iter().next())
+        Stored {
+            context_marks,
+            ..Stored::default()
+        }
+        .thread(contexts, 20)
     }
 
     /// A top-level DM message from someone else, about `ticket` if any
@@ -771,8 +746,8 @@ mod tests {
     #[case::in_qa("QA", None, None, true, ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::past_qa("Ready for production", None, None, true, ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::on_merge_off("QA", None, None, false, ThreadState::Waiting)]
-    #[case::reply_after_merge("QA", Some(slack_reply(false, 15)), None, true, ThreadState::Todo)]
-    #[case::own_reply_after_merge("QA", Some(slack_reply(true, 15)), None, true, ThreadState::Settled { at: time(MERGED_AT) })]
+    #[case::reply_after_merge("QA", Some(channel(&[(false, 15)])), None, true, ThreadState::Todo)]
+    #[case::own_reply_after_merge("QA", Some(channel(&[(true, 15)])), None, true, ThreadState::Settled { at: time(MERGED_AT) })]
     #[case::open_pr(
         "In review",
         Some(Context::PullRequest(pr(9, Author, Open))),

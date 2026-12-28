@@ -35,7 +35,6 @@ pub enum Group {
 
 impl Group {
     /// Whether someone or something waits for it
-    #[must_use]
     pub const fn is_immediate(self) -> bool {
         !matches!(self, Self::Continue)
     }
@@ -64,7 +63,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    #[must_use]
     pub const fn group(&self) -> Group {
         match self {
             Self::Reply => Group::Respond,
@@ -97,7 +95,6 @@ impl Kind {
 
     /// Whether marking its source done clears the request. A one-click fix
     /// and a due reminder outlast that, and a note takes no status.
-    #[must_use]
     pub const fn ends_with_source(&self) -> bool {
         !matches!(self, Self::Fix(_) | Self::FollowUp | Self::Note)
     }
@@ -136,13 +133,11 @@ pub struct Request {
 
 impl Request {
     /// The source it comes from
-    #[must_use]
     pub fn source(&self) -> Option<&ThreadContext> {
         self.thread.contexts.get(self.context)
     }
 
     /// What it asks for, as a step to take
-    #[must_use]
     pub fn label(&self) -> String {
         match (&self.kind, &self.place) {
             (Kind::Reply, Some(_)) => format!("Reply to {}", self.title),
@@ -151,7 +146,6 @@ impl Request {
     }
 
     /// The step with where it comes from, for where its source does not show
-    #[must_use]
     pub fn summary(&self) -> String {
         let label = self.label();
         match &self.place {
@@ -166,7 +160,6 @@ impl Request {
 ///
 /// Work items in Waiting, Snoozed, or Settled ask nothing. A stack of pull
 /// requests is shared once, even when its members sit in several items.
-#[must_use]
 pub fn requests(threads: &[Arc<Thread>]) -> Vec<Request> {
     let mut found: Vec<Request> = Vec::new();
     let mut stacks: HashMap<Action, usize> = HashMap::new();
@@ -266,20 +259,12 @@ pub mod tests {
     use super::*;
     use crate::{
         domain::{ContextStatus, PullRequest, ThreadId, Turn, Waiting},
-        ui::tests::fixture_threads,
+        ui::{attention::tests::HOLDS, view::tests::fixture},
     };
     use claims::{assert_some, assert_some_eq};
     use rstest::rstest;
 
-    pub const HOLDS: &str = "Payment holds API";
     pub const EXPIRY: &str = "Hold expiry";
-
-    pub fn fixture(title: &str) -> Thread {
-        let found = fixture_threads()
-            .into_iter()
-            .find(|thread| thread.title == title);
-        assert_some!(found)
-    }
 
     pub fn of(threads: impl IntoIterator<Item = Thread>) -> Vec<Request> {
         requests(&threads.into_iter().map(Arc::new).collect::<Vec<_>>())

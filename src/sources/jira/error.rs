@@ -102,7 +102,6 @@ pub enum JiraError {
 
 impl JiraError {
     /// What kind of failure this is, for logs that must not carry its text
-    #[must_use]
     pub fn failure_kind(&self) -> FailureKind {
         match self {
             Self::Http(error) => FailureKind::of_request(error),
@@ -158,25 +157,20 @@ impl JiraErrorBody {
 
 impl fmt::Display for JiraErrorBody {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut first = true;
-        for message in &self.error_messages {
-            if !first {
-                formatter.write_str("; ")?;
-            }
-            formatter.write_str(message)?;
-            first = false;
+        let fields = self
+            .errors
+            .iter()
+            .map(|(field, message)| format!("{field}: {message}"));
+        let details = self
+            .error_messages
+            .iter()
+            .cloned()
+            .chain(fields)
+            .collect::<Vec<_>>();
+        if details.is_empty() {
+            return formatter.write_str("no details");
         }
-        for (field, message) in &self.errors {
-            if !first {
-                formatter.write_str("; ")?;
-            }
-            write!(formatter, "{field}: {message}")?;
-            first = false;
-        }
-        if first {
-            formatter.write_str("no details")?;
-        }
-        Ok(())
+        formatter.write_str(&details.join("; "))
     }
 }
 

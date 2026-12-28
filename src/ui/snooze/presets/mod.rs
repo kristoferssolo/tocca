@@ -40,6 +40,7 @@ use jiff::{
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use strum::{Display, EnumIter, EnumString};
 
 /// The most options a snooze menu lists, besides Indefinitely and Custom.
 pub const MAX_PRESETS: usize = 8;
@@ -51,15 +52,29 @@ pub const MAX_PRESET_MINUTES: u32 = 30 * 24 * 60;
 pub const INDEFINITE_UNTIL: Timestamp = Timestamp::constant(253_402_128_000, 0);
 
 /// Whether a snooze lasts until the user wakes the item by hand.
-#[must_use]
 pub fn is_indefinite(until: Timestamp) -> bool {
     until >= INDEFINITE_UNTIL
 }
 
 /// The day a set-time preset wakes. A weekday is its next occurrence after
 /// today.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    Display,
+    EnumIter,
+    EnumString,
+)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
 pub enum PresetDay {
     Today,
     Tomorrow,
@@ -73,18 +88,6 @@ pub enum PresetDay {
 }
 
 impl PresetDay {
-    pub const ALL: [Self; 9] = [
-        Self::Today,
-        Self::Tomorrow,
-        Self::Monday,
-        Self::Tuesday,
-        Self::Wednesday,
-        Self::Thursday,
-        Self::Friday,
-        Self::Saturday,
-        Self::Sunday,
-    ];
-
     const fn weekday(self) -> Option<Weekday> {
         match self {
             Self::Today | Self::Tomorrow => None,
@@ -98,7 +101,6 @@ impl PresetDay {
         }
     }
 
-    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Today => "Today",
@@ -111,27 +113,6 @@ impl PresetDay {
             Self::Saturday => "Saturday",
             Self::Sunday => "Sunday",
         }
-    }
-
-    /// The stored name, as in `"monday"`
-    #[must_use]
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Today => "today",
-            Self::Tomorrow => "tomorrow",
-            Self::Monday => "monday",
-            Self::Tuesday => "tuesday",
-            Self::Wednesday => "wednesday",
-            Self::Thursday => "thursday",
-            Self::Friday => "friday",
-            Self::Saturday => "saturday",
-            Self::Sunday => "sunday",
-        }
-    }
-
-    #[must_use]
-    pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|day| day.key() == key)
     }
 
     /// Days from `today` until this day: a weekday that is today means next
@@ -150,7 +131,7 @@ impl PresetDay {
 }
 
 /// A local time of day, stored as `HH:MM`
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct TimeOfDay {
     hour: i8,
@@ -163,7 +144,6 @@ impl TimeOfDay {
     }
 
     /// Reads `HH:MM` with a 24-hour clock, and nothing looser.
-    #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let (hour, minute) = text.split_once(':')?;
         let two_digits = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit());
@@ -175,7 +155,6 @@ impl TimeOfDay {
         ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some(Self { hour, minute })
     }
 
-    #[must_use]
     pub const fn hour(self) -> i8 {
         self.hour
     }
@@ -214,7 +193,7 @@ impl From<TimeOfDay> for String {
 
 /// One option in the snooze menu. `After` wakes a fixed time from now; `At`
 /// wakes at a local time on a day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SnoozePreset {
     After { minutes: u32 },
@@ -241,11 +220,10 @@ pub const DEFAULT_PRESETS: [SnoozePreset; 5] = [
 
 impl SnoozePreset {
     /// Identifies the preset in a menu, as in `after:60` or `at:today:18:00`
-    #[must_use]
     pub fn id(self) -> String {
         match self {
             Self::After { minutes } => format!("after:{minutes}"),
-            Self::At { day, time } => format!("at:{}:{time}", day.key()),
+            Self::At { day, time } => format!("at:{day}:{time}"),
         }
     }
 
@@ -259,7 +237,6 @@ impl SnoozePreset {
 
 /// Keeps the presets a stored list may hold: valid durations, and no more
 /// than [`MAX_PRESETS`].
-#[must_use]
 pub fn sanitize(presets: Vec<SnoozePreset>) -> Vec<SnoozePreset> {
     presets
         .into_iter()
@@ -279,7 +256,6 @@ pub enum DurationUnit {
 impl DurationUnit {
     pub const ALL: [Self; 3] = [Self::Minutes, Self::Hours, Self::Days];
 
-    #[must_use]
     pub const fn minutes(self) -> u32 {
         match self {
             Self::Minutes => 1,
@@ -288,22 +264,11 @@ impl DurationUnit {
         }
     }
 
-    #[must_use]
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Minutes => "minutes",
-            Self::Hours => "hours",
-            Self::Days => "days",
-        }
-    }
-
-    #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|unit| unit.key() == key)
+        Self::ALL.into_iter().find(|unit| unit.name(2) == key)
     }
 
     /// The unit's name for `count` of it, as in `hour` or `hours`
-    #[must_use]
     pub const fn name(self, count: u32) -> &'static str {
         match (self, count) {
             (Self::Minutes, 1) => "minute",
@@ -317,7 +282,6 @@ impl DurationUnit {
 }
 
 /// `minutes` in the largest unit that divides it evenly.
-#[must_use]
 pub fn split_minutes(minutes: u32) -> (u32, DurationUnit) {
     [DurationUnit::Days, DurationUnit::Hours]
         .into_iter()
@@ -342,7 +306,6 @@ pub struct SnoozeOption {
 }
 
 /// The always-present last preset that snoozes until woken by hand.
-#[must_use]
 pub fn indefinite() -> SnoozeOption {
     SnoozeOption {
         id: "indefinite".to_owned(),
@@ -366,7 +329,7 @@ pub enum CustomSnooze<'a> {
 mod tests {
     use super::*;
     use crate::ui::snooze::presets::resolve::resolve;
-    use claims::{assert_ok, assert_some, assert_some_eq};
+    use claims::{assert_ok, assert_ok_eq, assert_some, assert_some_eq};
     use jiff::{ZonedDateTime, tz::TimeZone};
     use rstest::rstest;
 
@@ -648,6 +611,26 @@ mod tests {
         claims::assert_err!(serde_json::from_str::<Vec<SnoozePreset>>(
             r#"[{"kind":"at","day":"monday","time":"9:00"}]"#
         ));
+    }
+
+    #[rstest]
+    #[case(PresetDay::Today, "today")]
+    #[case(PresetDay::Tomorrow, "tomorrow")]
+    #[case(PresetDay::Monday, "monday")]
+    #[case(PresetDay::Tuesday, "tuesday")]
+    #[case(PresetDay::Wednesday, "wednesday")]
+    #[case(PresetDay::Thursday, "thursday")]
+    #[case(PresetDay::Friday, "friday")]
+    #[case(PresetDay::Saturday, "saturday")]
+    #[case(PresetDay::Sunday, "sunday")]
+    fn preset_days_keep_their_stored_names(#[case] day: PresetDay, #[case] name: &str) {
+        let preset = on(day, "09:00");
+        assert_eq!(preset.id(), format!("at:{name}:09:00"));
+        assert_ok_eq!(name.parse::<PresetDay>(), day);
+
+        let stored = format!(r#"{{"kind":"at","day":"{name}","time":"09:00"}}"#);
+        assert_ok_eq!(serde_json::from_str::<SnoozePreset>(&stored), preset);
+        assert_ok_eq!(serde_json::to_string(&preset), stored);
     }
 
     #[test]

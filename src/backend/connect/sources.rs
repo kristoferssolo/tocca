@@ -1,11 +1,11 @@
 use crate::{
     config::{Config, GitHubConfig, JiraConfig, SecretToken, SlackConfig},
     sources::{
-        github::GitHubError,
+        github::{GitHubClient, GitHubError},
         jira::JiraClient,
         slack::{SlackClient, SlackSource},
     },
-    sync::{GitHubSource, GitHubSourceConfig, JiraSource},
+    sync::{GitHubSource, JiraSource},
 };
 use dioxus::logger::tracing::warn;
 use reqwest::Client;
@@ -16,7 +16,7 @@ pub(super) fn jira_source(http: Client, config: &JiraConfig, token: &SecretToken
 }
 
 pub(super) fn jira_client(http: Client, config: &JiraConfig, token: &SecretToken) -> JiraClient {
-    JiraClient::with_http_client(
+    JiraClient::new(
         http,
         &config.site_url,
         &config.account_email,
@@ -35,18 +35,18 @@ pub(super) fn github_source(
         login,
         merged_within_days,
     } = &config.github;
-    GitHubSource::with_http_client(
+    GitHubClient::new(
         http,
-        GitHubSourceConfig {
-            token: token.expose_secret().to_owned(),
-            api_base: api_base.to_string(),
-            organization: organization.clone(),
-            login: login.clone(),
-            ticket_projects: config.jira.project_prefixes.clone(),
-            merged_within_days: *merged_within_days,
-            staging_workflow: config.staging_workflow.clone(),
-        },
+        token.expose_secret(),
+        api_base,
+        organization.clone(),
+        login.clone(),
+        config.jira.project_prefixes.clone(),
     )
+    .map(|client| {
+        let client = client.with_staging_workflow(config.staging_workflow.clone());
+        GitHubSource::new(client, *merged_within_days)
+    })
     .inspect_err(|error| {
         warn!(
             failure = %error.failure_kind(),
@@ -64,7 +64,7 @@ pub(super) fn slack_source(http: Client, config: &Config, token: &SecretToken) -
         excluded_channels,
     } = &config.slack;
     let lookback = Duration::from_hours(u64::from(*lookback_days).saturating_mul(24));
-    let client = SlackClient::with_http_client(
+    let client = SlackClient::new(
         http,
         api_base,
         token.expose_secret(),

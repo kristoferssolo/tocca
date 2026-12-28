@@ -1,13 +1,9 @@
-#[cfg(feature = "github")]
-use crate::sources::github::GitHubError;
-#[cfg(feature = "jira")]
-use crate::sources::jira::JiraError;
 use crate::{
-    domain::{ThreadId, TicketKey},
+    domain::{Source, ThreadId, TicketKey},
     failure::FailureKind,
-    store::{Source, StoreError},
+    sources::{github::GitHubError, jira::JiraError},
+    store::StoreError,
 };
-#[cfg(feature = "github")]
 use jiff::Timestamp;
 use std::{error::Error as StdError, sync::Arc, time::Duration};
 use thiserror::Error;
@@ -25,7 +21,6 @@ pub struct SourceError {
 
 impl SourceError {
     /// Create an error with a user-facing message
-    #[must_use]
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -36,7 +31,7 @@ impl SourceError {
     }
 
     /// Create a rate-limit error carrying an optional server retry hint
-    #[must_use]
+    #[cfg(test)]
     pub fn rate_limited(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
         Self {
             message: message.into(),
@@ -47,7 +42,6 @@ impl SourceError {
     }
 
     /// Create a timeout error for a source operation
-    #[must_use]
     pub fn timeout(source: Source, timeout: Duration) -> Self {
         Self::new(format!(
             "{source} request timed out after {}s",
@@ -56,60 +50,42 @@ impl SourceError {
         .with_kind(FailureKind::Timeout)
     }
 
-    /// Wrap an underlying source client error, preserving its error chain
-    #[must_use]
-    pub fn with_source(error: impl StdError + Send + Sync + 'static) -> Self {
-        Self::from_error_with_retry_after(error, None)
-    }
-
     /// Wrap an underlying source client error together with a rate-limit retry hint
-    #[must_use]
     pub fn from_error_with_retry_after(
         error: impl StdError + Send + Sync + 'static,
+        kind: FailureKind,
         retry_after: Option<Duration>,
     ) -> Self {
         Self {
             message: error.to_string(),
-            kind: FailureKind::Other,
+            kind,
             retry_after,
             source: Some(Box::new(error)),
         }
     }
 
     /// Set what kind of failure this is, for [`Self::kind`]
-    #[must_use]
     pub const fn with_kind(mut self, kind: FailureKind) -> Self {
         self.kind = kind;
         self
     }
 
-    /// Attach a rate-limit retry hint to this error
-    #[must_use]
-    pub const fn with_retry_after(mut self, retry_after: Duration) -> Self {
-        self.retry_after = Some(retry_after);
-        self
-    }
-
     /// Human-readable message suitable for persisting in `sync_state.last_error`
-    #[must_use]
     pub fn message(&self) -> &str {
         &self.message
     }
 
     /// What kind of failure this is, safe to log where [`Self::message`] is not
-    #[must_use]
     pub const fn kind(&self) -> FailureKind {
         self.kind
     }
 
     /// Minimum wait requested by the upstream service before retrying, if any
-    #[must_use]
     pub const fn retry_after(&self) -> Option<Duration> {
         self.retry_after
     }
 }
 
-#[cfg(feature = "jira")]
 impl From<JiraError> for SourceError {
     fn from(error: JiraError) -> Self {
         let retry_after = match &error {
@@ -117,11 +93,10 @@ impl From<JiraError> for SourceError {
             _ => None,
         };
         let kind = error.failure_kind();
-        Self::from_error_with_retry_after(error, retry_after).with_kind(kind)
+        Self::from_error_with_retry_after(error, kind, retry_after)
     }
 }
 
-#[cfg(feature = "github")]
 impl From<GitHubError> for SourceError {
     fn from(error: GitHubError) -> Self {
         let retry_after = match &error {
@@ -132,11 +107,10 @@ impl From<GitHubError> for SourceError {
             _ => None,
         };
         let kind = error.failure_kind();
-        Self::from_error_with_retry_after(error, retry_after).with_kind(kind)
+        Self::from_error_with_retry_after(error, kind, retry_after)
     }
 }
 
-#[cfg(feature = "github")]
 fn github_retry_after(
     retry_after: Option<Duration>,
     resets_at: Option<Timestamp>,
@@ -144,12 +118,7 @@ fn github_retry_after(
 ) -> Option<Duration> {
     let reset_wait =
         resets_at.map(|at| Duration::try_from(now.duration_until(at)).unwrap_or(Duration::ZERO));
-    match (retry_after, reset_wait) {
-        (Some(delay), Some(reset)) => Some(delay.max(reset)),
-        (Some(delay), None) => Some(delay),
-        (None, Some(reset)) => Some(reset),
-        (None, None) => None,
-    }
+    retry_after.max(reset_wait)
 }
 
 /// Errors returned by [`crate::sync::SyncService`] operations
@@ -159,7 +128,7 @@ pub enum SyncError {
     #[error("store error: {0}")]
     Store(#[source] Arc<StoreError>),
 
-    /// Action or single-source refresh targeted a source that was not registered
+    /// Action targeted a source that was not registered
     #[error("source `{0}` is not configured")]
     SourceNotConfigured(Source),
 
@@ -202,7 +171,6 @@ pub enum SyncError {
 
 impl SyncError {
     /// What kind of failure this is, safe to log where the message is not
-    #[must_use]
     pub const fn failure_kind(&self) -> FailureKind {
         match self {
             Self::Store(_) => FailureKind::Store,
@@ -231,10 +199,9 @@ pub type Result<T> = std::result::Result<T, SyncError>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claims::{assert_none, assert_ok, assert_some_eq};
+    use claims::{assert_ok, assert_some_eq};
     use rstest::rstest;
 
-    #[cfg(feature = "jira")]
     #[test]
     fn maps_jira_rate_limit_hint() {
         let err = SourceError::from(JiraError::RateLimited {
@@ -244,7 +211,6 @@ mod tests {
         assert!(err.message().contains("rate limiting"));
     }
 
-    #[cfg(feature = "github")]
     #[rstest]
     #[case::retry_after_only(Some(Duration::from_secs(30)), None, Some(Duration::from_secs(30)))]
     #[case::future_reset_only(None, Some("2026-12-11T10:02:00Z"), Some(Duration::from_secs(120)))]
@@ -262,14 +228,6 @@ mod tests {
     ) {
         let now: Timestamp = assert_ok!("2026-12-11T10:00:00Z".parse());
         let resets_at = resets_at.map(|raw| assert_ok!(raw.parse::<Timestamp>()));
-        let actual = github_retry_after(retry_after, resets_at, now);
-        match expected {
-            Some(duration) => {
-                assert_some_eq!(actual, duration);
-            }
-            None => {
-                assert_none!(actual);
-            }
-        }
+        assert_eq!(github_retry_after(retry_after, resets_at, now), expected);
     }
 }

@@ -255,8 +255,12 @@ mod tests {
     use super::*;
     use crate::{
         domain::ThreadState,
-        ui::attention::requests::tests::{
-            EXPIRY, HOLDS, fixture, of, summaries, with_pull_request,
+        ui::{
+            attention::{
+                requests::tests::{EXPIRY, of, summaries, with_pull_request},
+                tests::HOLDS,
+            },
+            view::tests::fixture,
         },
     };
     use claims::assert_some;

@@ -20,8 +20,8 @@ pub enum SlackError {
     /// `account_inactive`: the token is wrong, revoked, or its user is gone.
     #[error("Slack rejected the token on {method}: {code}")]
     InvalidAuth { method: &'static str, code: String },
-    /// `missing_scope`: the token lacks a scope. `needed` names it and
-    /// `provided` lists the token's scopes, when Slack says.
+    /// `missing_scope`: the token lacks the scope `needed`, when Slack
+    /// names it.
     #[error(
         "{method} needs the {} scope, which the token lacks",
         needed.as_deref().unwrap_or("unnamed")
@@ -29,7 +29,6 @@ pub enum SlackError {
     MissingScope {
         method: &'static str,
         needed: Option<String>,
-        provided: Option<String>,
     },
     /// `not_in_channel`: the user must join the channel first, such as before
     /// posting to the review channel.
@@ -78,7 +77,6 @@ pub enum SlackError {
 
 impl SlackError {
     /// What kind of failure this is, for logs that must not carry its text
-    #[must_use]
     pub fn failure_kind(&self) -> FailureKind {
         match self {
             Self::Http(error) => FailureKind::of_request(error),
@@ -100,41 +98,20 @@ struct Envelope {
     ok: bool,
     error: Option<String>,
     needed: Option<String>,
-    provided: Option<String>,
-}
-
-/// A Slack Web API payload that includes the top-level `ok` flag so successful
-/// responses can be decoded in a single JSON pass.
-pub(super) trait SlackPayload: DeserializeOwned {
-    fn is_ok(&self) -> bool;
-}
-
-#[cfg(test)]
-impl SlackPayload for serde_json::Value {
-    fn is_ok(&self) -> bool {
-        self.get("ok").and_then(Self::as_bool).unwrap_or(false)
-    }
 }
 
 /// Decodes the body of an HTTP 200 response from `method`, turning
 /// `ok: false` into the matching error.
-pub(super) fn decode<T: SlackPayload>(method: &'static str, body: &[u8]) -> Result<T, SlackError> {
-    match serde_json::from_slice::<T>(body) {
-        Ok(payload) if payload.is_ok() => Ok(payload),
-        Ok(_) => {
-            let envelope: Envelope = serde_json::from_slice(body)
-                .map_err(|source| SlackError::Decode { method, source })?;
-            Err(from_envelope(method, envelope))
-        }
-        Err(source) => {
-            if let Ok(envelope) = serde_json::from_slice::<Envelope>(body)
-                && !envelope.ok
-            {
-                return Err(from_envelope(method, envelope));
-            }
-            Err(SlackError::Decode { method, source })
-        }
+pub(super) fn decode<T: DeserializeOwned>(
+    method: &'static str,
+    body: &[u8],
+) -> Result<T, SlackError> {
+    let decode_error = |source| SlackError::Decode { method, source };
+    let envelope: Envelope = serde_json::from_slice(body).map_err(decode_error)?;
+    if !envelope.ok {
+        return Err(from_envelope(method, envelope));
     }
+    serde_json::from_slice(body).map_err(decode_error)
 }
 
 fn from_envelope(method: &'static str, envelope: Envelope) -> SlackError {
@@ -146,7 +123,6 @@ fn from_envelope(method: &'static str, envelope: Envelope) -> SlackError {
         "missing_scope" => SlackError::MissingScope {
             method,
             needed: envelope.needed,
-            provided: envelope.provided,
         },
         "not_in_channel" => SlackError::NotInChannel { method },
         _ => SlackError::Api { method, code },
@@ -213,8 +189,7 @@ mod tests {
         );
         assert_matches!(
             error,
-            SlackError::MissingScope { needed: Some(needed), provided: Some(provided), .. }
-                if needed == "chat:write" && provided.starts_with("channels:history,")
+            SlackError::MissingScope { needed: Some(needed), .. } if needed == "chat:write"
         );
     }
 

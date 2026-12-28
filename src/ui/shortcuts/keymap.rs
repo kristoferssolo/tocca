@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
-    fmt,
+    fmt, iter,
 };
 use strum::IntoEnumIterator;
 
@@ -41,7 +41,6 @@ pub struct Chord(String);
 
 impl Chord {
     /// Reads a chord spelled the one way `shortcuts.js` spells it.
-    #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let (ordered, key) = match text.rsplit_once('+') {
             Some((modifiers, key)) => {
@@ -71,7 +70,6 @@ impl Chord {
 
     /// The system, text editing, or moving focus needs this chord, so no
     /// action can take it.
-    #[must_use]
     pub fn is_reserved(&self) -> bool {
         // Fields, menus, and tabs use these with modifiers too, such as ⌘←.
         let edits_or_moves = matches!(
@@ -96,7 +94,6 @@ impl Chord {
     }
 
     /// The keys to draw, modifiers first as the platform orders them
-    #[must_use]
     pub fn keys(&self, mac: bool) -> Vec<String> {
         let mut keys = Vec::with_capacity(5);
         for (modifier, name) in platform_modifiers(mac) {
@@ -132,26 +129,11 @@ impl Chord {
     }
 
     /// In one piece for text, such as `⇧U` or `Shift+U`
-    #[must_use]
     pub fn label(&self, mac: bool) -> String {
-        let mut out = String::with_capacity(self.0.len().saturating_add(4));
-        for (modifier, name) in platform_modifiers(mac) {
-            if self.has(modifier) {
-                if !mac && !out.is_empty() {
-                    out.push('+');
-                }
-                out.push_str(name);
-            }
-        }
-        if !mac && !out.is_empty() {
-            out.push('+');
-        }
-        out.push_str(&self.key_name(mac));
-        out
+        self.keys(mac).join(if mac { "" } else { "+" })
     }
 
     /// For `aria-keyshortcuts`
-    #[must_use]
     pub fn aria(&self, mac: bool) -> String {
         let key: Cow<'static, str> = match self.key() {
             "arrowup" => Cow::Borrowed("ArrowUp"),
@@ -165,25 +147,18 @@ impl Chord {
             "backspace" => Cow::Borrowed("Backspace"),
             _ => self.key_name(mac),
         };
-        let mut out = String::with_capacity(self.0.len().saturating_add(8));
-        for modifier in MODIFIERS {
-            if self.has(modifier) {
-                if !out.is_empty() {
-                    out.push('+');
-                }
-                out.push_str(match modifier {
-                    "mod" if mac => "Meta",
-                    "alt" => "Alt",
-                    "shift" => "Shift",
-                    _ => "Control",
-                });
-            }
-        }
-        if !out.is_empty() {
-            out.push('+');
-        }
-        out.push_str(&key);
-        out
+        MODIFIERS
+            .into_iter()
+            .filter(|modifier| self.has(modifier))
+            .map(|modifier| match modifier {
+                "mod" if mac => "Meta",
+                "alt" => "Alt",
+                "shift" => "Shift",
+                _ => "Control",
+            })
+            .chain(iter::once(key.as_ref()))
+            .collect::<Vec<_>>()
+            .join("+")
     }
 }
 
@@ -218,7 +193,6 @@ pub struct Keymap {
 impl Keymap {
     /// Reads stored keys, dropping actions this version does not have, keys
     /// no action may take, and all but the first of two on one key.
-    #[must_use]
     pub fn from_stored(stored: &HashMap<String, Option<String>>) -> Self {
         let mut keymap = Self::default();
         for command in Command::iter() {
@@ -258,24 +232,20 @@ impl Keymap {
     }
 
     /// The key that runs `command`
-    #[must_use]
     pub fn chord(&self, command: Command) -> Option<Chord> {
         self.chord_str(command).map(|key| Chord(key.to_owned()))
     }
 
     /// The user changed the key of `command`
-    #[must_use]
     pub fn is_custom(&self, command: Command) -> bool {
         self.custom.contains_key(&command)
     }
 
-    #[must_use]
     pub fn is_changed(&self) -> bool {
         !self.custom.is_empty()
     }
 
     /// The action other than `command` that `chord` runs
-    #[must_use]
     pub fn owner(&self, chord: &Chord, command: Command) -> Option<Command> {
         Command::iter()
             .find(|other| *other != command && self.chord_str(*other) == Some(chord.0.as_str()))
@@ -309,40 +279,15 @@ impl Keymap {
 
     /// Whether the keybindings search `query` finds `command`, by its name,
     /// one of its other names, or its key
-    #[cfg(test)]
-    #[must_use]
     pub fn matches(&self, command: Command, query: &str, mac: bool) -> bool {
-        let query = query.trim();
-        if query.is_empty() {
-            return true;
-        }
-        self.matches_normalized(command, &query.to_lowercase(), mac)
-    }
-
-    /// Whether `command` matches `query` (already trimmed and lowercased),
-    /// checking its name, aliases, and assigned key.
-    #[must_use]
-    pub fn matches_normalized(&self, command: Command, query: &str, mac: bool) -> bool {
-        if query.is_empty() {
-            return true;
-        }
+        let query = query.trim().to_lowercase();
         let is_key = self
             .chord(command)
             .is_some_and(|chord| chord.0 == query || chord.label(mac).to_lowercase() == query);
-        if is_key {
-            return true;
-        }
-        if !query.is_ascii() {
-            return false;
-        }
-        let needle = query.as_bytes();
-        std::iter::once(command.label())
-            .chain(command.aliases().iter().copied())
-            .any(|name| {
-                name.as_bytes()
-                    .windows(needle.len())
-                    .any(|window| window.eq_ignore_ascii_case(needle))
-            })
+        is_key
+            || iter::once(command.label())
+                .chain(command.aliases().iter().copied())
+                .any(|name| name.to_lowercase().contains(&query))
     }
 }
 

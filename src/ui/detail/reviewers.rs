@@ -6,8 +6,8 @@ use crate::{
     ui::{
         AppState,
         detail::header::{ActionButton, ActionButtons},
-        icons::{Glyph, Icon},
-        snooze::step_focus,
+        icons::{Caret, Glyph, Icon},
+        snooze::{MenuPopup, step_focus},
         state::People,
         view::{ReviewerChoice, ReviewerRow},
     },
@@ -226,9 +226,7 @@ fn ReviewerMenu(
                     if let Some(label) = label {
                         "{label}"
                     }
-                    span { class: "inline-flex rotate-90",
-                        Icon { glyph: Glyph::ChevronRight }
-                    }
+                    Caret {}
                 }
             }
             if open {
@@ -244,14 +242,6 @@ fn ReviewerMenu(
 fn ReviewerList(menu: String, pr: PullRequest, choice: ReviewerChoice) -> Element {
     let state = use_context::<AppState>();
     let mut filter = use_signal(String::new);
-    // A list that leaves while open, as after a live update, must not come
-    // back open.
-    let open_menu = menu.clone();
-    use_drop(move || {
-        if state.snooze_menu.peek().as_deref() == Some(open_menu.as_str()) {
-            state.close_snooze_menu();
-        }
-    });
     let trigger = format!("{menu}-trigger");
     let wanted = filter.read().trim().to_lowercase();
     let shown = choice
@@ -273,16 +263,7 @@ fn ReviewerList(menu: String, pr: PullRequest, choice: ReviewerChoice) -> Elemen
         People::Loaded(_) => None,
     };
     rsx! {
-        div {
-            class: "snooze-backdrop",
-            "aria-hidden": "true",
-            onclick: move |_| state.close_snooze_menu(),
-        }
-        div {
-            id: "{menu}",
-            role: "dialog",
-            aria_label: "Reviewers",
-            class: "snooze-menu",
+        MenuPopup { id: menu.clone(), role: "dialog", label: "Reviewers",
             input {
                 id: "{menu}-0",
                 class: "reviewer-filter",

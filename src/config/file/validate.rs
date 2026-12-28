@@ -80,7 +80,7 @@ pub(super) fn resolve_path(
     Ok(config.parent().unwrap_or_else(|| Path::new("")).join(path))
 }
 
-pub(super) fn invalid(path: &Path, field: &str, reason: &'static str) -> ConfigError {
+pub fn invalid(path: &Path, field: &str, reason: &'static str) -> ConfigError {
     ConfigError::Field {
         path: path.to_owned(),
         field: field.to_owned(),

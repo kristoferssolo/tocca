@@ -17,14 +17,10 @@ impl CachedInputs {
     }
 
     /// Removes the mark and the wait of `thread_id`
-    pub(in crate::sync) fn remove_mark(&mut self, thread_id: &ThreadId) -> bool {
-        let had_mark = self.marks.remove(thread_id).is_some();
-        let had_wait = self.forget_wait(thread_id);
-        let removed = had_mark || had_wait;
-        if removed {
-            self.dirty_threads = true;
-        }
-        removed
+    pub(in crate::sync) fn remove_mark(&mut self, thread_id: &ThreadId) {
+        self.dirty_threads = true;
+        self.marks.remove(thread_id);
+        self.forget_wait(thread_id);
     }
 
     /// Sets the wait of `thread_id`, which replaces its snooze or settle mark
@@ -36,10 +32,10 @@ impl CachedInputs {
     }
 
     /// Drops the wait of `thread_id`, held or lapsed, which the caller also
-    /// removes from the store; returns whether one held
-    fn forget_wait(&mut self, thread_id: &ThreadId) -> bool {
+    /// removes from the store
+    fn forget_wait(&mut self, thread_id: &ThreadId) {
         self.lapsed_waits.retain(|(lapsed, _)| lapsed != thread_id);
-        self.waits.remove(thread_id).is_some()
+        self.waits.remove(thread_id);
     }
 
     pub(in crate::sync) const fn has_lapsed_waits(&self) -> bool {
@@ -69,12 +65,9 @@ impl CachedInputs {
         !self.context_marks.is_empty()
     }
 
-    pub(in crate::sync) fn remove_context_mark(&mut self, context_key: &str) -> bool {
-        let removed = self.context_marks.remove(context_key).is_some();
-        if removed {
-            self.dirty_threads = true;
-        }
-        removed
+    pub(in crate::sync) fn remove_context_mark(&mut self, context_key: &str) {
+        self.dirty_threads = true;
+        self.context_marks.remove(context_key);
     }
 
     pub(in crate::sync) const fn reads(&self) -> &ReadState {
@@ -149,20 +142,17 @@ impl CachedInputs {
         upsert_ticket(&mut self.jira, ticket);
     }
 
-    /// Records that Jira moved `key` to `status`, ahead of the next fetch,
-    /// returning whether the ticket is cached
-    pub(in crate::sync) fn start_ticket(&mut self, key: &TicketKey, status: &str) -> bool {
+    /// Records that Jira moved `key` to `status`, ahead of the next fetch
+    pub(in crate::sync) fn start_ticket(&mut self, key: &TicketKey, status: &str) {
+        self.dirty_threads = true;
         for context in &mut self.jira {
             if let Context::Ticket(ticket) = context
                 && ticket.key == *key
             {
                 status.clone_into(&mut ticket.status);
                 ticket.category = StatusCategory::InProgress;
-                self.dirty_threads = true;
-                return true;
             }
         }
-        false
     }
 
     pub(in crate::sync) fn add_note(&mut self, note: Note) {
@@ -170,28 +160,21 @@ impl CachedInputs {
         self.notes.push(Context::Note(note));
     }
 
-    pub(in crate::sync) fn edit_note(&mut self, updated: &Note) -> bool {
+    pub(in crate::sync) fn edit_note(&mut self, updated: &Note) {
+        self.dirty_threads = true;
         for context in &mut self.notes {
             if let Context::Note(existing) = context
                 && existing.id == updated.id
             {
                 existing.text.clone_from(&updated.text);
-                self.dirty_threads = true;
-                return true;
             }
         }
-        false
     }
 
-    pub(in crate::sync) fn delete_note(&mut self, id: &NoteId) -> bool {
-        let before = self.notes.len();
+    pub(in crate::sync) fn delete_note(&mut self, id: &NoteId) {
+        self.dirty_threads = true;
         self.notes
             .retain(|context| !matches!(context, Context::Note(note) if note.id == *id));
-        let deleted = self.notes.len() < before;
-        if deleted {
-            self.dirty_threads = true;
-        }
-        deleted
     }
 
     pub(in crate::sync) fn record_auto_transition(&mut self, key: TicketKey, merged_at: Timestamp) {

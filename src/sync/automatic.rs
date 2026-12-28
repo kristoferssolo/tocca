@@ -1,7 +1,7 @@
 use crate::{
-    domain::{Action, TicketKey},
+    domain::{Action, Source, TicketKey},
     engine::latest_merge,
-    store::{Source, SourceSyncWrite},
+    store::SourceSyncWrite,
     sync::{
         RefreshReport, SyncService,
         error::{Result, SyncError},
@@ -90,9 +90,7 @@ impl SyncService {
                 .record_auto_transition(&key, merged_at, attempted_at)
                 .await?;
             self.inner
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+                .lock_state()
                 .record_auto_transition(key.clone(), merged_at);
 
             match self.perform_action(&action).await {
@@ -114,18 +112,7 @@ impl SyncService {
 
     fn due_transitions(&self) -> Vec<Due> {
         let snapshot = self.snapshot();
-        if !snapshot
-            .threads
-            .iter()
-            .any(|thread| !thread.automatic.is_empty())
-        {
-            return Vec::new();
-        }
-        let state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let state = self.inner.lock_state();
         snapshot
             .threads
             .iter()
@@ -180,22 +167,21 @@ mod tests {
         },
         fixtures::builders,
         store::Store,
-        sync::{ContextSource, SourceError, SourceFetch, TicketTransitioner},
+        sync::{
+            ContextSource, SourceError, SourceFetch, SourceFuture, TicketTransitioner,
+            tests::{FakeSource, open_store, ts},
+        },
     };
     use claims::{assert_ok, assert_some};
     use std::{
         collections::HashMap,
-        future::{Future, ready},
+        future::ready,
         sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
         },
     };
-    use tempfile::{TempDir, tempdir};
-
-    fn ts(raw: &str) -> Timestamp {
-        assert_ok!(raw.parse())
-    }
+    use tempfile::TempDir;
 
     fn key() -> TicketKey {
         assert_some!(TicketKey::parse("OPS-42"))
@@ -248,18 +234,20 @@ mod tests {
             Source::Jira
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
             let status = self.status.lock().expect("lock").clone();
-            ready(Ok(SourceFetch::contexts(vec![ticket(&status, self.at)])))
+            Box::pin(ready(Ok(SourceFetch::contexts(vec![ticket(
+                &status, self.at,
+            )]))))
         }
     }
 
     impl TicketTransitioner for FakeJira {
-        fn transition_ticket(
-            &self,
-            _key: &TicketKey,
-            to_status: &str,
-        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
+        fn transition_ticket<'a>(
+            &'a self,
+            _key: &'a TicketKey,
+            to_status: &'a str,
+        ) -> SourceFuture<'a, ()> {
             self.transitions.fetch_add(1, Ordering::SeqCst);
             let result = match self.outcome {
                 Outcome::Moves => {
@@ -269,27 +257,14 @@ mod tests {
                 Outcome::Bounces => Ok(()),
                 Outcome::Fails => Err(SourceError::new("transition not available")),
             };
-            ready(result)
-        }
-    }
-
-    struct FakeGitHub(Vec<Context>);
-
-    impl ContextSource for FakeGitHub {
-        fn source(&self) -> Source {
-            Source::GitHub
-        }
-
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
-            ready(Ok(SourceFetch::contexts(self.0.clone())))
+            Box::pin(ready(result))
         }
     }
 
     async fn service(
         outcome: Outcome,
     ) -> (TempDir, Store, SyncService, Arc<AtomicUsize>, Timestamp) {
-        let dir = assert_ok!(tempdir());
-        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
+        let (dir, store) = open_store().await;
         let now = ts("2026-12-11T10:00:00Z");
         let merged_at = ts("2026-12-11T09:00:00Z");
         let transitions = Arc::new(AtomicUsize::new(0));
@@ -303,7 +278,10 @@ mod tests {
                     transitions: Arc::clone(&transitions),
                     at: ts("2026-12-11T08:00:00Z"),
                 })
-                .with_source(FakeGitHub(vec![deployed_pr(merged_at)]))
+                .with_source(FakeSource::new(
+                    Source::GitHub,
+                    vec![deployed_pr(merged_at)]
+                ))
                 .build()
                 .await
         );
@@ -330,7 +308,7 @@ mod tests {
 
         assert_eq!(transitions.load(Ordering::SeqCst), 1);
         assert_eq!(
-            assert_ok!(store.load_auto_transitions().await),
+            store.saved().await.auto_transitions,
             HashMap::from([(key(), merged_at)])
         );
         let thread = only_thread(&report);
@@ -369,7 +347,7 @@ mod tests {
 
         assert_eq!(transitions.load(Ordering::SeqCst), 1);
         assert_eq!(
-            assert_ok!(store.load_auto_transitions().await),
+            store.saved().await.auto_transitions,
             HashMap::from([(key(), merged_at)])
         );
         let thread = only_thread(&report);
@@ -385,7 +363,7 @@ mod tests {
             Some("Could not move OPS-42 automatically: transition not available")
         );
 
-        assert_ok!(service.refresh_source(Source::GitHub).await);
+        assert_ok!(service.refresh_sources(&[Source::GitHub]).await);
         assert_eq!(transitions.load(Ordering::SeqCst), 1);
     }
 }

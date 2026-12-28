@@ -9,34 +9,15 @@ pub(super) fn is_table_row(line: &str) -> bool {
 /// The pipe `rows` as a table, with the first as its head when a rule of
 /// dashes, such as `| --- | :-: |`, follows it.
 pub(super) fn table(rows: &[&str]) -> Block {
-    let parse_cells = |cells: &[String]| cells.iter().map(|cell| spans(cell)).collect();
-    let parse_row = |row: &&str| parse_cells(&table_cells(row));
-    let second = rows.get(1).map(|row| table_cells(row));
-    if second.as_deref().is_some_and(is_rule) {
-        Block::Table {
-            head: rows.first().map(parse_row),
-            rows: rows
-                .get(2..)
-                .unwrap_or_default()
-                .iter()
-                .map(parse_row)
-                .collect(),
-        }
-    } else {
-        let mut parsed = Vec::with_capacity(rows.len());
-        if let Some(first) = rows.first() {
-            parsed.push(parse_row(first));
-        }
-        if let Some(second) = second {
-            parsed.push(parse_cells(&second));
-        }
-        for row in rows.get(2..).unwrap_or_default() {
-            parsed.push(parse_row(row));
-        }
-        Block::Table {
-            head: None,
-            rows: parsed,
-        }
+    let rows = rows.iter().map(|row| table_cells(row)).collect::<Vec<_>>();
+    let (head, body) = match rows.as_slice() {
+        [head, rule, body @ ..] if is_rule(rule) => (Some(head), body),
+        rows => (None, rows),
+    };
+    let parse_row = |row: &Vec<String>| row.iter().map(|cell| spans(cell)).collect();
+    Block::Table {
+        head: head.map(parse_row),
+        rows: body.iter().map(parse_row).collect(),
     }
 }
 
@@ -86,7 +67,7 @@ pub(super) fn table_cells(row: &str) -> Vec<String> {
 
 /// `cells`, each one line of mrkdwn, as a pipe row that [`crate::mrkdwn::parse`] reads back
 /// as a table row. A `|` outside a `<...>` reference is escaped as `\|`.
-#[cfg(any(feature = "jira", feature = "github"))]
+#[cfg(feature = "server")]
 pub fn table_row<S: AsRef<str>>(cells: &[S]) -> String {
     let mut row = String::from("|");
     for cell in cells {
@@ -107,12 +88,7 @@ pub fn table_row<S: AsRef<str>>(cells: &[S]) -> String {
 }
 
 /// The `| --- |` rule that marks the row above it as a table's head
-#[cfg(any(feature = "jira", feature = "github"))]
+#[cfg(feature = "server")]
 pub fn table_rule(columns: usize) -> String {
-    let mut rule = String::with_capacity(columns.saturating_mul(6).saturating_add(1));
-    rule.push('|');
-    for _ in 0..columns {
-        rule.push_str(" --- |");
-    }
-    rule
+    format!("|{}", " --- |".repeat(columns))
 }

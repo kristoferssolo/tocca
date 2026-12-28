@@ -32,12 +32,11 @@ pub fn Keybindings() -> Element {
     });
     let keymap = shortcuts.keymap.read();
     let mac = (shortcuts.mac)();
-    let normalized = query.read().trim().to_lowercase();
     let groups = Group::iter()
         .map(|group| {
             let commands = group
                 .commands()
-                .filter(|command| keymap.matches_normalized(*command, &normalized, mac))
+                .filter(|command| keymap.matches(*command, &query.read(), mac))
                 .collect::<Vec<_>>();
             (group, commands)
         })

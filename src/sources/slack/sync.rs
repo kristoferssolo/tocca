@@ -1,9 +1,9 @@
 use crate::{
-    domain::Context,
+    domain::{Context, Source},
     sources::slack::{SlackClient, SlackError, review::ReviewPost},
-    store::Source,
     sync::{
         ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceError, SourceFetch,
+        SourceFuture,
     },
 };
 use std::borrow::Cow;
@@ -17,7 +17,6 @@ pub struct SlackSource {
 
 impl SlackSource {
     /// Use `client` to read Slack threads and share pull requests in `review_channel_id`.
-    #[must_use]
     pub fn new(client: SlackClient, review_channel_id: impl Into<String>) -> Self {
         Self {
             client,
@@ -31,23 +30,28 @@ impl ContextSource for SlackSource {
         Source::Slack
     }
 
-    async fn fetch(&self) -> Result<SourceFetch, SourceError> {
-        let (threads, shared) = self
-            .client
-            .threads_and_shared_pull_requests(&self.review_channel_id)
-            .await?;
-        let contexts = threads.into_iter().map(Context::Slack).collect();
-        let shared_prs = shared
-            .iter()
-            .map(|pr| PullRequestRef::new(&pr.repo, pr.number))
-            .collect();
-        Ok(SourceFetch::with_shared_prs(contexts, shared_prs))
+    fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+        Box::pin(async move {
+            let (threads, shared) = self
+                .client
+                .threads_and_shared_pull_requests(&self.review_channel_id)
+                .await?;
+            let contexts = threads.into_iter().map(Context::Slack).collect();
+            let shared_prs = shared
+                .iter()
+                .map(|pr| PullRequestRef::new(&pr.repo, pr.number))
+                .collect();
+            Ok(SourceFetch {
+                contexts,
+                shared_prs,
+            })
+        })
     }
 }
 
 impl ReviewSharer for SlackSource {
-    async fn share_for_review(&self, prs: &[SharePullRequest]) -> Result<(), SourceError> {
-        let labels = prs
+    fn share_for_review<'a>(&'a self, prs: &'a [SharePullRequest]) -> SourceFuture<'a, ()> {
+        let posts = prs
             .iter()
             .map(|pr| {
                 let SharePullRequest {
@@ -56,30 +60,25 @@ impl ReviewSharer for SlackSource {
                     title,
                     url,
                 } = pr;
-                let title = title
-                    .as_deref()
-                    .map_or_else(|| Cow::Owned(format!("{repo}#{number}")), Cow::Borrowed);
-                let url = url.as_deref().map_or_else(
-                    || Cow::Owned(format!("https://github.com/{repo}/pull/{number}")),
-                    Cow::Borrowed,
-                );
-                (title, url)
+                ReviewPost {
+                    repo,
+                    number: *number,
+                    title: title
+                        .as_deref()
+                        .map_or_else(|| format!("{repo}#{number}").into(), Cow::Borrowed),
+                    url: url.as_deref().map_or_else(
+                        || format!("https://github.com/{repo}/pull/{number}").into(),
+                        Cow::Borrowed,
+                    ),
+                }
             })
             .collect::<Vec<_>>();
-        let posts = prs
-            .iter()
-            .zip(&labels)
-            .map(|(pr, (title, url))| ReviewPost {
-                repo: &pr.repo,
-                number: pr.number,
-                title,
-                url,
-            })
-            .collect::<Vec<_>>();
-        self.client
-            .share_since(&self.review_channel_id, &posts, self.client.oldest())
-            .await?;
-        Ok(())
+        Box::pin(async move {
+            Ok(self
+                .client
+                .share_since(&self.review_channel_id, &posts, self.client.oldest())
+                .await?)
+        })
     }
 }
 
@@ -90,7 +89,7 @@ impl From<SlackError> for SourceError {
             _ => None,
         };
         let kind = error.failure_kind();
-        Self::from_error_with_retry_after(error, retry_after).with_kind(kind)
+        Self::from_error_with_retry_after(error, kind, retry_after)
     }
 }
 
@@ -99,42 +98,24 @@ mod tests {
     use super::*;
     use crate::{
         domain::{ChannelKind, ThreadId, ThreadState},
-        sources::slack::tests::{ME, client, fixture_json, ok_json, server},
+        sources::slack::tests::{
+            ME, client, fixture_json, mount_review_posts, ok_json, review_history, server,
+        },
         store::Store,
-        sync::SyncServiceBuilder,
+        sync::SyncService,
     };
     use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
     use jiff::Timestamp;
     use rstest::rstest;
     use serde_json::json;
     use std::{assert_matches, error::Error as _, slice, time::Duration};
+    use tempfile::tempdir;
     use wiremock::{
-        Mock, MockBuilder, MockServer, ResponseTemplate,
-        matchers::{body_json, header, method, path, query_param, query_param_is_missing},
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_json, header, method, path, query_param},
     };
 
     const REVIEW: &str = "C0REVIEW";
-
-    fn review_history() -> MockBuilder {
-        Mock::given(method("GET"))
-            .and(path("/api/conversations.history"))
-            .and(query_param("channel", REVIEW))
-    }
-
-    async fn mount_review_posts(server: &MockServer) {
-        review_history()
-            .and(query_param_is_missing("cursor"))
-            .respond_with(ok_json(&fixture_json("history_review_page_1.json")))
-            .expect(1)
-            .mount(server)
-            .await;
-        review_history()
-            .and(query_param("cursor", "bmV4dF90czoxNzk2OTgzMjAw"))
-            .respond_with(ok_json(&fixture_json("history_review_page_2.json")))
-            .expect(1)
-            .mount(server)
-            .await;
-    }
 
     #[rstest]
     #[tokio::test]
@@ -181,18 +162,19 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        mount_review_posts(&server).await;
+        mount_review_posts(&server, review_history).await;
 
         let now: Timestamp = assert_ok!("2026-12-11T14:00:00Z".parse());
-        let store = assert_ok!(Store::connect("sqlite::memory:").await);
+        let dir = assert_ok!(tempdir());
+        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let service = assert_ok!(
-            SyncServiceBuilder::new(store.clone())
+            SyncService::builder(store.clone())
                 .with_clock(move || now)
                 .with_slack_action_source(SlackSource::new(client(&server), REVIEW))
                 .build()
                 .await
         );
-        let report = assert_ok!(service.refresh_source(Source::Slack).await);
+        let report = assert_ok!(service.refresh().await);
         let id = ThreadId::for_slack_thread("D0ADA", "1796988600.000800");
         let ids = report
             .snapshot
@@ -216,7 +198,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(texts, ["Do you have a minute, @lin?"]);
 
-        let shared = assert_ok!(store.load_shared_prs().await);
+        let shared = store.saved().await.shared_prs;
         assert_eq!(shared.len(), 3);
         for (repo, number) in [
             ("northwind/billing-api", 365),
@@ -229,7 +211,7 @@ mod tests {
         let until = assert_ok!("2026-12-12T14:00:00Z".parse());
         let snoozed = assert_ok!(service.snooze(&id, until).await);
         let reloaded = assert_ok!(
-            SyncServiceBuilder::new(store)
+            SyncService::builder(store)
                 .with_clock(move || now)
                 .build()
                 .await
@@ -268,7 +250,7 @@ mod tests {
             .await;
         let client = client(&server).excluding(vec!["fun".to_owned(), REVIEW.to_owned()]);
 
-        let fetch = assert_ok!(ContextSource::fetch(&SlackSource::new(client, REVIEW)).await);
+        let fetch = assert_ok!(SlackSource::new(client, REVIEW).fetch().await);
 
         assert_eq!(fetch.contexts, []);
         assert_eq!(fetch.shared_prs.len(), 3);
@@ -279,7 +261,7 @@ mod tests {
     async fn review_sharer_falls_back_to_repo_and_number_without_cached_pr(
         #[future(awt)] server: MockServer,
     ) {
-        mount_review_posts(&server).await;
+        mount_review_posts(&server, review_history).await;
         Mock::given(method("POST"))
             .and(path("/api/chat.postMessage"))
             .and(header("authorization", "Bearer xoxp-test-token"))
@@ -300,7 +282,7 @@ mod tests {
             title: None,
             url: None,
         };
-        assert_ok!(ReviewSharer::share_for_review(&source, slice::from_ref(&pr)).await);
+        assert_ok!(source.share_for_review(slice::from_ref(&pr)).await);
     }
 
     #[rstest]
@@ -312,7 +294,7 @@ mod tests {
             .mount(&server)
             .await;
         let source = SlackSource::new(client(&server), REVIEW);
-        let error = assert_err!(ContextSource::fetch(&source).await);
+        let error = assert_err!(source.fetch().await);
         assert_some_eq!(error.retry_after(), Duration::from_secs(60));
         assert_matches!(
             error

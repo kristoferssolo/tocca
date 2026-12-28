@@ -25,31 +25,22 @@ mod source;
 mod start;
 mod state;
 
-#[cfg(feature = "github")]
-pub use crate::sync::adapters::{
-    DEFAULT_GITHUB_MERGED_WITHIN_DAYS, GitHubSource, GitHubSourceConfig,
-};
-#[cfg(feature = "jira")]
-pub use crate::sync::adapters::{DEFAULT_JIRA_DONE_WITHIN_DAYS, JiraSource};
 pub use crate::sync::{
-    actions::ActionOutcome,
+    adapters::{GitHubSource, JiraSource},
     builder::SyncServiceBuilder,
     error::{Result, SourceError, SyncError},
-    polling::{PollConfig, PollHandle},
+    polling::PollHandle,
     source::{
-        ContextSource, DraftFinisher, PullRequestRef, ReviewRequester, ReviewSharer,
-        SharePullRequest, SourceFetch, TicketFetcher, TicketLinker, TicketTransitioner,
+        ContextSource, PullRequestEditor, PullRequestRef, ReviewSharer, SharePullRequest,
+        SourceFetch, SourceFuture, TicketFetcher, TicketLinker, TicketTransitioner,
     },
-    state::{InboxSnapshot, InboxSubscription},
+    state::InboxSnapshot,
 };
 use crate::{
-    store::{Source, Store},
+    domain::Source,
+    store::Store,
     sync::{
         refresh::RefreshSlot,
-        source::{
-            ErasedContextSource, ErasedDraftFinisher, ErasedReviewRequester, ErasedReviewSharer,
-            ErasedTicketFetcher, ErasedTicketLinker, ErasedTicketTransitioner,
-        },
         start::TicketMoves,
         state::{CachedInputs, RebuildConfig},
     },
@@ -80,7 +71,6 @@ pub enum SourceOutcome {
         shared_pr_count: usize,
     },
     Failed {
-        error: String,
         retry_after: Option<Duration>,
     },
 }
@@ -92,31 +82,13 @@ pub struct RefreshReport {
     pub snapshot: Arc<InboxSnapshot>,
 }
 
+#[cfg(test)]
 impl RefreshReport {
     /// Return true when every attempted source succeeded
-    #[must_use]
     pub fn all_succeeded(&self) -> bool {
         self.outcomes
             .values()
             .all(|outcome| matches!(outcome, SourceOutcome::Succeeded { .. }))
-    }
-
-    /// Return true when at least one attempted source failed
-    #[must_use]
-    pub fn has_errors(&self) -> bool {
-        !self.all_succeeded()
-    }
-
-    /// Longest rate-limit retry hint across failed sources, if any
-    #[must_use]
-    pub fn max_retry_after(&self) -> Option<Duration> {
-        self.outcomes
-            .values()
-            .filter_map(|outcome| match outcome {
-                SourceOutcome::Failed { retry_after, .. } => *retry_after,
-                SourceOutcome::Succeeded { .. } => None,
-            })
-            .max()
     }
 }
 
@@ -130,13 +102,12 @@ struct SyncServiceInner {
     store: Store,
     rebuild_config: RebuildConfig,
     source_timeout: Duration,
-    sources: BTreeMap<Source, Arc<dyn ErasedContextSource>>,
-    ticket_transitioner: Option<Arc<dyn ErasedTicketTransitioner>>,
-    ticket_linker: Option<Arc<dyn ErasedTicketLinker>>,
-    ticket_fetcher: Option<Arc<dyn ErasedTicketFetcher>>,
-    review_sharer: Option<Arc<dyn ErasedReviewSharer>>,
-    draft_finisher: Option<Arc<dyn ErasedDraftFinisher>>,
-    review_requester: Option<Arc<dyn ErasedReviewRequester>>,
+    sources: BTreeMap<Source, Arc<dyn ContextSource>>,
+    ticket_transitioner: Option<Arc<dyn TicketTransitioner>>,
+    ticket_linker: Option<Arc<dyn TicketLinker>>,
+    ticket_fetcher: Option<Arc<dyn TicketFetcher>>,
+    review_sharer: Option<Arc<dyn ReviewSharer>>,
+    pull_request_editor: Option<Arc<dyn PullRequestEditor>>,
     clock: Arc<ClockFn>,
     state: StdMutex<CachedInputs>,
     watch_tx: watch::Sender<Arc<InboxSnapshot>>,
@@ -153,6 +124,12 @@ impl SyncServiceInner {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn ticket_moves(&self) -> MutexGuard<'_, TicketMoves> {
+        self.ticket_moves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn current_snapshot(&self) -> Arc<InboxSnapshot> {
         Arc::clone(&self.watch_tx.borrow())
     }
@@ -167,21 +144,13 @@ impl SyncServiceInner {
 
 impl SyncService {
     /// Create a [`SyncServiceBuilder`] backed by `store`
-    #[must_use]
     pub fn builder(store: Store) -> SyncServiceBuilder {
         SyncServiceBuilder::new(store)
     }
 
     /// Return the latest [`InboxSnapshot`] without cloning thread vectors
-    #[must_use]
     pub fn snapshot(&self) -> Arc<InboxSnapshot> {
         self.inner.current_snapshot()
-    }
-
-    /// Subscribe to snapshot revisions for streaming or change-driven UI updates
-    #[must_use]
-    pub fn subscribe(&self) -> InboxSubscription {
-        InboxSubscription::new(self.inner.watch_tx.subscribe())
     }
 
     /// Wait until a snapshot newer than `since_revision` is published
@@ -216,29 +185,12 @@ impl SyncService {
         self.apply_automatic_after(report).await
     }
 
-    /// Refresh a single configured `source` without fetching other sources,
-    /// then apply automatic ticket transitions as [`Self::refresh`] does
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SyncError::SourceNotConfigured`] if `source` was not
-    /// registered, or [`SyncError::Store`] if `SQLite` persistence fails.
-    pub async fn refresh_source(&self, source: Source) -> Result<RefreshReport> {
-        if !self.inner.sources.contains_key(&source) {
-            return Err(SyncError::SourceNotConfigured(source));
-        }
-        let report = self.inner.refresh_selected(&[source]).await?;
-        self.apply_automatic_after(report).await
-    }
-
     /// List the external sources registered with this service
-    #[must_use]
     pub fn configured_sources(&self) -> Vec<Source> {
         self.inner.sources.keys().copied().collect()
     }
 
     /// Return whether `source` is registered with this service
-    #[must_use]
     pub fn is_source_configured(&self, source: Source) -> bool {
         self.inner.sources.contains_key(&source)
     }
@@ -284,6 +236,7 @@ mod tests {
     use claims::{assert_ok, assert_some, assert_some_eq};
     use std::{
         future::{Future, ready},
+        pin::pin,
         sync::atomic::{AtomicUsize, Ordering},
     };
     use tempfile::{TempDir, tempdir};
@@ -299,19 +252,71 @@ mod tests {
         (dir, store)
     }
 
-    struct MustNotFetchSource {
-        source: Source,
-        calls: Arc<AtomicUsize>,
+    /// Awaits `future` without Tokio advancing the paused clock while SQLite
+    /// works on its own thread, which would time out the connection pool
+    pub(super) async fn without_auto_advance<T>(future: impl Future<Output = T>) -> T {
+        let mut future = pin!(future);
+        loop {
+            tokio::select! {
+                output = &mut future => return output,
+                () = task::yield_now() => {}
+            }
+        }
     }
 
-    impl ContextSource for MustNotFetchSource {
+    /// Reads the snapshots `service` publishes from now on
+    pub(super) struct Subscription(watch::Receiver<Arc<InboxSnapshot>>);
+
+    pub(super) fn subscribe(service: &SyncService) -> Subscription {
+        Subscription(service.inner.watch_tx.subscribe())
+    }
+
+    impl Subscription {
+        pub(super) async fn next_change(&mut self) -> Option<Arc<InboxSnapshot>> {
+            self.0.changed().await.ok()?;
+            Some(Arc::clone(&self.0.borrow_and_update()))
+        }
+
+        pub(super) fn has_changed(&self) -> bool {
+            assert_ok!(self.0.has_changed())
+        }
+    }
+
+    /// Source whose contexts a test can change between the fetches it counts
+    #[derive(Clone)]
+    pub(super) struct FakeSource {
+        source: Source,
+        pub(super) contexts: Arc<StdMutex<Vec<Context>>>,
+        fetches: Arc<AtomicUsize>,
+    }
+
+    impl FakeSource {
+        pub(super) fn new(source: Source, contexts: Vec<Context>) -> Self {
+            Self {
+                source,
+                contexts: Arc::new(StdMutex::new(contexts)),
+                fetches: Arc::default(),
+            }
+        }
+
+        pub(super) fn set(&self, contexts: Vec<Context>) {
+            *self.contexts.lock().expect("lock") = contexts;
+        }
+
+        pub(super) fn fetches(&self) -> usize {
+            self.fetches.load(Ordering::SeqCst)
+        }
+    }
+
+    impl ContextSource for FakeSource {
         fn source(&self) -> Source {
             self.source
         }
 
-        fn fetch(&self) -> impl Future<Output = std::result::Result<SourceFetch, SourceError>> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            ready(Ok(SourceFetch::default()))
+        fn fetch(&self) -> SourceFuture<'_, SourceFetch> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            let contexts = self.contexts.lock().expect("lock").clone();
+            Box::pin(ready(Ok(SourceFetch::contexts(contexts))))
         }
     }
 
@@ -363,24 +368,19 @@ mod tests {
                 .await
         );
 
-        let network_calls = Arc::new(AtomicUsize::new(0));
+        let jira = FakeSource::new(Source::Jira, Vec::new());
+        let github = FakeSource::new(Source::GitHub, Vec::new());
         let service = assert_ok!(
             SyncService::builder(store)
                 .jira_projects(["OPS"])
                 .with_clock(move || at)
-                .with_source(MustNotFetchSource {
-                    source: Source::Jira,
-                    calls: Arc::clone(&network_calls),
-                })
-                .with_source(MustNotFetchSource {
-                    source: Source::GitHub,
-                    calls: Arc::clone(&network_calls),
-                })
+                .with_source(jira.clone())
+                .with_source(github.clone())
                 .build()
                 .await
         );
 
-        assert_eq!(network_calls.load(Ordering::SeqCst), 0);
+        assert_eq!((jira.fetches(), github.fetches()), (0, 0));
 
         let snapshot = service.snapshot();
         assert_eq!(snapshot.revision, 0);

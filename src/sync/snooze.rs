@@ -1,6 +1,6 @@
-use crate::{
-    domain::ThreadState,
-    sync::{SyncServiceInner, state::InboxSnapshot},
+use crate::sync::{
+    SyncServiceInner,
+    state::{InboxSnapshot, earliest_expiry},
 };
 use jiff::Timestamp;
 use std::{
@@ -29,7 +29,8 @@ async fn run_snooze_expiry(
     mut watch_rx: watch::Receiver<Arc<InboxSnapshot>>,
 ) {
     loop {
-        let earliest = earliest_snooze(&watch_rx.borrow_and_update());
+        let earliest =
+            earliest_expiry(watch_rx.borrow_and_update().threads.iter().map(Arc::as_ref));
         let Some(until) = earliest else {
             if watch_rx.changed().await.is_err() {
                 break;
@@ -45,10 +46,9 @@ async fn run_snooze_expiry(
             let Some(wait) = duration_until(now, until) else {
                 let _ = inner.mutate_and_rebuild(|_| {});
                 drop(inner);
-                // Guard against a test clock that regresses between checks.
-                if earliest_snooze(&watch_rx.borrow()) == Some(until) {
-                    task::yield_now().await;
-                }
+                // The rebuild reads the clock again, so one that moved back
+                // keeps the snooze and must not spin here
+                task::yield_now().await;
                 continue;
             };
             wait
@@ -72,19 +72,6 @@ async fn run_snooze_expiry(
     }
 }
 
-/// The earliest time a snooze ends or a wait's reminder falls due
-fn earliest_snooze(snapshot: &InboxSnapshot) -> Option<Timestamp> {
-    snapshot
-        .threads
-        .iter()
-        .filter_map(|thread| match thread.state {
-            ThreadState::Snoozed { until } => Some(until),
-            ThreadState::Waiting => thread.waiting.and_then(|waiting| waiting.remind_at),
-            ThreadState::Inbox | ThreadState::Todo | ThreadState::Settled { .. } => None,
-        })
-        .min()
-}
-
 fn duration_until(now: Timestamp, until: Timestamp) -> Option<Duration> {
     if until <= now {
         return None;
@@ -101,12 +88,11 @@ fn duration_until(now: Timestamp, until: Timestamp) -> Option<Duration> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Context, Mark, StatusCategory, ThreadId, TicketKey},
+        domain::{Context, Mark, Source, StatusCategory, ThreadId, ThreadState, TicketKey},
         fixtures::builders,
-        store::Source,
         sync::{
-            InboxSubscription, SyncService,
-            tests::{open_store, ts},
+            SyncService,
+            tests::{Subscription, open_store, subscribe, ts, without_auto_advance},
         },
     };
     use claims::{assert_ok, assert_some};
@@ -150,23 +136,21 @@ mod tests {
         }
     }
 
-    /// Run a real SQLite operation without Tokio auto-advancing pending timers
-    /// while the runtime waits for sqlx's background worker thread.
-    async fn without_auto_advance<T>(future: impl Future<Output = T>) -> T {
-        time::resume();
-        let output = future.await;
-        time::pause();
-        output
-    }
-
     struct Setup {
         _dir: TempDir,
         service: SyncService,
-        sub: InboxSubscription,
+        sub: Subscription,
         clock_calls: Arc<AtomicUsize>,
     }
 
+    /// A service whose clock has stood still since before it was built, so a
+    /// slow start does not bring an expiry closer
     async fn setup(keys: &[&str], marks: &[(&str, Mark)]) -> Setup {
+        time::pause();
+        without_auto_advance(build(keys, marks)).await
+    }
+
+    async fn build(keys: &[&str], marks: &[(&str, Mark)]) -> Setup {
         let (dir, store) = open_store().await;
         let start = ts(START);
         let tickets = keys
@@ -188,7 +172,7 @@ mod tests {
                 .build()
                 .await
         );
-        let sub = service.subscribe();
+        let sub = subscribe(&service);
         Setup {
             _dir: dir,
             service,
@@ -204,7 +188,6 @@ mod tests {
         let mut s = setup(&["OPS-1"], &[]).await;
         assert_eq!(s.service.configured_sources(), []);
 
-        time::pause();
         let snoozed = assert_ok!(without_auto_advance(s.service.snooze(&id, until)).await);
         assert_eq!(snoozed.threads[0].state, ThreadState::Snoozed { until });
         assert_eq!(assert_some!(s.sub.next_change().await).revision, 1);
@@ -243,7 +226,6 @@ mod tests {
         let id = thread_id("OPS-1");
         let mut s = setup(&["OPS-1"], &[]).await;
 
-        time::pause();
         let waited = assert_ok!(without_auto_advance(s.service.wait(&id, Some(remind_at))).await);
         assert_eq!(waited.threads[0].state, ThreadState::Waiting);
         assert_eq!(assert_some!(s.sub.next_change().await).revision, 1);
@@ -270,7 +252,6 @@ mod tests {
         let (id_a, id_b) = (thread_id("OPS-20"), thread_id("OPS-21"));
         let mut s = setup(&["OPS-20", "OPS-21"], &[]).await;
 
-        time::pause();
         let initial_until = ts("2026-12-11T10:05:00Z");
         let extended_until = ts("2026-12-11T10:15:00Z");
 
@@ -308,7 +289,6 @@ mod tests {
         );
         let mut s = setup(&["OPS-10", "OPS-11", "OPS-12"], &[]).await;
 
-        time::pause();
         let until_a = ts("2026-12-11T10:10:00Z");
         let until_b = ts("2026-12-11T10:03:00Z");
         let until_c = ts("2026-12-11T10:20:00Z");
@@ -363,11 +343,10 @@ mod tests {
         let until = ts("2026-12-13T10:00:00Z"); // 48h away (crosses MAX_SNOOZE_SLEEP)
         let mut s = setup(&["OPS-99"], &[("OPS-99", Mark::Snoozed { until })]).await;
         assert_eq!(
-            s.sub.current().threads[0].state,
+            s.service.snapshot().threads[0].state,
             ThreadState::Snoozed { until }
         );
 
-        time::pause();
         settle_tasks().await;
 
         time::advance(Duration::from_hours(24)).await;
@@ -384,7 +363,6 @@ mod tests {
     async fn dropping_service_terminates_expiry_task() {
         let until = ts("2026-12-11T11:00:00Z");
         let s = setup(&["OPS-5"], &[("OPS-5", Mark::Snoozed { until })]).await;
-        time::pause();
         settle_tasks().await;
         let calls_before_drop = s.clock_calls.load(Ordering::SeqCst);
 

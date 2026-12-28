@@ -1,5 +1,5 @@
 mod sections;
-mod validate;
+pub(super) mod validate;
 
 use crate::config::{
     Config, ConfigError, default_database_path,
@@ -57,7 +57,7 @@ impl<'a> Checks<'a> {
     }
 
     /// The value of a required setting, or an error when it is missing
-    fn required(&mut self, field: &str, value: Option<String>) -> Option<String> {
+    fn required<T>(&mut self, field: &str, value: Option<T>) -> Option<T> {
         if value.is_none() {
             self.invalid(field, MISSING);
         }
@@ -83,16 +83,6 @@ impl FileConfig {
         })
     }
 
-    /// The validated config, or the first problem in file order
-    pub(super) fn validate(self, path: &Path) -> Result<Config, ConfigError> {
-        self.check(path).map_err(|errors| {
-            errors
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| invalid(path, "config", "invalid type or value"))
-        })
-    }
-
     /// The validated config, or every problem in file order
     pub(super) fn check(self, path: &Path) -> Result<Config, Vec<ConfigError>> {
         let mut checks = Checks::new(path);
@@ -115,11 +105,15 @@ impl FileConfig {
                     resolve_path(path, "database_path", &value)
                 }),
         );
-        let jira = required_table(checks, "jira", self.jira).and_then(|jira| jira.check(checks));
-        let github =
-            required_table(checks, "github", self.github).and_then(|github| github.check(checks));
-        let slack =
-            required_table(checks, "slack", self.slack).and_then(|slack| slack.check(checks));
+        let jira = checks
+            .required("jira", self.jira)
+            .and_then(|jira| jira.check(checks));
+        let github = checks
+            .required("github", self.github)
+            .and_then(|github| github.check(checks));
+        let slack = checks
+            .required("slack", self.slack)
+            .and_then(|slack| slack.check(checks));
         let workflow = self.workflow.check(checks);
         let mention_names = github
             .as_ref()
@@ -132,20 +126,13 @@ impl FileConfig {
             slack: slack?,
             workflow,
             staging_workflow,
-            auto_settle: self.auto_settle.into(),
+            auto_settle_on_merge: self.auto_settle.on_merge.unwrap_or(true),
             poll_interval: Duration::from_secs(poll_seconds),
             database_path: database_path?,
             standup: standup?,
             mention_names: mention_names?,
         })
     }
-}
-
-fn required_table<T>(checks: &mut Checks<'_>, field: &str, table: Option<T>) -> Option<T> {
-    if table.is_none() {
-        checks.invalid(field, MISSING);
-    }
-    table
 }
 
 /// Maps a TOML parse error span to a line-only [`ConfigError::Syntax`]

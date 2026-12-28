@@ -29,10 +29,9 @@ The desktop app runs its server functions in process:
 - `dioxus/fullstack` is enabled only through `server`, `web`, and `mobile`,
   never on `dioxus`, so `dx serve` and `dx bundle` build only the desktop app
   by default.
-- Backend modules sit behind their own features (`config` for tokens,
-  `store`, `sync`, `standup`, and the `jira`, `github`, and `slack` clients),
-  which `server` turns on together; `backend`, `logging`, and `fixtures` need
-  `server` itself. The webview receives rendered markup, never secrets.
+- The backend modules (`backend`, `config`, `store`, `sync`, `standup`, and the
+  clients in `sources`) sit behind the `server` feature. The webview receives
+  rendered markup, never secrets.
 - Jira image attachments arrive as `data:` URLs: the backend downloads each
   with the Jira token on first display and caches it under `attachments/`
   beside the database, pruning files older than 30 days and then the oldest

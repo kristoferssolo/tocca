@@ -5,9 +5,9 @@ use crate::{
     ui::{
         AppState,
         attention::requests::Request,
-        icons::{Glyph, Icon},
+        icons::{Caret, Glyph, Icon},
         shortcuts::keymap::Command,
-        snooze::{MenuKind, SnoozeMenuPopup, step_focus},
+        snooze::{MenuKind, MenuPopup, SnoozeMenuPopup, step_focus},
         view,
     },
 };
@@ -16,13 +16,13 @@ use dioxus::prelude::*;
 /// The source a press of Done ends, with the request it asks
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ending {
-    pub(super) context: String,
+    pub context: String,
     /// The status the user set on it by hand, which Undo puts back. It may be
     /// all that put the source on the list.
-    pub(super) restores: Option<ContextStatus>,
+    pub restores: Option<ContextStatus>,
     /// The Undo toast's text
-    pub(super) text: String,
-    pub(super) returns: Option<&'static str>,
+    pub text: String,
+    pub returns: Option<&'static str>,
 }
 
 impl Ending {
@@ -36,14 +36,6 @@ impl Ending {
             text: format!("Done: {}", request.summary()),
             returns: view::source_returns(&source.context),
         })
-    }
-}
-
-impl AppState {
-    /// Marks the source of `ending` done and offers Undo, which puts back the
-    /// status the user had set on it.
-    pub fn end(self, ending: Ending) {
-        self.done_with(ending.context, ending.restores, ending.text, ending.returns);
     }
 }
 
@@ -158,15 +150,6 @@ pub(super) fn DoneMenu(
     }
 }
 
-#[component]
-fn Caret() -> Element {
-    rsx! {
-        span { class: "inline-flex rotate-90",
-            Icon { glyph: Glyph::ChevronRight }
-        }
-    }
-}
-
 /// The open Done menu: this source, the whole work item, then the two ways to
 /// set it aside. Keys move through it as through the snooze presets.
 #[component]
@@ -180,14 +163,6 @@ fn DoneChoices(
     ending: Option<Ending>,
 ) -> Element {
     let state = use_context::<AppState>();
-    // A request that leaves while its menu is open, as after a live update,
-    // must not leave the menu open for when it comes back.
-    let open_menu = menu.clone();
-    use_drop(move || {
-        if state.snooze_menu.peek().as_deref() == Some(open_menu.as_str()) {
-            state.close_snooze_menu();
-        }
-    });
     let whole = match (requests, &item_key) {
         (..=1, _) => "Done with the whole work item".to_owned(),
         (count, Some(key)) => format!("Done with all {count} on {key}"),
@@ -197,16 +172,7 @@ fn DoneChoices(
     let rows = first.saturating_add(3);
     let (settle_id, wait_id) = (id.clone(), id);
     rsx! {
-        div {
-            class: "snooze-backdrop",
-            "aria-hidden": "true",
-            onclick: move |_| state.close_snooze_menu(),
-        }
-        div {
-            id: "{menu}",
-            role: "menu",
-            aria_labelledby: "{menu}-trigger",
-            class: "snooze-menu",
+        MenuPopup { id: menu.clone(), labelled_by: "{menu}-trigger",
             if let Some(ending) = ending {
                 Choice {
                     menu: menu.clone(),
@@ -248,7 +214,7 @@ fn DoneChoices(
                 },
             }
             Choice {
-                menu: menu.clone(),
+                menu,
                 index: first.saturating_add(2),
                 rows,
                 label: "Snooze…",

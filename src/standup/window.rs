@@ -32,27 +32,18 @@ impl MeetingSchedule {
     }
 
     /// The local date of `at`
-    #[must_use]
     pub fn date(&self, at: Timestamp) -> Date {
         self.zone.to_datetime(at).date()
     }
 
     /// The meeting a draft made at `now` is for: the one on that local day,
     /// even once it has started, or else the next one
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a scheduled meeting is outside the supported calendar.
     pub fn meeting_for(&self, now: Timestamp) -> Result<Timestamp, ScheduleError> {
         let date = self.date(now);
         self.on(date)?.map_or_else(|| self.adjacent(date, true), Ok)
     }
 
     /// The last scheduled meeting on a day before `date`
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a scheduled meeting is outside the supported calendar.
     pub fn meeting_before(&self, date: Date) -> Result<Timestamp, ScheduleError> {
         self.adjacent(date, false)
     }
@@ -104,7 +95,6 @@ pub struct MeetingWindow {
 impl MeetingWindow {
     /// The cutoffs of a draft for `period` made at `now`. Recent work ends at
     /// the meeting, or at `now` while the meeting is still ahead.
-    #[must_use]
     pub fn new(period: StandupPeriod, now: Timestamp) -> Self {
         Self {
             recent_start: period.from,

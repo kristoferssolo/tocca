@@ -37,7 +37,7 @@ fmt:
     {{ sqlx_fmt }}
     oxfmt --write
 
-# `dx fmt --check` rewrites the files it reports (dioxus-cli 0.7.11), so each
+# `dx fmt --check` rewrites the files it reports (dioxus-cli 0.7.10), so each
 # file is compared with what the formatter prints for it instead.
 # Fail if anything is unformatted
 [group("checks")]
@@ -86,6 +86,11 @@ clippy-server:
 [group("checks")]
 test *ARGS:
     cargo nextest run --lib --tests --no-default-features --features server --no-tests=warn {{ ARGS }}
+
+# Run the benchmarks one at a time and print their timings
+[group("checks")]
+bench *ARGS:
+    cargo nextest run --lib --cargo-profile local --no-default-features --features server --run-ignored only --no-capture {{ ARGS }}
 
 # Build documentation, including private items
 [group("checks")]

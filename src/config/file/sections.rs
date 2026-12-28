@@ -1,6 +1,6 @@
 use crate::{
     config::{
-        AutoSettleConfig, GitHubConfig, JiraConfig, SlackConfig, StandupConfig,
+        GitHubConfig, JiraConfig, SlackConfig, StandupConfig,
         file::{
             Checks,
             validate::{http_url, is_email, is_slack_id, nonblank, positive_days, resolve_path},
@@ -15,7 +15,7 @@ use jiff::{
     tz::TimeZone,
 };
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 const JIRA_DONE_DAYS: u32 = 14;
 const GITHUB_MERGED_DAYS: u32 = 14;
@@ -174,14 +174,7 @@ impl Slack {
         let excluded_channels = self
             .excluded_channels
             .into_iter()
-            .map(|channel| {
-                let trimmed = channel.trim().trim_start_matches('#');
-                if trimmed.len() == channel.len() {
-                    channel
-                } else {
-                    trimmed.to_owned()
-                }
-            })
+            .map(|channel| channel.trim().trim_start_matches('#').to_owned())
             .collect::<Vec<_>>();
         if excluded_channels
             .iter()
@@ -219,13 +212,13 @@ impl Workflow {
             checks,
             "workflow.review_status",
             self.review_status,
-            defaults.review_status,
+            defaults.review,
         );
         let after_merge_status = status(
             checks,
             "workflow.after_merge_status",
             self.after_merge_status,
-            defaults.after_merge_status,
+            defaults.after_merge,
         );
         let staging_ok = self.staging.as_ref().is_none_or(|staging| {
             checks
@@ -236,12 +229,12 @@ impl Workflow {
             checks,
             "workflow.start_status",
             self.start_status,
-            defaults.start_status,
+            defaults.start,
         );
         let workflow = WorkflowConfig {
-            review_status: review_status?,
-            after_merge_status: after_merge_status?,
-            start_status: start_status?,
+            review: review_status?,
+            after_merge: after_merge_status?,
+            start: start_status?,
         };
         staging_ok.then_some((workflow, self.staging))
     }
@@ -263,16 +256,7 @@ fn status(
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AutoSettle {
-    on_merge: Option<bool>,
-}
-
-impl From<AutoSettle> for AutoSettleConfig {
-    fn from(settings: AutoSettle) -> Self {
-        let defaults = Self::default();
-        Self {
-            on_merge: settings.on_merge.unwrap_or(defaults.on_merge),
-        }
-    }
+    pub(super) on_merge: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -295,16 +279,10 @@ impl Standup {
         let path = checks.path;
         let weekdays = self.weekdays.map_or_else(
             || vec![Weekday::Monday, Weekday::Thursday],
-            |days| days.into_iter().map(Weekday::from).collect(),
+            |days| days.into_iter().map(|day| day.0).collect(),
         );
-        let mut seen_days: u8 = 0;
-        let weekdays_ok = !weekdays.is_empty()
-            && weekdays.iter().all(|day| {
-                let bit = 1_u8 << day.to_monday_zero_offset();
-                let fresh = (seen_days & bit) == 0;
-                seen_days |= bit;
-                fresh
-            });
+        let mut seen_days = HashSet::new();
+        let weekdays_ok = !weekdays.is_empty() && weekdays.iter().all(|day| seen_days.insert(day));
         if !weekdays_ok {
             checks.invalid(
                 "standup.weekdays",
@@ -377,8 +355,11 @@ impl Standup {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Day {
+struct Day(#[serde(with = "WeekdayDef")] Weekday);
+
+#[derive(Deserialize)]
+#[serde(remote = "Weekday", rename_all = "lowercase")]
+enum WeekdayDef {
     Monday,
     Tuesday,
     Wednesday,
@@ -386,18 +367,4 @@ enum Day {
     Friday,
     Saturday,
     Sunday,
-}
-
-impl From<Day> for Weekday {
-    fn from(day: Day) -> Self {
-        match day {
-            Day::Monday => Self::Monday,
-            Day::Tuesday => Self::Tuesday,
-            Day::Wednesday => Self::Wednesday,
-            Day::Thursday => Self::Thursday,
-            Day::Friday => Self::Friday,
-            Day::Saturday => Self::Saturday,
-            Day::Sunday => Self::Sunday,
-        }
-    }
 }

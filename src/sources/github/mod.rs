@@ -10,17 +10,22 @@ mod reviewers;
 pub use crate::sources::github::error::GitHubError;
 use crate::{
     domain::{PrRole, PullRequest, Staging},
-    sources::github::{
-        graphql::{GraphQlClient, SearchData, SearchVariables, ThreadData, ThreadVariables},
-        model::{Page, PullRequestNode, ReviewThread, State, WorkflowRuns},
+    sources::{
+        github::{
+            graphql::{GraphQlClient, SearchData, SearchVariables, ThreadData, ThreadVariables},
+            model::{Page, PullRequestNode, ReviewThread, State, WorkflowRuns},
+        },
+        try_in_fours,
     },
 };
 use dioxus::logger::tracing::debug;
 use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
-use tokio::{join, try_join};
+use tokio::join;
+
+const QUERY: &str = include_str!("pull_requests.graphql");
 
 /// Reusable client for one GitHub account and organization
 pub struct GitHubClient {
@@ -31,15 +36,9 @@ pub struct GitHubClient {
     staging_workflow: Option<String>,
 }
 
-/// An authored, merged PR into its repository's default branch
-struct StagingCandidate {
-    /// Position in the fetched pull requests
-    index: usize,
-    default_branch: String,
-}
-
 struct FetchedPullRequest {
     id: String,
+    /// The default branch an authored PR merged into
     staging_branch: Option<String>,
     pull_request: PullRequest,
 }
@@ -47,48 +46,10 @@ struct FetchedPullRequest {
 impl GitHubClient {
     /// Builds a client for an API base such as `https://api.github.com`.
     /// The client appends `/graphql` and sends `token` as a bearer token.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid configuration or HTTP client setup.
     pub fn new(
-        token: &str,
-        api_base: &str,
-        organization: &str,
-        login: &str,
-        ticket_projects: &[&str],
-    ) -> Result<Self, GitHubError> {
-        Self::from_owned_config(
-            token,
-            api_base,
-            organization.to_owned(),
-            login.to_owned(),
-            ticket_projects.iter().copied().map(str::to_owned).collect(),
-        )
-    }
-
-    pub(crate) fn from_owned_config(
-        token: &str,
-        api_base: &str,
-        organization: String,
-        login: String,
-        ticket_projects: Vec<String>,
-    ) -> Result<Self, GitHubError> {
-        validate_search_identities(&organization, &login)?;
-
-        Ok(Self {
-            graphql: GraphQlClient::new(token, api_base)?,
-            organization,
-            login,
-            ticket_projects,
-            staging_workflow: None,
-        })
-    }
-
-    pub(crate) fn from_owned_config_with_http_client(
         http: Client,
         token: &str,
-        api_base: &str,
+        api_base: &Url,
         organization: String,
         login: String,
         ticket_projects: Vec<String>,
@@ -96,7 +57,7 @@ impl GitHubClient {
         validate_search_identities(&organization, &login)?;
 
         Ok(Self {
-            graphql: GraphQlClient::with_http_client(http, token, api_base)?,
+            graphql: GraphQlClient::new(http, token, api_base)?,
             organization,
             login,
             ticket_projects,
@@ -105,10 +66,6 @@ impl GitHubClient {
     }
 
     /// The login the token signs in as, through one read-only REST request
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when GitHub refuses the token or cannot be reached.
     pub async fn signed_in_as(&self) -> Result<String, GitHubError> {
         #[derive(Deserialize)]
         struct Viewer {
@@ -121,7 +78,6 @@ impl GitHubClient {
     /// Tracks merged PRs into the default branch through successful push
     /// runs of `workflow`, a workflow file name such as `main.yml`.
     /// `None` leaves every PR [`Staging::Untracked`].
-    #[must_use]
     pub fn with_staging_workflow(mut self, workflow: Option<String>) -> Self {
         self.staging_workflow = workflow;
         self
@@ -131,11 +87,6 @@ impl GitHubClient {
     /// or reviewed that merged in the preceding `merged_within_days` 24-hour
     /// periods.
     /// GitHub includes team requests in its `review-requested` search.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the lookback is out of range or GitHub cannot
-    /// provide all the requested pages.
     pub async fn fetch_pull_requests(
         &self,
         merged_within_days: u32,
@@ -164,85 +115,49 @@ impl GitHubClient {
         let total = batches.iter().map(Vec::len).sum::<usize>();
         let mut seen = HashSet::with_capacity(total);
         let mut pull_requests = Vec::with_capacity(total);
-        let mut candidates = Vec::new();
+        // Positions in `pull_requests` by repository and default branch
+        let mut merged_into: BTreeMap<_, Vec<usize>> = BTreeMap::new();
         // A PR can match both reviewer searches after a re-request; keep
         // Requested ahead of Reviewed so requested=true wins.
-        for batch in batches {
-            for fetched in batch {
-                if !seen.insert(fetched.id) {
-                    continue;
-                }
-                if let Some(default_branch) = fetched.staging_branch {
-                    candidates.push(StagingCandidate {
-                        index: pull_requests.len(),
-                        default_branch,
-                    });
-                }
-                pull_requests.push(fetched.pull_request);
+        for fetched in batches.into_iter().flatten() {
+            if !seen.insert(fetched.id) {
+                continue;
             }
+            if let Some(branch) = fetched.staging_branch {
+                merged_into
+                    .entry((fetched.pull_request.repo.clone(), branch))
+                    .or_default()
+                    .push(pull_requests.len());
+            }
+            pull_requests.push(fetched.pull_request);
         }
-        if let Some(workflow) = &self.staging_workflow {
-            self.resolve_staging(workflow, candidates, &mut pull_requests)
-                .await?;
+        let Some(workflow) = &self.staging_workflow else {
+            return Ok(pull_requests);
+        };
+        let merged_into = merged_into.into_iter().collect::<Vec<_>>();
+        let latest = try_in_fours(&merged_into, |((repo, branch), _)| {
+            self.staging_runs(repo, branch, workflow)
+        })
+        .await?;
+        for ((_, indices), runs) in merged_into.iter().zip(latest) {
+            let Some(runs) = runs else {
+                continue;
+            };
+            let latest_run = runs.latest_created_at();
+            for &index in indices {
+                if let Some(pr) = pull_requests.get_mut(index) {
+                    let deployed = latest_run
+                        .zip(pr.merged_at)
+                        .is_some_and(|(run, merged)| run >= merged);
+                    pr.staging = if deployed {
+                        Staging::Deployed
+                    } else {
+                        Staging::Pending
+                    };
+                }
+            }
         }
         Ok(pull_requests)
-    }
-
-    /// Sets [`Staging`] on each candidate with one runs request per repository
-    async fn resolve_staging(
-        &self,
-        workflow: &str,
-        candidates: Vec<StagingCandidate>,
-        pull_requests: &mut [PullRequest],
-    ) -> Result<(), GitHubError> {
-        let mut by_repo: BTreeMap<&str, (String, Vec<usize>)> = BTreeMap::new();
-        for candidate in candidates {
-            let Some(pr) = pull_requests.get(candidate.index) else {
-                continue;
-            };
-            by_repo
-                .entry(pr.repo.as_str())
-                .or_insert_with(|| (candidate.default_branch, Vec::new()))
-                .1
-                .push(candidate.index);
-        }
-        let repos = by_repo.into_iter().collect::<Vec<_>>();
-        let mut resolved = Vec::new();
-        let (chunks, remainder) = repos.as_chunks::<4>();
-        for [a, b, c, d] in chunks {
-            let (ra, rb, rc, rd) = try_join!(
-                self.staging_runs(a.0, &(a.1).0, workflow),
-                self.staging_runs(b.0, &(b.1).0, workflow),
-                self.staging_runs(c.0, &(c.1).0, workflow),
-                self.staging_runs(d.0, &(d.1).0, workflow),
-            )?;
-            for (entry, runs) in [(a, ra), (b, rb), (c, rc), (d, rd)] {
-                if let Some(runs) = runs {
-                    let latest_run = runs.latest_created_at();
-                    resolved.extend((entry.1).1.iter().map(|&index| (index, latest_run)));
-                }
-            }
-        }
-        for (repo, (branch, indices)) in remainder {
-            if let Some(runs) = self.staging_runs(repo, branch, workflow).await? {
-                let latest_run = runs.latest_created_at();
-                resolved.extend(indices.iter().map(|&index| (index, latest_run)));
-            }
-        }
-        for (index, latest_run) in resolved {
-            let Some(pr) = pull_requests.get_mut(index) else {
-                continue;
-            };
-            let deployed = latest_run
-                .zip(pr.merged_at)
-                .is_some_and(|(run, merged)| run >= merged);
-            pr.staging = if deployed {
-                Staging::Deployed
-            } else {
-                Staging::Pending
-            };
-        }
-        Ok(())
     }
 
     /// Fetches the latest successful push run of `workflow` on `branch`.
@@ -292,6 +207,7 @@ impl GitHubClient {
         ticket_projects: &[&str],
     ) -> Result<Vec<FetchedPullRequest>, GitHubError> {
         let query = search.query(&self.organization, &self.login);
+        // Pages overlap when a pull request changes between two requests
         let mut seen = HashSet::new();
         let mut fetched = Vec::new();
         let mut cursor = None;
@@ -299,6 +215,7 @@ impl GitHubClient {
             let data: SearchData = self
                 .graphql
                 .post(
+                    QUERY,
                     "SearchPullRequests",
                     SearchVariables {
                         query: &query,
@@ -332,9 +249,8 @@ impl GitHubClient {
                 let staging_branch = (role == PrRole::Author && node.state == State::Merged)
                     .then(|| node.default_branch_base().map(str::to_owned))
                     .flatten();
-                let id = node.id.clone();
                 fetched.push(FetchedPullRequest {
-                    id,
+                    id: node.id.clone(),
                     staging_branch,
                     pull_request: node.into_pull_request(
                         role,
@@ -365,7 +281,11 @@ impl GitHubClient {
             };
             let data: ThreadData = self
                 .graphql
-                .post("MoreReviewThreads", ThreadVariables { id, cursor: &next })
+                .post(
+                    QUERY,
+                    "MoreReviewThreads",
+                    ThreadVariables { id, cursor: &next },
+                )
                 .await?;
             page = data
                 .node
@@ -454,8 +374,11 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{
-        Checks, Message, Person, PrState, ReviewDecision, ReviewState, Staging, TicketKey,
+    use crate::{
+        domain::{
+            Checks, Message, Person, PrState, ReviewDecision, ReviewState, Staging, TicketKey,
+        },
+        sources::http_client,
     };
     use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
     use rstest::{fixture, rstest};
@@ -482,12 +405,14 @@ mod tests {
     }
 
     fn client(api_base: &str) -> GitHubClient {
+        let api_base = assert_ok!(Url::parse(api_base));
         assert_ok!(GitHubClient::new(
+            assert_ok!(http_client()),
             "fixture-token",
-            api_base,
-            "paper-grove",
-            "fern-owl",
-            &["APP"],
+            &api_base,
+            "paper-grove".to_owned(),
+            "fern-owl".to_owned(),
+            vec!["APP".to_owned()],
         ))
     }
 
@@ -501,7 +426,7 @@ mod tests {
             .and(path("/api/graphql"))
             .and(header("Authorization", "Bearer fixture-token"))
             .and(body_json(json!({
-                "query": include_str!("pull_requests.graphql"),
+                "query": QUERY,
                 "operationName": operation,
                 "variables": variables,
             })))
@@ -541,6 +466,8 @@ mod tests {
     async fn fetches_all_roles_and_follows_both_cursors(#[future(awt)] server: MockServer) {
         for (query, cursor, include_threads, fixture) in [
             (AUTHORED_QUERY, None, true, AUTHORED),
+            // Repeats the first page's pull request, whose other threads may
+            // only be fetched once
             (AUTHORED_QUERY, Some("search-page-1"), true, AUTHORED_NEXT),
             (
                 "org:paper-grove is:pr is:open review-requested:fern-owl",

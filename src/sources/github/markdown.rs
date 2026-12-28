@@ -14,21 +14,13 @@ use crate::mrkdwn::{SUGGESTION, join_lines, push_escaped, table_row, table_rule}
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// The description `markdown` as mrkdwn, with an empty line between blocks.
-#[must_use]
 pub fn to_mrkdwn(markdown: &str) -> String {
-    if markdown.is_empty() {
-        return String::new();
-    }
     write(markdown, Writer::default())
 }
 
 /// The review comment `markdown` as mrkdwn, its suggestions replacing
 /// `commented`, the lines the comment is on.
-#[must_use]
 pub fn comment_to_mrkdwn(markdown: &str, commented: &[&str]) -> String {
-    if markdown.is_empty() {
-        return String::new();
-    }
     write(
         markdown,
         Writer {
@@ -145,14 +137,8 @@ impl Writer<'_> {
         match tag {
             TagEnd::Heading(_) => {
                 let trimmed = self.line.trim();
-                if trimmed.is_empty() {
-                    self.line.clear();
-                } else {
-                    let mut heading = String::with_capacity(trimmed.len().saturating_add(2));
-                    heading.push('*');
-                    heading.push_str(trimmed);
-                    heading.push('*');
-                    self.line = heading;
+                if !trimmed.is_empty() {
+                    self.line = format!("*{trimmed}*");
                 }
                 self.flush();
                 self.lines.push(String::new());
@@ -229,14 +215,9 @@ impl Writer<'_> {
             .map(|line| ('-', line))
             .chain(added.map(|line| ('+', line)))
         {
-            let mut out = String::with_capacity(line.len().saturating_add(1));
-            out.push(marker);
+            let mut out = String::from(marker);
             push_escaped(&mut out, line);
-            if out.contains('`') {
-                self.lines.push(out.replace('`', "&#96;"));
-            } else {
-                self.lines.push(out);
-            }
+            self.lines.push(out.replace('`', "&#96;"));
         }
         self.lines.push("```".to_owned());
         self.lines.push(String::new());
@@ -304,34 +285,19 @@ impl Writer<'_> {
     /// indent in front. Slack's parser reads indented items as nested, so
     /// each list level adds four spaces.
     fn flush(&mut self) {
-        let trimmed = self.line.trim();
-        if trimmed.is_empty() {
-            self.line.clear();
+        let line = std::mem::take(&mut self.line);
+        let text = line.trim();
+        if text.is_empty() {
             return;
         }
-        let indent_levels = self.lists.len().saturating_sub(1);
-        let marker = self.marker.take();
-        let mut out = String::with_capacity(
-            trimmed
-                .len()
-                .saturating_add(indent_levels.saturating_mul(4))
-                .saturating_add(12),
-        );
-        if self.quotes > 0 {
-            out.push_str("&gt; ");
-        }
-        for _ in 0..indent_levels {
-            out.push_str("    ");
-        }
-        if let Some(marker) = marker {
-            out.push_str(&marker);
-            out.push(' ');
-        } else if !self.lists.is_empty() {
-            out.push_str("    ");
-        }
-        out.push_str(trimmed);
-        self.lines.push(out);
-        self.line.clear();
+        let quote = if self.quotes > 0 { "&gt; " } else { "" };
+        let indent = "    ".repeat(self.lists.len().saturating_sub(1));
+        let marker = match self.marker.take() {
+            Some(marker) => format!("{marker} "),
+            None if self.lists.is_empty() => String::new(),
+            None => "    ".to_owned(),
+        };
+        self.lines.push(format!("{quote}{indent}{marker}{text}"));
     }
 
     /// The lines with single empty lines between blocks and none at the ends.
@@ -394,6 +360,8 @@ mod tests {
         "See <https://example.test/a|the holds migration> first"
     )]
     #[case::empty("", "")]
+    #[case::suggestion_outside_a_comment("```suggestion\nx\n```", "```\nx\n```")]
+    #[case::code_opening_an_item("- ```\n  x\n  ```\n\nThanks", "```\nx\n```\n\nThanks")]
     fn markdown_becomes_mrkdwn(#[case] markdown: &str, #[case] expected: &str) {
         assert_eq!(to_mrkdwn(markdown), expected);
     }
@@ -422,19 +390,6 @@ mod tests {
         #[case] expected: &str,
     ) {
         assert_eq!(comment_to_mrkdwn(markdown, commented), expected);
-    }
-
-    #[test]
-    fn description_suggestions_stay_code() {
-        assert_eq!(to_mrkdwn("```suggestion\nx\n```"), "```\nx\n```");
-    }
-
-    #[test]
-    fn code_opening_an_item_keeps_its_marker_off_the_next_paragraph() {
-        assert_eq!(
-            to_mrkdwn("- ```\n  x\n  ```\n\nThanks"),
-            "```\nx\n```\n\nThanks"
-        );
     }
 
     #[test]

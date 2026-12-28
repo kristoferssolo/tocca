@@ -9,7 +9,6 @@ use crate::{
         relations::blocked_by,
     },
 };
-use std::fmt::Write;
 
 /// One tab of an expanded work item: a ticket, a pull request, a Slack
 /// conversation, or all of the item's notes together.
@@ -38,18 +37,7 @@ pub struct Tab {
 
 const NOTES_TAB: &str = "notes";
 
-/// The readable context keys for a tab with `key`: none for notes.
-#[must_use]
-pub fn tab_readable_keys(key: &str) -> Vec<String> {
-    if key == NOTES_TAB {
-        Vec::new()
-    } else {
-        vec![key.to_owned()]
-    }
-}
-
 /// The key of the tab showing the context with `context_key`: notes share one
-#[must_use]
 pub fn tab_key(thread: &Thread, context_key: String) -> String {
     let is_note = thread
         .contexts
@@ -65,9 +53,12 @@ pub fn tab_key(thread: &Thread, context_key: String) -> String {
 
 impl Tab {
     /// The keys of its contexts that can be read or unread: none for notes
-    #[must_use]
     pub fn readable_keys(&self) -> Vec<String> {
-        tab_readable_keys(&self.key)
+        if self.key == NOTES_TAB {
+            Vec::new()
+        } else {
+            vec![self.key.clone()]
+        }
     }
 }
 
@@ -76,7 +67,6 @@ impl Tab {
 /// instead. Slack threads in one channel go by the pull requests they link
 /// to, or else by how they start, with the channel in their title, and get a
 /// number when that is shared too.
-#[must_use]
 pub fn tabs(thread: &Thread) -> Vec<Tab> {
     let mut tabs: Vec<Tab> = Vec::with_capacity(thread.contexts.len());
     for (
@@ -120,9 +110,6 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
             contexts: vec![index],
         });
     }
-    if tabs.len() <= 1 {
-        return tabs;
-    }
     let first_context = |tab: &Tab| {
         tab.contexts
             .first()
@@ -133,11 +120,10 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
         let label = long_label(first_context(tab)?);
         Some((label.clone(), label))
     });
-    let mut linked: Option<Vec<(&str, u64)>> = None;
+    let linked = linked_pull_requests(thread);
     relabel_shared(&mut tabs, |tab| match first_context(tab)? {
         Context::Slack(slack) => {
-            let linked = linked.get_or_insert_with(|| linked_pull_requests(thread));
-            let numbers = slack_pull_requests(slack, linked);
+            let numbers = slack_pull_requests(slack, &linked);
             let detail = if numbers.is_empty() {
                 opening(slack)?
             } else {
@@ -148,34 +134,13 @@ pub fn tabs(thread: &Thread) -> Vec<Tab> {
         _ => None,
     });
     number_shared(&mut tabs);
-    let has_out_of_order_ticket = tabs
-        .iter()
-        .skip_while(|tab| tab.icon == ContextIcon::Ticket)
-        .any(|tab| tab.icon == ContextIcon::Ticket);
-    if has_out_of_order_ticket {
-        tabs.sort_by_key(|tab| tab.icon != ContextIcon::Ticket);
-    }
+    tabs.sort_by_key(|tab| tab.icon != ContextIcon::Ticket);
     tabs
-}
-
-fn has_duplicate_labels(tabs: &[Tab]) -> bool {
-    for (index, tab) in tabs.iter().enumerate() {
-        if tabs
-            .get(index.saturating_add(1)..)
-            .is_some_and(|rest| rest.iter().any(|other| other.label == tab.label))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// Numbers the second and later tabs of each label that is still shared,
 /// such as `Release notes (2)`.
 fn number_shared(tabs: &mut [Tab]) {
-    if !has_duplicate_labels(tabs) {
-        return;
-    }
     let labels = tabs.iter().map(|tab| tab.label.clone()).collect::<Vec<_>>();
     for (index, tab) in tabs.iter_mut().enumerate() {
         let before = labels
@@ -193,10 +158,7 @@ fn number_shared(tabs: &mut [Tab]) {
 
 /// Renames each tab whose label another tab shares to the `(label, title)`
 /// that `rename` gives.
-fn relabel_shared(tabs: &mut [Tab], mut rename: impl FnMut(&Tab) -> Option<(String, String)>) {
-    if !has_duplicate_labels(tabs) {
-        return;
-    }
+fn relabel_shared(tabs: &mut [Tab], rename: impl Fn(&Tab) -> Option<(String, String)>) {
     let labels = tabs.iter().map(|tab| tab.label.clone()).collect::<Vec<_>>();
     for tab in tabs.iter_mut() {
         if labels.iter().filter(|label| **label == tab.label).count() < 2 {
@@ -235,17 +197,12 @@ fn slack_pull_requests(slack: &SlackThread, linked: &[(&str, u64)]) -> String {
         }
     }
     let any_linked = found.iter().any(|entry| linked.contains(entry));
-    let mut out = String::new();
-    for (repo, number) in found {
-        if any_linked && !linked.contains(&(repo, number)) {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push_str(", ");
-        }
-        let _ = write!(out, "{number}");
-    }
-    out
+    found
+        .iter()
+        .filter(|entry| !any_linked || linked.contains(entry))
+        .map(|(_, number)| number.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// How a Slack thread starts, cut to a few words
@@ -265,7 +222,6 @@ fn opening(slack: &SlackThread) -> Option<String> {
 
 /// `tabs` in the user's saved order: tabs it names first, in its order, then
 /// the others as they come.
-#[must_use]
 pub fn order_tabs(mut tabs: Vec<Tab>, saved: Option<&[String]>) -> Vec<Tab> {
     let Some(saved) = saved else {
         return tabs;
@@ -284,7 +240,6 @@ pub fn order_tabs(mut tabs: Vec<Tab>, saved: Option<&[String]>) -> Vec<Tab> {
 /// the tabs between them shift one place toward where it came from. Saved
 /// keys of tabs not shown now stay after the shown ones, so a tab that comes
 /// back keeps its place among them.
-#[must_use]
 pub fn move_tab(
     shown: &[String],
     saved: Option<&[String]>,
@@ -314,28 +269,25 @@ pub fn move_tab(
 
 /// The order to save after moving the tab `key` of `shown` one place
 /// toward the start (`back`) or the end. It stays put at either end.
-#[must_use]
 pub fn step_tab(shown: &[String], saved: Option<&[String]>, key: &str, back: bool) -> Vec<String> {
-    let mut order = shown.to_vec();
-    if let Some(index) = order.iter().position(|shown| shown == key) {
-        let other = if back {
-            index.checked_sub(1)
-        } else {
-            index.checked_add(1).filter(|&after| after < order.len())
-        };
-        if let Some(other) = other {
-            order.swap(index, other);
-        }
-    }
-    for kept in saved.unwrap_or_default() {
-        if !order.contains(kept) {
-            order.push(kept.clone());
-        }
-    }
-    order
+    let target = shown
+        .iter()
+        .position(|shown| shown == key)
+        .and_then(|at| {
+            if back {
+                at.checked_sub(1)
+            } else {
+                at.checked_add(1)
+            }
+        })
+        .and_then(|at| shown.get(at))
+        .map_or(key, String::as_str);
+    move_tab(shown, saved, key, Some(target))
 }
 
-fn long_label(context: &Context) -> String {
+/// Where a context lives, in a few words: a ticket key, `repo#12`, or a
+/// channel.
+pub fn long_label(context: &Context) -> String {
     match context {
         Context::Ticket(ticket) => ticket.key.to_string(),
         Context::PullRequest(pr) => format!("{}#{}", repo_name(&pr.repo), pr.number),
@@ -347,7 +299,6 @@ fn long_label(context: &Context) -> String {
 /// The tab an expanded item shows: the one the user chose, while it still
 /// exists. PR reviews prefers a review still to give, then the most actionable
 /// tab.
-#[must_use]
 pub fn active_tab(thread: &Thread, tabs: &[Tab], chosen: Option<&str>, reviews: bool) -> usize {
     if let Some(index) = chosen.and_then(|key| tabs.iter().position(|tab| tab.key == key)) {
         return index;

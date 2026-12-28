@@ -92,7 +92,7 @@ pub(super) fn TabButton(
     let enter_key = tab.key.clone();
     let enter_all = Arc::clone(&all);
     let enter_saved = saved.clone();
-    let menu_tab_key = tab.key.clone();
+    let menu_keys = tab.readable_keys();
     let keys = state.shortcuts.aria(Command::ToggleRead).map_or_else(
         || "Alt+ArrowUp Alt+ArrowDown".to_owned(),
         |toggle| format!("Alt+ArrowUp Alt+ArrowDown {toggle}"),
@@ -136,7 +136,7 @@ pub(super) fn TabButton(
                 oncontextmenu: move |event| {
                     event.prevent_default();
                     let at = event.client_coordinates();
-                    state.open_menu(at.x, at.y, view::tab_readable_keys(&menu_tab_key), unread);
+                    state.open_menu(at.x, at.y, menu_keys.clone(), unread);
                 },
                 onkeydown: move |event| {
                     let key = event.key();

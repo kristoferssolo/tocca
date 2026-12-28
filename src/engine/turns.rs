@@ -56,7 +56,6 @@ fn pr_turn(pr: &PullRequest) -> Turn {
 /// The derived turn of a Slack conversation. Having the last word is not
 /// waiting on anyone; a reply makes it the user's move, unless it asks the
 /// user directly.
-#[must_use]
 pub fn slack_turn(slack: &SlackThread) -> Turn {
     match slack.messages.last() {
         Some(message) if message.from_me => Turn::Done,
@@ -77,7 +76,6 @@ pub fn slack_turn(slack: &SlackThread) -> Turn {
 
 /// Whether `context`, whose derived turn is `auto`, asks the user while no
 /// status is set on it
-#[must_use]
 pub fn asks(context: &Context, auto: Turn) -> bool {
     ask_at(
         context,
@@ -112,14 +110,12 @@ fn ask_at(
 }
 
 /// The latest message someone else wrote in `context`
-#[must_use]
 pub fn incoming_at(context: &Context) -> Option<Timestamp> {
     MessageActivity::of(context).incoming
 }
 
 /// The latest activity by someone else in `context` that unread state
 /// counts: a message or review from someone else, or the arrival of its ask
-#[must_use]
 pub fn latest_activity(context: &ThreadContext) -> Option<Timestamp> {
     MessageActivity::of(&context.context)
         .others
@@ -295,12 +291,9 @@ mod tests {
             ReviewDecision::{self, Approved, ChangesRequested, Pending},
             Staging, StatusCategory, ThreadId, ThreadState, TicketKey, Turn,
         },
-        engine::{
-            Input, WorkflowConfig, build_threads,
-            tests::{
-                channel, dm, mark, marked_thread, merged_pr, message, pr, said, single_thread,
-                slack, ticket, time, tower_key,
-            },
+        engine::tests::{
+            Stored, channel, dm, mark, marked_thread, merged_pr, message, pr, said, single_thread,
+            slack, ticket, time, tower_key,
         },
     };
     use claims::assert_some;
@@ -329,23 +322,11 @@ mod tests {
                 .into_iter()
                 .collect(),
         };
-        let threads = build_threads(
-            &Input {
-                contexts: slice::from_ref(context),
-                marks: &HashMap::new(),
-                waits: &HashMap::new(),
-                context_marks: &HashMap::new(),
-                shared_for_review: &HashSet::new(),
-                jira_projects: &["TWR"],
-                workflow: &WorkflowConfig::default(),
-                auto_transitions: &HashMap::new(),
-                auto_settle_on_merge: true,
-                placements: &HashMap::new(),
-                reads: &reads,
-            },
-            time(30),
-        );
-        let thread = assert_some!(threads.into_iter().next());
+        let stored = Stored {
+            reads,
+            ..Stored::default()
+        };
+        let thread = stored.thread(slice::from_ref(context), 30);
         assert_some!(thread.contexts.into_iter().next()).unread
     }
 
@@ -420,32 +401,20 @@ mod tests {
     #[test]
     fn unread_changes_no_turn_ask_or_state() {
         let context = channel(&[(false, 12)]);
-        let build = |reads: &ReadState| {
-            build_threads(
-                &Input {
-                    contexts: slice::from_ref(&context),
-                    marks: &HashMap::new(),
-                    waits: &HashMap::new(),
-                    context_marks: &HashMap::new(),
-                    shared_for_review: &HashSet::new(),
-                    jira_projects: &["TWR"],
-                    workflow: &WorkflowConfig::default(),
-                    auto_transitions: &HashMap::new(),
-                    auto_settle_on_merge: true,
-                    placements: &HashMap::new(),
-                    reads,
-                },
-                time(30),
-            )
+        let build = |reads| {
+            Stored {
+                reads,
+                ..Stored::default()
+            }
+            .thread(slice::from_ref(&context), 30)
         };
-        let mut unread = build(&ReadState::default());
-        let read = build(&ReadState {
+        let mut unread = build(ReadState::default());
+        let read = build(ReadState {
             since: time(20),
             contexts: HashMap::new(),
         });
-        let first = assert_some!(unread.first_mut());
-        assert_eq!(assert_some!(first.contexts.first()).unread, Some(time(0)));
-        assert_some!(first.contexts.first_mut()).unread = None;
+        assert_eq!(unread.contexts[0].unread, Some(time(0)));
+        unread.contexts[0].unread = None;
         assert_eq!(unread, read);
     }
 
@@ -502,22 +471,11 @@ mod tests {
         ];
         let context_marks =
             HashMap::from([(first.key(), mark(ContextStatus::Done, Turn::New, 14))]);
-        let threads = build_threads(
-            &Input {
-                contexts: &contexts,
-                marks: &HashMap::new(),
-                waits: &HashMap::new(),
-                context_marks: &context_marks,
-                shared_for_review: &HashSet::new(),
-                jira_projects: &["TWR"],
-                workflow: &WorkflowConfig::default(),
-                auto_transitions: &HashMap::new(),
-                auto_settle_on_merge: true,
-                placements: &HashMap::new(),
-                reads: &ReadState::default(),
-            },
-            time(20),
-        );
+        let threads = Stored {
+            context_marks,
+            ..Stored::default()
+        }
+        .threads(&contexts, 20);
         let mut ids = threads
             .iter()
             .map(|thread| thread.id.as_str())

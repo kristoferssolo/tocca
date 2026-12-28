@@ -38,7 +38,6 @@ pub enum RowPreview {
 
 impl RowPreview {
     /// The note for a row the menu does not list
-    #[must_use]
     pub const fn note(&self) -> Option<&'static str> {
         match self {
             Self::Menu { .. } => None,
@@ -52,7 +51,6 @@ impl RowPreview {
 /// Each editor row's preview, in the order of `presets`. A row matches only
 /// rows above it that the menu lists, and wakes tie by minute, as in
 /// [`resolve_all`].
-#[must_use]
 pub fn previews(presets: &[SnoozePreset], now: &ZonedDateTime) -> Vec<RowPreview> {
     let mut seen_presets = HashSet::new();
     let mut seen_wakes = HashSet::new();
@@ -81,7 +79,6 @@ pub fn previews(presets: &[SnoozePreset], now: &ZonedDateTime) -> Vec<RowPreview
 
 /// The menu as one line, as in `In 1 hour · Tomorrow · Indefinitely`. A label
 /// the menu repeats carries its wake time.
-#[must_use]
 pub fn menu_summary(presets: &[SnoozePreset], now: &ZonedDateTime) -> String {
     let options = resolve_all(presets, now);
     let repeated = |label: &str| {
@@ -113,46 +110,17 @@ pub fn sort_rows<K>(rows: &mut [(K, SnoozePreset)], now: &ZonedDateTime) {
     });
 }
 
-const fn preset_sort_key(preset: SnoozePreset) -> (u8, u32, i8, i8) {
-    match preset {
-        SnoozePreset::After { minutes } => (0, minutes, 0, 0),
-        SnoozePreset::At { day, time } => {
-            let day = match day {
-                PresetDay::Today => 0,
-                PresetDay::Tomorrow => 1,
-                PresetDay::Monday => 2,
-                PresetDay::Tuesday => 3,
-                PresetDay::Wednesday => 4,
-                PresetDay::Thursday => 5,
-                PresetDay::Friday => 6,
-                PresetDay::Saturday => 7,
-                PresetDay::Sunday => 8,
-            };
-            (1, day, time.hour, time.minute)
-        }
-    }
-}
-
 /// Whether two lists offer the same presets. Order is only display order.
-#[must_use]
 pub fn same_presets(left: &[SnoozePreset], right: &[SnoozePreset]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let keys = |presets: &[SnoozePreset]| {
-        let mut keys = presets
-            .iter()
-            .copied()
-            .map(preset_sort_key)
-            .collect::<Vec<_>>();
-        keys.sort_unstable();
-        keys
+    let sorted = |presets: &[SnoozePreset]| {
+        let mut presets = presets.to_vec();
+        presets.sort_unstable();
+        presets
     };
-    keys(left) == keys(right)
+    sorted(left) == sorted(right)
 }
 
 /// The preset an added row starts as: the first suggestion not yet listed.
-#[must_use]
 pub fn next_candidate(presets: &[SnoozePreset]) -> SnoozePreset {
     ADD_CANDIDATES
         .into_iter()
