@@ -25,7 +25,7 @@ use crate::{
             conversations::{self, Conversation},
             error,
             messages::{self, SlackMessage},
-            review::SharedPullRequests,
+            review::{SharedPullRequest, shared_pull_requests},
             threads::plan::{Plan, dm_roots, plan},
         },
         try_in_fours,
@@ -53,7 +53,7 @@ impl SlackClient {
     pub(super) async fn threads_and_shared_pull_requests(
         &self,
         review_channel_id: &str,
-    ) -> Result<(Vec<SlackThread>, SharedPullRequests), SlackError> {
+    ) -> Result<(Vec<SlackThread>, Vec<SharedPullRequest>), SlackError> {
         let oldest = self.oldest();
         let (threads, shared) = self
             .threads_and_shared_since(oldest, Some(review_channel_id))
@@ -88,7 +88,7 @@ impl SlackClient {
         &self,
         oldest: Timestamp,
         review_channel_id: Option<&str>,
-    ) -> Result<(Vec<SlackThread>, Option<SharedPullRequests>), SlackError> {
+    ) -> Result<(Vec<SlackThread>, Option<Vec<SharedPullRequest>>), SlackError> {
         let query = [
             ("types", conversations::TYPES),
             ("exclude_archived", "true"),
@@ -116,7 +116,7 @@ impl SlackClient {
                 continue;
             };
             if review_channel_id == Some(conversation.id.as_str()) {
-                shared = Some(SharedPullRequests::from_messages(&history)?);
+                shared = Some(shared_pull_requests(&history)?);
             }
             if !history.is_empty() {
                 threads.extend(
@@ -333,14 +333,14 @@ mod tests {
             .await;
     }
 
-    async fn mount_history(server: &MockServer, channel: &str, fixture: &str) {
+    async fn mount_history(server: &MockServer, channel: &str, body: &Value) {
         Mock::given(method("GET"))
             .and(path("/api/conversations.history"))
             .and(header("authorization", "Bearer xoxp-test-token"))
             .and(query_param("channel", channel))
             .and(query_param("oldest", OLDEST))
             .and(query_param("limit", "200"))
-            .respond_with(ok_json(&fixture_json(fixture)))
+            .respond_with(ok_json(body))
             .expect(1)
             .mount(server)
             .await;
@@ -421,7 +421,7 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(path("/api/conversations.history"))
-            .respond_with(ok_json(&fixture_json("history_empty.json")))
+            .respond_with(ok_json(&json!({ "ok": true, "messages": [] })))
             .mount(&server)
             .await;
 
@@ -604,10 +604,10 @@ mod tests {
         #[future(awt)] server: MockServer,
     ) {
         mount_conversations(&server).await;
-        mount_history(&server, "C0BILLING", "history_channel.json").await;
-        mount_history(&server, "D0ADA", "history_dm.json").await;
+        mount_history(&server, "C0BILLING", &fixture_json("history_channel.json")).await;
+        mount_history(&server, "D0ADA", &fixture_json("history_dm.json")).await;
         for quiet in ["G0INFRA", "C0MPDM", "C0RANDOM"] {
-            mount_history(&server, quiet, "history_empty.json").await;
+            mount_history(&server, quiet, &json!({ "ok": true, "messages": [] })).await;
         }
         Mock::given(method("GET"))
             .and(path("/api/conversations.replies"))

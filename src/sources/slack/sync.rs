@@ -47,7 +47,7 @@ impl ContextSource for SlackSource {
 
 impl ReviewSharer for SlackSource {
     async fn share_for_review(&self, prs: &[SharePullRequest]) -> Result<(), SourceError> {
-        let labels = prs
+        let posts = prs
             .iter()
             .map(|pr| {
                 let SharePullRequest {
@@ -56,24 +56,17 @@ impl ReviewSharer for SlackSource {
                     title,
                     url,
                 } = pr;
-                let title = title
-                    .as_deref()
-                    .map_or_else(|| Cow::Owned(format!("{repo}#{number}")), Cow::Borrowed);
-                let url = url.as_deref().map_or_else(
-                    || Cow::Owned(format!("https://github.com/{repo}/pull/{number}")),
-                    Cow::Borrowed,
-                );
-                (title, url)
-            })
-            .collect::<Vec<_>>();
-        let posts = prs
-            .iter()
-            .zip(&labels)
-            .map(|(pr, (title, url))| ReviewPost {
-                repo: &pr.repo,
-                number: pr.number,
-                title,
-                url,
+                ReviewPost {
+                    repo,
+                    number: *number,
+                    title: title
+                        .as_deref()
+                        .map_or_else(|| format!("{repo}#{number}").into(), Cow::Borrowed),
+                    url: url.as_deref().map_or_else(
+                        || format!("https://github.com/{repo}/pull/{number}").into(),
+                        Cow::Borrowed,
+                    ),
+                }
             })
             .collect::<Vec<_>>();
         self.client
@@ -99,7 +92,9 @@ mod tests {
     use super::*;
     use crate::{
         domain::{ChannelKind, ThreadId, ThreadState},
-        sources::slack::tests::{ME, client, fixture_json, ok_json, server},
+        sources::slack::tests::{
+            ME, client, fixture_json, mount_review_posts, ok_json, review_history, server,
+        },
         store::Store,
         sync::SyncServiceBuilder,
     };
@@ -110,32 +105,11 @@ mod tests {
     use std::{assert_matches, error::Error as _, slice, time::Duration};
     use tempfile::tempdir;
     use wiremock::{
-        Mock, MockBuilder, MockServer, ResponseTemplate,
-        matchers::{body_json, header, method, path, query_param, query_param_is_missing},
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_json, header, method, path, query_param},
     };
 
     const REVIEW: &str = "C0REVIEW";
-
-    fn review_history() -> MockBuilder {
-        Mock::given(method("GET"))
-            .and(path("/api/conversations.history"))
-            .and(query_param("channel", REVIEW))
-    }
-
-    async fn mount_review_posts(server: &MockServer) {
-        review_history()
-            .and(query_param_is_missing("cursor"))
-            .respond_with(ok_json(&fixture_json("history_review_page_1.json")))
-            .expect(1)
-            .mount(server)
-            .await;
-        review_history()
-            .and(query_param("cursor", "bmV4dF90czoxNzk2OTgzMjAw"))
-            .respond_with(ok_json(&fixture_json("history_review_page_2.json")))
-            .expect(1)
-            .mount(server)
-            .await;
-    }
 
     #[rstest]
     #[tokio::test]
@@ -182,7 +156,7 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        mount_review_posts(&server).await;
+        mount_review_posts(&server, review_history).await;
 
         let now: Timestamp = assert_ok!("2026-12-11T14:00:00Z".parse());
         let dir = assert_ok!(tempdir());
@@ -281,7 +255,7 @@ mod tests {
     async fn review_sharer_falls_back_to_repo_and_number_without_cached_pr(
         #[future(awt)] server: MockServer,
     ) {
-        mount_review_posts(&server).await;
+        mount_review_posts(&server, review_history).await;
         Mock::given(method("POST"))
             .and(path("/api/chat.postMessage"))
             .and(header("authorization", "Bearer xoxp-test-token"))

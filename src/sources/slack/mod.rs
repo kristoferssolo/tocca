@@ -27,11 +27,7 @@ mod sync;
 mod threads;
 mod users;
 
-pub use crate::sources::slack::{
-    error::SlackError,
-    review::{SharedPullRequest, SharedPullRequests},
-    sync::SlackSource,
-};
+pub use crate::sources::slack::{error::SlackError, sync::SlackSource};
 use crate::sources::{
     slack::{messages::SlackMessage, users::UserInfo},
     try_in_fours,
@@ -372,8 +368,8 @@ mod tests {
     use serde_json::{Value, json};
     use std::{assert_matches, fs};
     use wiremock::{
-        Mock, MockServer, ResponseTemplate,
-        matchers::{header, method, path, query_param},
+        Mock, MockBuilder, MockServer, ResponseTemplate,
+        matchers::{header, method, path, query_param, query_param_is_missing},
     };
 
     pub const TOKEN: &str = "xoxp-test-token";
@@ -410,6 +406,34 @@ mod tests {
             "ok": true,
             "user": { "id": "U0ADA", "name": "ada", "profile": { "display_name": display_name } },
         })
+    }
+
+    pub fn review_history() -> MockBuilder {
+        Mock::given(method("GET"))
+            .and(path("/api/conversations.history"))
+            .and(header("authorization", "Bearer xoxp-test-token"))
+            .and(query_param("channel", "C0REVIEW"))
+            .and(query_param("limit", "200"))
+    }
+
+    /// Answers `history` with the two pages of posts in the review channel
+    pub async fn mount_review_posts(server: &MockServer, history: fn() -> MockBuilder) {
+        for (request, page) in [
+            (
+                history().and(query_param_is_missing("cursor")),
+                "history_review_page_1.json",
+            ),
+            (
+                history().and(query_param("cursor", "bmV4dF90czoxNzk2OTgzMjAw")),
+                "history_review_page_2.json",
+            ),
+        ] {
+            request
+                .respond_with(ok_json(&fixture_json(page)))
+                .expect(1)
+                .mount(server)
+                .await;
+        }
     }
 
     #[rstest]
@@ -462,16 +486,16 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn permalinks_are_read_once(#[future(awt)] server: MockServer) {
+        let link = "https://northwind.slack.com/archives/C0BILLING/p1796979600000400";
         Mock::given(method("GET"))
             .and(path("/api/chat.getPermalink"))
             .and(query_param("channel", "C0BILLING"))
             .and(query_param("message_ts", "1796979600.000400"))
-            .respond_with(ok_json(&fixture_json("permalink.json")))
+            .respond_with(ok_json(&json!({ "ok": true, "permalink": link })))
             .expect(1)
             .mount(&server)
             .await;
         let client = client(&server);
-        let link = "https://northwind.slack.com/archives/C0BILLING/p1796979600000400";
 
         for _ in 0..2 {
             assert_ok_eq!(
