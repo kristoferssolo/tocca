@@ -4,7 +4,7 @@
 use crate::{
     domain::{
         Action, Checks, Context, ContextStatus, Placed, PrRole, PrState, PullRequest,
-        ReviewDecision,
+        ReviewDecision, ThreadContext, Turn,
     },
     ui::{
         AppState,
@@ -112,25 +112,28 @@ pub(super) fn review_summary(
 #[component]
 pub(super) fn ContextHeader(
     review_actions: Option<Element>,
-    icon: ContextIcon,
-    place: String,
-    url: Option<String>,
-    context_key: String,
-    status: String,
-    manual: Option<ContextStatus>,
-    done: bool,
-    /// The context with its one-click fixes, unless the caller shows them
-    fixes: Option<(Context, Vec<Action>)>,
+    entry: ThreadContext,
+    /// The one-click fixes, unless the caller shows them
+    actions: Option<Vec<Action>>,
     show_icon: bool,
     show_done: bool,
     /// Opens the add-link form, for a ticket
-    linking: Option<Signal<bool>>,
-    /// How the user placed the context by hand, if they did
-    placed: Option<Placed>,
+    mut linking: Signal<bool>,
     /// Opens the move form
     moving: Signal<bool>,
 ) -> Element {
-    let placement_key = context_key.clone();
+    let ThreadContext {
+        context,
+        manual,
+        turn,
+        placed,
+        ..
+    } = entry;
+    let context_key = context.key();
+    let done = turn == Turn::Done;
+    let icon = ContextIcon::for_context(&context);
+    let place = view::place(&context);
+    let links = matches!(&context, Context::Ticket(ticket) if ticket.unavailable.is_none());
     let review = review_actions.is_some();
     rsx! {
         div {
@@ -142,7 +145,7 @@ pub(super) fn ContextHeader(
                         Icon { glyph: icon.into() }
                     }
                 }
-                if let Some(url) = url {
+                if let Some(url) = view::context_url(&context) {
                     a {
                         class: "min-w-0 max-w-[calc(100%-22px)] truncate hover:text-text hover:underline",
                         href: "{url}",
@@ -154,20 +157,20 @@ pub(super) fn ContextHeader(
             }
             StatusControl {
                 context_key: context_key.clone(),
-                status,
+                status: view::status(&context).into_owned(),
                 manual,
                 done,
             }
             if show_done {
                 QuickDoneButton {
-                    context_key,
+                    context_key: context_key.clone(),
                     quick: view::QuickDone::new(manual, done),
                 }
             }
-            if let Some((context, actions)) = fixes {
+            if let Some(actions) = actions {
                 ContextActions { context, actions }
             }
-            if let Some(mut linking) = linking {
+            if links {
                 button {
                     r#type: "button",
                     class: "btn-text text-xs",
@@ -176,7 +179,7 @@ pub(super) fn ContextHeader(
                     "Add link…"
                 }
             }
-            PlacementButtons { context_key: placement_key, placed, moving }
+            PlacementButtons { context_key, placed, moving }
             if let Some(actions) = review_actions {
                 {actions}
             }

@@ -14,7 +14,7 @@ pub use crate::ui::detail::{
     reviewers::ContextActions,
 };
 use crate::{
-    domain::{Context, StatusCategory, Thread, Turn},
+    domain::{Context, StatusCategory, Thread},
     ui::{
         detail::{
             conversation::{Description, Messages, SlackConversation, TicketDiscussion},
@@ -58,7 +58,6 @@ pub fn ContextPanel(
     }
     let unread_since = shown_unread.get();
     let context = &thread_context.context;
-    let icon = ContextIcon::for_context(context);
     let placed = thread_context.placed;
     let move_form = moving().then(|| {
         rsx! {
@@ -72,7 +71,7 @@ pub fn ContextPanel(
     if let Context::Note(note) = context {
         return rsx! {
             NoteRow {
-                icon,
+                icon: ContextIcon::for_context(context),
                 note: note.clone(),
                 show_icon,
                 placed,
@@ -105,19 +104,11 @@ pub fn ContextPanel(
         if !review || managing() {
             ContextHeader {
                 review_actions,
-                icon,
-                place: view::place(context),
-                url: view::context_url(context).map(ToOwned::to_owned),
-                context_key: context_key.clone(),
-                status: view::status(context).into_owned(),
-                manual: thread_context.manual,
-                done: thread_context.turn == Turn::Done,
-                fixes: show_fix.then(|| (context.clone(), actions)),
+                entry: thread_context.clone(),
+                actions: show_fix.then_some(actions),
                 show_icon,
                 show_done,
-                linking: matches!(context, Context::Ticket(ticket) if ticket.unavailable.is_none())
-                    .then_some(linking),
-                placed,
+                linking,
                 moving,
             }
         }
