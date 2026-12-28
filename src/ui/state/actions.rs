@@ -4,7 +4,9 @@ use crate::{
     api::{self, Inbox},
     domain::{Action, ContextStatus, NoteId, ThreadId},
     ui::{
-        TOAST_TIMER_SCRIPT, error_message, shortcuts,
+        TOAST_TIMER_SCRIPT,
+        attention::pane::Ending,
+        error_message, shortcuts,
         state::{AppState, PrKey, Starting},
         view::{self, Section, Undo},
     },
@@ -25,16 +27,15 @@ impl AppState {
         });
     }
 
-    /// Marks the source `context` done and offers Undo under `text`, with
-    /// what `returns` it. Undo `restores` the status the user had set there by
-    /// hand, which may be all that asked.
-    pub(in crate::ui) fn done_with(
-        mut self,
-        context: String,
-        restores: Option<ContextStatus>,
-        text: String,
-        returns: Option<&'static str>,
-    ) {
+    /// Marks the source of `ending` done and offers Undo, which puts back the
+    /// status the user had set on it.
+    pub(in crate::ui) fn end(mut self, ending: Ending) {
+        let Ending {
+            context,
+            restores,
+            text,
+            returns,
+        } = ending;
         if self.pending_status.peek().is_some() {
             return;
         }

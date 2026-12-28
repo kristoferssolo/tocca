@@ -16,13 +16,13 @@ use dioxus::prelude::*;
 /// The source a press of Done ends, with the request it asks
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ending {
-    pub(super) context: String,
+    pub context: String,
     /// The status the user set on it by hand, which Undo puts back. It may be
     /// all that put the source on the list.
-    pub(super) restores: Option<ContextStatus>,
+    pub restores: Option<ContextStatus>,
     /// The Undo toast's text
-    pub(super) text: String,
-    pub(super) returns: Option<&'static str>,
+    pub text: String,
+    pub returns: Option<&'static str>,
 }
 
 impl Ending {
@@ -36,14 +36,6 @@ impl Ending {
             text: format!("Done: {}", request.summary()),
             returns: view::source_returns(&source.context),
         })
-    }
-}
-
-impl AppState {
-    /// Marks the source of `ending` done and offers Undo, which puts back the
-    /// status the user had set on it.
-    pub fn end(self, ending: Ending) {
-        self.done_with(ending.context, ending.restores, ending.text, ending.returns);
     }
 }
 
