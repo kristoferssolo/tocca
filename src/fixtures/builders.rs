@@ -213,6 +213,7 @@ pub fn pull_request(
         unanswered: Vec::new(),
         reviewed_at: None,
         approved_by_me: false,
+        my_reviewed_at: None,
         ticket: None,
         updated_at,
         merged_at: None,

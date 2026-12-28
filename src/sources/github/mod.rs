@@ -15,7 +15,7 @@ use crate::{
     },
 };
 use dioxus::logger::tracing::debug;
-use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
@@ -126,8 +126,9 @@ impl GitHubClient {
         self
     }
 
-    /// Fetches the user's open and review-related PRs, and their PRs merged
-    /// in the preceding `merged_within_days` 24-hour periods.
+    /// Fetches the user's open and review-related PRs, and the PRs they wrote
+    /// or reviewed that merged in the preceding `merged_within_days` 24-hour
+    /// periods.
     /// GitHub includes team requests in its `review-requested` search.
     ///
     /// # Errors
@@ -151,24 +152,21 @@ impl GitHubClient {
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>();
-        let (authored, requested, reviewed, merged) = join!(
+        let (authored, requested, reviewed, merged, reviewed_merged) = join!(
             self.fetch_search(Search::Authored, &ticket_projects),
             self.fetch_search(Search::Requested, &ticket_projects),
             self.fetch_search(Search::Reviewed, &ticket_projects),
             self.fetch_search(Search::Merged { cutoff }, &ticket_projects),
+            self.fetch_search(Search::ReviewedMerged { cutoff }, &ticket_projects),
         );
-        let (authored, requested, reviewed, merged) = (authored?, requested?, reviewed?, merged?);
-        let total = authored
-            .len()
-            .saturating_add(requested.len())
-            .saturating_add(reviewed.len())
-            .saturating_add(merged.len());
+        let batches = [authored?, requested?, reviewed?, merged?, reviewed_merged?];
+        let total = batches.iter().map(Vec::len).sum::<usize>();
         let mut seen = HashSet::with_capacity(total);
         let mut pull_requests = Vec::with_capacity(total);
         let mut candidates = Vec::new();
         // A PR can match both reviewer searches after a re-request; keep
         // Requested ahead of Reviewed so requested=true wins.
-        for batch in [authored, requested, reviewed, merged] {
+        for batch in batches {
             for fetched in batch {
                 if !seen.insert(fetched.id) {
                     continue;
@@ -389,12 +387,22 @@ fn validate_search_identities(organization: &str, login: &str) -> Result<(), Git
     Ok(())
 }
 
+fn utc_date(at: Timestamp) -> Date {
+    at.to_zoned_datetime(TimeZone::UTC).date()
+}
+
 #[derive(Clone, Copy)]
 enum Search {
     Authored,
     Requested,
     Reviewed,
-    Merged { cutoff: Timestamp },
+    Merged {
+        cutoff: Timestamp,
+    },
+    /// Others' PRs the user reviewed, once merged
+    ReviewedMerged {
+        cutoff: Timestamp,
+    },
 }
 
 impl Search {
@@ -404,9 +412,12 @@ impl Search {
             Self::Requested => format!("is:open review-requested:{login}"),
             Self::Reviewed => format!("is:open reviewed-by:{login}"),
             Self::Merged { cutoff } => {
-                let date = cutoff.to_zoned_datetime(TimeZone::UTC).date();
-                format!("is:merged author:{login} merged:>={date}")
+                format!("is:merged author:{login} merged:>={}", utc_date(cutoff))
             }
+            Self::ReviewedMerged { cutoff } => format!(
+                "is:merged reviewed-by:{login} -author:{login} merged:>={}",
+                utc_date(cutoff)
+            ),
         };
         format!("org:{organization} is:pr {qualifiers}")
     }
@@ -426,6 +437,13 @@ impl Search {
                 Some(PrRole::Reviewer {
                     requested: matches!(self, Self::Requested),
                 })
+            }
+            Self::ReviewedMerged { cutoff }
+                if !authored
+                    && node.state == State::Merged
+                    && node.merged_at.is_some_and(|at| at >= cutoff) =>
+            {
+                Some(PrRole::Reviewer { requested: false })
             }
             _ => None,
         }
@@ -450,6 +468,8 @@ mod tests {
     const REQUESTED: &str = include_str!("../../../tests/fixtures/github/requested.json");
     const REVIEWED: &str = include_str!("../../../tests/fixtures/github/reviewed.json");
     const MERGED: &str = include_str!("../../../tests/fixtures/github/merged.json");
+    const REVIEWED_MERGED: &str =
+        include_str!("../../../tests/fixtures/github/reviewed-merged.json");
     const MORE_THREADS: &str = include_str!("../../../tests/fixtures/github/more-threads.json");
     const AUTHORED_QUERY: &str = "org:paper-grove is:pr is:open author:fern-owl";
 
@@ -537,6 +557,12 @@ mod tests {
                 true,
                 MERGED,
             ),
+            (
+                "org:paper-grove is:pr is:merged reviewed-by:fern-owl -author:fern-owl merged:>=2026-07-20",
+                None,
+                false,
+                REVIEWED_MERGED,
+            ),
         ] {
             mount_search(
                 &server,
@@ -614,6 +640,14 @@ mod tests {
                     Checks::None,
                     ReviewDecision::Approved
                 ),
+                (
+                    "paper-grove/loom",
+                    40,
+                    PrRole::Reviewer { requested: false },
+                    PrState::Merged,
+                    Checks::Passing,
+                    ReviewDecision::Approved
+                ),
             ],
         );
         let approved_by_me = pull_requests
@@ -621,7 +655,12 @@ mod tests {
             .filter(|pr| pr.approved_by_me)
             .map(|pr| pr.number)
             .collect::<Vec<_>>();
-        assert_eq!(approved_by_me, [43]);
+        assert_eq!(approved_by_me, [43, 40]);
+        let my_reviews = pull_requests
+            .iter()
+            .filter_map(|pr| Some((pr.number, pr.my_reviewed_at?.to_string())))
+            .collect::<Vec<_>>();
+        assert_eq!(my_reviews, [(40, "2026-07-22T09:30:00Z".to_owned())]);
         let unanswered = pull_requests[0]
             .unanswered
             .iter()

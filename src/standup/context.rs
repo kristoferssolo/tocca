@@ -1,7 +1,7 @@
 use crate::{
     domain::{
-        Awaited, AwaitedKind, Context, PrRole, PrState, PullRequest, SlackThread, StatusCategory,
-        Thread, ThreadState, TicketKey, TicketLink,
+        Awaited, AwaitedKind, Checks, Context, PrRole, PrState, PullRequest, ReviewDecision,
+        SlackThread, StatusCategory, Thread, ThreadState, TicketKey, TicketLink,
     },
     standup::{reported::Reported, window::MeetingWindow},
 };
@@ -115,7 +115,7 @@ impl<'a> Scope<'a> {
                 }
                 Context::PullRequest(pr) => {
                     if let Some(kind) = closed_or_reviewed_kind(pr) {
-                        sort(Some(pr.updated_at), &mut || kind.finish(pr));
+                        sort(Some(kind.at(pr)), &mut || kind.finish(pr));
                     }
                 }
                 Context::Ticket(ticket) if ticket.category == StatusCategory::Done => {
@@ -196,6 +196,16 @@ enum ClosedOrReviewed {
 }
 
 impl ClosedOrReviewed {
+    /// GitHub does not say here when a pull request closed, so its last
+    /// change dates that. Snapshots saved before review times were kept fall
+    /// back to it too.
+    fn at(self, pr: &PullRequest) -> Timestamp {
+        match self {
+            Self::Closed => pr.updated_at,
+            Self::Reviewed => pr.my_reviewed_at.unwrap_or(pr.updated_at),
+        }
+    }
+
     fn finish(self, pr: &PullRequest) -> Finished {
         match self {
             Self::Closed => Finished::outcome(
@@ -210,8 +220,6 @@ impl ClosedOrReviewed {
     }
 }
 
-/// GitHub does not say here when the user reviewed, or when a pull request
-/// closed, so its last change dates both
 const fn closed_or_reviewed_kind(pr: &PullRequest) -> Option<ClosedOrReviewed> {
     match (pr.role, pr.state) {
         (PrRole::Author, PrState::Closed) => Some(ClosedOrReviewed::Closed),
@@ -257,7 +265,8 @@ pub fn my_work(context: &Context) -> Option<MyWork> {
         Context::PullRequest(pr) if matches!(pr.state, PrState::Draft | PrState::Open) => {
             match pr.role {
                 PrRole::Author => Some(MyWork::InProgress(format!(
-                    "My open pull request: {}",
+                    "{}: {}",
+                    open_work(pr),
                     pr.title
                 ))),
                 PrRole::Reviewer { requested: true } => Some(MyWork::UpNext(format!(
@@ -271,7 +280,31 @@ pub fn my_work(context: &Context) -> Option<MyWork> {
     }
 }
 
-pub fn awaited_detail(awaited: &Awaited<'_>, now: Timestamp) -> String {
+/// What is left to do on the user's open pull request. An approval alone does
+/// not finish it: a draft, failing checks, and unanswered comments still need
+/// work before it can merge.
+fn open_work(pr: &PullRequest) -> &'static str {
+    if pr.checks == Checks::Failing {
+        "My open pull request has failing checks to fix"
+    } else if !pr.unanswered.is_empty() {
+        "My open pull request has review comments to answer"
+    } else if pr.state == PrState::Open && pr.review == ReviewDecision::Approved {
+        "My pull request is approved but not merged yet"
+    } else {
+        "My open pull request"
+    }
+}
+
+/// What the user waits for in `awaited`, or `None` when it does not block them.
+///
+/// Someone else having the next step, such as testing a finished ticket or
+/// answering the user's review, is not a blocker: the user asked for nothing
+/// there and can carry on.
+pub fn blocker_detail(awaited: &Awaited<'_>, now: Timestamp) -> Option<String> {
+    (awaited.kind != AwaitedKind::Move).then(|| awaited_detail(awaited, now))
+}
+
+fn awaited_detail(awaited: &Awaited<'_>, now: Timestamp) -> String {
     let Some(context) = awaited.context else {
         return "Waiting on someone else's next move".to_owned();
     };
@@ -279,22 +312,10 @@ pub fn awaited_detail(awaited: &Awaited<'_>, now: Timestamp) -> String {
         (Context::PullRequest(pr), AwaitedKind::Review) => {
             format!("My pull request is pending review: {}", pr.title)
         }
-        (Context::PullRequest(pr), AwaitedKind::Move)
-            if pr.role == (PrRole::Reviewer { requested: false }) =>
-        {
-            format!(
-                "Waiting on the author of a pull request I reviewed: {}",
-                pr.title
-            )
-        }
         (Context::PullRequest(pr), _) => format!("Waiting on a pull request: {}", pr.title),
-        (Context::Ticket(ticket), AwaitedKind::Reply) => {
+        (Context::Ticket(ticket), _) => {
             format!("Waiting for a reply on a ticket: {}", ticket.summary)
         }
-        (Context::Ticket(ticket), _) => format!(
-            "Someone else has the next step on a ticket with status {}: {}",
-            ticket.status, ticket.summary,
-        ),
         (Context::Slack(slack), _) => slack
             .messages
             .iter()
@@ -436,6 +457,18 @@ mod tests {
         Context::PullRequest(pr)
     }
 
+    /// A pull request reviewed at `at` that changed again after the cutoff, as
+    /// one does when its author merges it
+    fn reviewed_then_merged(at: &str) -> Context {
+        let mut context = reviewed(AFTER);
+        if let Context::PullRequest(pr) = &mut context {
+            pr.state = PrState::Merged;
+            pr.merged_at = Some(timestamp(AFTER));
+            pr.my_reviewed_at = Some(timestamp(at));
+        }
+        context
+    }
+
     fn reviewed(updated_at: &str) -> Context {
         let mut pr = builders::pull_request(
             ("app", 7),
@@ -517,6 +550,14 @@ mod tests {
         &["I reviewed someone else's pull request: Import"],
     )]
     #[case::reviewed_before_the_window(vec![reviewed(BEFORE)], settled(DURING), &[])]
+    #[case::reviewed_in_the_window_and_merged_later(
+        vec![reviewed_then_merged(DURING)],
+        settled(AFTER),
+        &["I reviewed someone else's pull request: Import"],
+    )]
+    #[case::reviewed_before_the_window_and_merged_later(
+        vec![reviewed_then_merged(BEFORE)], settled(AFTER), &[],
+    )]
     #[case::open_ticket_settled_by_hand(
         vec![ticket("APP-8", StatusCategory::InProgress, BEFORE)],
         settled(DURING),

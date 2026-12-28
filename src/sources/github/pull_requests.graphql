@@ -48,6 +48,12 @@ query SearchPullRequests($query: String!, $cursor: String, $login: String!, $inc
             state
           }
         }
+        myLatestReview: reviews(last: 1, author: $login, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED])
+          @skip(if: $includeThreads) {
+          nodes {
+            submittedAt
+          }
+        }
       }
     }
   }

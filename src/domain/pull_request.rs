@@ -87,6 +87,10 @@ pub struct PullRequest {
     /// was not dismissed.
     #[serde(default, skip_serializing_if = "Not::not")]
     pub approved_by_me: bool,
+    /// When the user last submitted a review of someone else's pull request,
+    /// with or without comments. `None` for the user's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_reviewed_at: Option<Timestamp>,
     /// The ticket named in the branch or title, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<TicketKey>,
