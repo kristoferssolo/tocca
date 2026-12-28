@@ -112,7 +112,7 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
                     out.push(format!("*{}*", text.trim()));
                 }
             }
-            "bulletList" | "orderedList" => list(node, 0, files, out),
+            kind if is_list(kind) => list(node, 0, files, out),
             "codeBlock" => {
                 out.push("```".to_owned());
                 let mut escaped = String::new();
@@ -155,8 +155,16 @@ fn blocks(nodes: &[Value], files: &Files, out: &mut Vec<String>) {
     }
 }
 
+fn is_list(kind: &str) -> bool {
+    matches!(
+        kind,
+        "bulletList" | "orderedList" | "taskList" | "decisionList"
+    )
+}
+
 /// Appends a list's items, `depth` levels in. Slack's parser reads indented
-/// items as nested, so each level adds four spaces.
+/// items as nested, so each level adds four spaces. Action items show
+/// whether they are done.
 fn list(node: &Value, depth: usize, files: &Files, out: &mut Vec<String>) {
     let ordered = kind(node) == "orderedList";
     let start = node
@@ -166,19 +174,38 @@ fn list(node: &Value, depth: usize, files: &Files, out: &mut Vec<String>) {
     let indent = "    ".repeat(depth);
     let mut lines = Vec::new();
     for (number, item) in (start..).zip(children(node)) {
-        let marker: Cow<'static, str> = if ordered {
-            Cow::Owned(format!("{number}."))
+        // A nested task list is a sibling of the items, not inside one.
+        if is_list(kind(item)) {
+            list(item, depth.saturating_add(1), files, out);
+            continue;
+        }
+        let marker: Cow<'static, str> = match kind(item) {
+            "taskItem" | "blockTaskItem" if attr(item, "state") == Some("DONE") => {
+                Cow::Borrowed("• ☑")
+            }
+            "taskItem" | "blockTaskItem" => Cow::Borrowed("• ☐"),
+            _ if ordered => Cow::Owned(format!("{number}.")),
+            _ => Cow::Borrowed("•"),
+        };
+        // These hold text directly, where other items hold blocks.
+        let holds_text = matches!(kind(item), "taskItem" | "decisionItem");
+        let parts = if holds_text {
+            slice::from_ref(item)
         } else {
-            Cow::Borrowed("•")
+            children(item)
         };
         let mut first = true;
-        for child in children(item) {
-            if matches!(kind(child), "bulletList" | "orderedList") {
+        for child in parts {
+            if is_list(kind(child)) {
                 list(child, depth.saturating_add(1), files, out);
                 continue;
             }
             lines.clear();
-            blocks(slice::from_ref(child), files, &mut lines);
+            if holds_text {
+                lines.push(inline(children(child), files));
+            } else {
+                blocks(slice::from_ref(child), files, &mut lines);
+            }
             for line in lines.iter().filter(|line| !line.trim().is_empty()) {
                 if first {
                     out.push(format!("{indent}{marker} {line}"));
@@ -433,6 +460,39 @@ mod tests {
              ```\nif a &lt; b &amp;&amp; c &gt; d {}\n```\n\n\
              &gt; Ask @Pat\n\n\
              [attachment]"
+        );
+    }
+
+    #[test]
+    fn action_items_and_decisions_stay_whole_list_items() {
+        let task = |state: &str, content: Value| {
+            let mut item = node("taskItem", content);
+            item["attrs"] = json!({ "localId": "1", "state": state });
+            item
+        };
+        let description = doc(json!([
+            node(
+                "taskList",
+                json!([
+                    task(
+                        "DONE",
+                        json!([
+                            text("Map "),
+                            marked_text("every", json!([{ "type": "strong" }])),
+                            text(" status"),
+                        ])
+                    ),
+                    node("taskList", json!([task("TODO", json!([text("Ask Pat")]))])),
+                ])
+            ),
+            node(
+                "decisionList",
+                json!([node("decisionItem", json!([text("Keep the old names")]))])
+            ),
+        ]));
+        assert_eq!(
+            render(&description),
+            "• ☑ Map *every* status\n    • ☐ Ask Pat\n\n• Keep the old names"
         );
     }
 
