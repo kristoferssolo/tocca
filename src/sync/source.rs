@@ -1,6 +1,5 @@
 use crate::{
-    domain::{Context, LinkType, ReviewerChange, ReviewerOptions, Ticket, TicketKey},
-    store::Source,
+    domain::{Context, LinkType, ReviewerChange, ReviewerOptions, Source, Ticket, TicketKey},
     sync::error::SourceError,
 };
 use std::{future::Future, pin::Pin};

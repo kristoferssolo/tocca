@@ -1,4 +1,7 @@
-use crate::store::{Result, Source, Store, StoreError, time::parse_timestamp};
+use crate::{
+    domain::Source,
+    store::{Result, Store, StoreError, time::parse_timestamp},
+};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;

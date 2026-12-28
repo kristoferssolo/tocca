@@ -1,8 +1,7 @@
 //! Marks the user's drafts ready for review and shares them in one step.
 
 use crate::{
-    domain::ReviewerChange,
-    store::Source,
+    domain::{ReviewerChange, Source},
     sync::{
         SyncService,
         error::{Result, SyncError},

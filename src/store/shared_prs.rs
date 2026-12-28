@@ -76,7 +76,10 @@ fn decode_pr_number(number: i64) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{Source, SourceSyncWrite, open_temp_store, ts};
+    use crate::{
+        domain::Source,
+        store::{SourceSyncWrite, open_temp_store, ts},
+    };
     use claims::{assert_err, assert_ok};
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 use crate::{
-    store::Source,
+    domain::Source,
     sync::{RefreshReport, SourceOutcome, SyncError, SyncService},
 };
 use dioxus::logger::tracing::{debug, info, warn};
@@ -207,7 +207,7 @@ fn add_duration(instant: Instant, duration: Duration) -> Instant {
 mod tests {
     use super::*;
     use crate::{
-        store::Source,
+        domain::Source,
         sync::{
             ContextSource, SourceError, SourceFetch, SourceFuture,
             tests::{open_store, subscribe, without_auto_advance},

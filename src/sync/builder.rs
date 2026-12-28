@@ -1,6 +1,7 @@
 use crate::{
+    domain::Source,
     engine::WorkflowConfig,
-    store::{Source, Store},
+    store::Store,
     sync::{
         ClockFn, DEFAULT_SOURCE_TIMEOUT, SyncService, SyncServiceInner,
         adapters::JiraSource,

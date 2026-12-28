@@ -1,7 +1,7 @@
 use crate::{
-    domain::{Action, TicketKey},
+    domain::{Action, Source, TicketKey},
     engine::latest_merge,
-    store::{Source, SourceSyncWrite},
+    store::SourceSyncWrite,
     sync::{
         RefreshReport, SyncService,
         error::{Result, SyncError},

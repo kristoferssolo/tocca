@@ -1,6 +1,6 @@
 use crate::{
-    domain::Context,
-    store::{Result, Source, Store, StoreError},
+    domain::{Context, Source},
+    store::{Result, Store, StoreError},
 };
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 

@@ -8,10 +8,10 @@ mod moves;
 pub(super) use crate::sync::start::moves::{FetchedMoves, TicketMoves};
 use crate::{
     domain::{
-        Context, ContextMark, ContextStatus, Thread, ThreadContext, ThreadId, TicketKey, Turn,
+        Context, ContextMark, ContextStatus, Source, Thread, ThreadContext, ThreadId, TicketKey,
+        Turn,
     },
     engine::{asks, incoming_at},
-    store::Source,
     sync::{
         SyncService,
         error::{Result, SyncError},

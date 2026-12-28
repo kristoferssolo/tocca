@@ -84,9 +84,8 @@ fn duration_until(now: Timestamp, until: Timestamp) -> Option<Duration> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Context, Mark, StatusCategory, ThreadId, ThreadState, TicketKey},
+        domain::{Context, Mark, Source, StatusCategory, ThreadId, ThreadState, TicketKey},
         fixtures::builders,
-        store::Source,
         sync::{
             SyncService,
             tests::{Subscription, open_store, subscribe, ts, without_auto_advance},

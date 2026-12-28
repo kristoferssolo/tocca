@@ -2,8 +2,7 @@
 //! moved between work items, and moves taken back.
 
 use crate::{
-    domain::{Context, Placement, RELATES, ThreadId, TicketKey},
-    store::Source,
+    domain::{Context, Placement, RELATES, Source, ThreadId, TicketKey},
     sync::{
         SyncService,
         error::{Result, SyncError},

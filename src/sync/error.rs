@@ -1,8 +1,8 @@
 use crate::{
-    domain::{ThreadId, TicketKey},
+    domain::{Source, ThreadId, TicketKey},
     failure::FailureKind,
     sources::{github::GitHubError, jira::JiraError},
-    store::{Source, StoreError},
+    store::StoreError,
 };
 use jiff::Timestamp;
 use std::{error::Error as StdError, sync::Arc, time::Duration};

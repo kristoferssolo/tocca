@@ -164,9 +164,9 @@ fn matching<T>(
 mod tests {
     use super::*;
     use crate::{
-        domain::{ChannelKind, Message, SlackThread, StatusCategory, Thread, TicketKey},
+        domain::{ChannelKind, Message, SlackThread, Source, StatusCategory, Thread, TicketKey},
         fixtures::builders,
-        store::{Source, Store},
+        store::Store,
         sync::tests::{FakeSource, open_store, ts},
     };
     use claims::{assert_ok, assert_some};

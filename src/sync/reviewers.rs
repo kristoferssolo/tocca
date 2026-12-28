@@ -1,8 +1,7 @@
 //! Asks people to review the user's pull requests.
 
 use crate::{
-    domain::{PrState, ReviewState, ReviewerChange, ReviewerOptions},
-    store::Source,
+    domain::{PrState, ReviewState, ReviewerChange, ReviewerOptions, Source},
     sync::{
         SyncService,
         error::{Result, SyncError},

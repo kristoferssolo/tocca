@@ -1,7 +1,6 @@
 use crate::{
-    domain::Context,
+    domain::{Context, Source},
     sources::slack::{SlackClient, SlackError, review::ReviewPost},
-    store::Source,
     sync::{
         ContextSource, PullRequestRef, ReviewSharer, SharePullRequest, SourceError, SourceFetch,
         SourceFuture,

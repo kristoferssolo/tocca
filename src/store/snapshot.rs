@@ -1,7 +1,9 @@
 use crate::{
-    domain::{Context, ContextMark, Mark, Note, Placement, ReadState, ThreadId, TicketKey, Wait},
+    domain::{
+        Context, ContextMark, Mark, Note, Placement, ReadState, Source, ThreadId, TicketKey, Wait,
+    },
     store::{
-        Result, Source, Store, SyncState,
+        Result, Store, SyncState,
         contexts::{
             SerializedContext, decode_payloads, replace_contexts_in_tx, serialize_snapshot,
         },

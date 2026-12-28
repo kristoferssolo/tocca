@@ -1,7 +1,7 @@
 use crate::{
-    domain::{Context, Placement, ThreadId},
+    domain::{Context, Placement, Source, ThreadId},
     store::{
-        Result, Source, Store,
+        Result, Store,
         contexts::{replace_contexts_in_tx, serialize_snapshot},
         time::{format_timestamp, parse_timestamp},
     },
@@ -115,9 +115,9 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use crate::{
-        domain::{Context, Placement, StatusCategory, ThreadId, TicketKey},
+        domain::{Context, Placement, Source, StatusCategory, ThreadId, TicketKey},
         fixtures::builders,
-        store::{Source, open_temp_store, ts},
+        store::{open_temp_store, ts},
     };
     use claims::{assert_err, assert_ok, assert_ok_eq, assert_some};
     use std::collections::HashMap;

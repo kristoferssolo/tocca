@@ -1,6 +1,5 @@
 use crate::{
-    domain::Action,
-    store::Source,
+    domain::{Action, Source},
     sync::{
         SyncService,
         error::{Result, SyncError},

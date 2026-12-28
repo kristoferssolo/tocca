@@ -1,7 +1,6 @@
 use crate::{
-    domain::{Context, LinkType, ReviewerChange, ReviewerOptions, Ticket, TicketKey},
+    domain::{Context, LinkType, ReviewerChange, ReviewerOptions, Source, Ticket, TicketKey},
     sources::{github::GitHubClient, jira::JiraClient},
-    store::Source,
     sync::source::{
         ContextSource, PullRequestEditor, SourceFetch, SourceFuture, TicketFetcher, TicketLinker,
         TicketTransitioner,

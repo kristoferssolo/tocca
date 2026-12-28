@@ -1,8 +1,8 @@
 mod fetch;
 
 use crate::{
-    domain::ContextMark,
-    store::{Source, SourceSyncWrite, StoreError},
+    domain::{ContextMark, Source},
+    store::{SourceSyncWrite, StoreError},
     sync::{
         RefreshReport, SourceOutcome, SyncServiceInner,
         error::{Result, SyncError},

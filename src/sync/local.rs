@@ -188,11 +188,11 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            ChannelKind, Context, ContextStatus, Message, SlackThread, StatusCategory, ThreadState,
-            TicketKey, Waiting,
+            ChannelKind, Context, ContextStatus, Message, SlackThread, Source, StatusCategory,
+            ThreadState, TicketKey, Waiting,
         },
         fixtures::builders,
-        store::{Source, Store},
+        store::Store,
         sync::tests::{FakeSource, open_store, subscribe, ts},
     };
     use claims::{assert_none, assert_ok, assert_some};

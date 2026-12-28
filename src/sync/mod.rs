@@ -37,7 +37,8 @@ pub use crate::sync::{
     state::InboxSnapshot,
 };
 use crate::{
-    store::{Source, Store},
+    domain::Source,
+    store::Store,
     sync::{
         refresh::RefreshSlot,
         start::TicketMoves,

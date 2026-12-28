@@ -18,14 +18,11 @@ mod waits;
 
 #[cfg(test)]
 use crate::store::snapshot::StartupSnapshot;
-pub use crate::{
-    domain::Source,
-    store::{
-        error::{Result, StoreError},
-        snapshot::SourceSyncWrite,
-        standup::{HeldStandup, StandupReport},
-        sync_state::SyncState,
-    },
+pub use crate::store::{
+    error::{Result, StoreError},
+    snapshot::SourceSyncWrite,
+    standup::{HeldStandup, StandupReport},
+    sync_state::SyncState,
 };
 #[cfg(test)]
 use claims::assert_ok;
@@ -138,7 +135,7 @@ mod tests {
     use super::*;
     use crate::{
         bench,
-        domain::{Context, PrRole, PullRequest},
+        domain::{Context, PrRole, PullRequest, Source},
     };
     use claims::assert_ok;
     use std::{collections::HashMap, fs as std_fs, time::Instant};

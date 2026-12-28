@@ -1,7 +1,6 @@
 use crate::{
-    domain::{Context, TicketKey},
+    domain::{Context, Source, TicketKey},
     failure::FailureKind,
-    store::Source,
     sync::{
         SourceOutcome,
         error::SourceError,

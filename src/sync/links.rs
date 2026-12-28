@@ -1,8 +1,7 @@
 //! Relations the user adds between Jira tickets: issue links and parents.
 
 use crate::{
-    domain::{LinkDirection, LinkType, NewRelation, TicketKey},
-    store::Source,
+    domain::{LinkDirection, LinkType, NewRelation, Source, TicketKey},
     sync::{
         SyncService,
         error::{Result, SyncError},

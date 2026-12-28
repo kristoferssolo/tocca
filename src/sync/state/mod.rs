@@ -3,11 +3,11 @@ mod reconcile;
 
 use crate::{
     domain::{
-        Context, ContextMark, Mark, Placement, ReadState, Thread, ThreadId, ThreadState, TicketKey,
-        Wait,
+        Context, ContextMark, Mark, Placement, ReadState, Source, Thread, ThreadId, ThreadState,
+        TicketKey, Wait,
     },
     engine::{Input, WorkflowConfig, build_threads},
-    store::{Source, Store, SyncState},
+    store::{Store, SyncState},
     sync::{error::Result, source::PullRequestRef},
 };
 use jiff::Timestamp;
