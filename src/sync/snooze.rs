@@ -1,13 +1,13 @@
-use crate::{
-    domain::ThreadState,
-    sync::{SyncServiceInner, state::InboxSnapshot},
+use crate::sync::{
+    SyncServiceInner,
+    state::{InboxSnapshot, earliest_expiry},
 };
 use jiff::Timestamp;
 use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
-use tokio::{spawn, sync::watch, task, time};
+use tokio::{spawn, sync::watch, time};
 
 /// Upper bound on a single sleep chunk so far-future snoozes stay well inside
 /// Tokio's timer wheel range and never risk overflowing `Instant`.
@@ -29,7 +29,8 @@ async fn run_snooze_expiry(
     mut watch_rx: watch::Receiver<Arc<InboxSnapshot>>,
 ) {
     loop {
-        let earliest = earliest_snooze(&watch_rx.borrow_and_update());
+        let earliest =
+            earliest_expiry(watch_rx.borrow_and_update().threads.iter().map(Arc::as_ref));
         let Some(until) = earliest else {
             if watch_rx.changed().await.is_err() {
                 break;
@@ -44,11 +45,6 @@ async fn run_snooze_expiry(
             let now = (inner.clock)();
             let Some(wait) = duration_until(now, until) else {
                 let _ = inner.mutate_and_rebuild(|_| {});
-                drop(inner);
-                // Guard against a test clock that regresses between checks.
-                if earliest_snooze(&watch_rx.borrow()) == Some(until) {
-                    task::yield_now().await;
-                }
                 continue;
             };
             wait
@@ -72,19 +68,6 @@ async fn run_snooze_expiry(
     }
 }
 
-/// The earliest time a snooze ends or a wait's reminder falls due
-fn earliest_snooze(snapshot: &InboxSnapshot) -> Option<Timestamp> {
-    snapshot
-        .threads
-        .iter()
-        .filter_map(|thread| match thread.state {
-            ThreadState::Snoozed { until } => Some(until),
-            ThreadState::Waiting => thread.waiting.and_then(|waiting| waiting.remind_at),
-            ThreadState::Inbox | ThreadState::Todo | ThreadState::Settled { .. } => None,
-        })
-        .min()
-}
-
 fn duration_until(now: Timestamp, until: Timestamp) -> Option<Duration> {
     if until <= now {
         return None;
@@ -101,7 +84,7 @@ fn duration_until(now: Timestamp, until: Timestamp) -> Option<Duration> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Context, Mark, StatusCategory, ThreadId, TicketKey},
+        domain::{Context, Mark, StatusCategory, ThreadId, ThreadState, TicketKey},
         fixtures::builders,
         store::Source,
         sync::{
@@ -113,7 +96,7 @@ mod tests {
     use jiff::SignedDuration;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::TempDir;
-    use tokio::time::Instant;
+    use tokio::{task, time::Instant};
 
     const START: &str = "2026-12-11T10:00:00Z";
 

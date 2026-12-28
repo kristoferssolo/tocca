@@ -30,6 +30,20 @@ pub struct InboxSnapshot {
     pub sync_states: HashMap<Source, SyncState>,
 }
 
+/// The earliest time a snooze ends or a wait's reminder falls due
+pub(super) fn earliest_expiry<'a>(
+    threads: impl IntoIterator<Item = &'a Thread>,
+) -> Option<Timestamp> {
+    threads
+        .into_iter()
+        .filter_map(|thread| match thread.state {
+            ThreadState::Snoozed { until } => Some(until),
+            ThreadState::Waiting => thread.waiting.and_then(|waiting| waiting.remind_at),
+            ThreadState::Inbox | ThreadState::Todo | ThreadState::Settled { .. } => None,
+        })
+        .min()
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct RebuildConfig {
     pub jira_projects: Vec<String>,
@@ -207,18 +221,7 @@ impl CachedInputs {
 
     fn record_expiry(&mut self, threads: &[Thread], now: Timestamp) {
         self.last_built_at = now;
-        let mut earliest: Option<Timestamp> = None;
-        for thread in threads {
-            let candidate = match thread.state {
-                ThreadState::Snoozed { until } => Some(until),
-                ThreadState::Waiting => thread.waiting.and_then(|waiting| waiting.remind_at),
-                _ => None,
-            };
-            if let Some(at) = candidate {
-                earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
-            }
-        }
-        self.next_expiry = earliest;
+        self.next_expiry = earliest_expiry(threads);
     }
 
     /// Moves each wait whose item is present in `threads` without it, which
@@ -246,7 +249,7 @@ impl CachedInputs {
         watch_tx: &watch::Sender<Arc<InboxSnapshot>>,
     ) -> Arc<InboxSnapshot> {
         let previous = Arc::clone(&watch_tx.borrow());
-        if !self.dirty_threads && self.snooze_state_unchanged(&previous.threads, now) {
+        if !self.dirty_threads && self.snooze_state_unchanged(now) {
             if previous.sync_states == self.sync_states {
                 return previous;
             }
@@ -309,33 +312,10 @@ impl CachedInputs {
         next
     }
 
-    /// Whether no snooze ended and no wait reminder fell due since
-    /// `previous` was built
-    fn snooze_state_unchanged(&self, previous: &[Arc<Thread>], now: Timestamp) -> bool {
-        if now >= self.last_built_at {
-            return self.next_expiry.is_none_or(|at| now < at);
-        }
-        let any_snooze = self
-            .marks
-            .values()
-            .any(|mark| matches!(mark, Mark::Snoozed { .. }));
-        let any_reminder = self.waits.values().any(|wait| wait.remind_at.is_some());
-        if !any_snooze && !any_reminder {
-            return true;
-        }
-        previous.iter().all(|thread| {
-            let reminder_due = thread.state == ThreadState::Waiting
-                && thread
-                    .waiting
-                    .and_then(|waiting| waiting.remind_at)
-                    .is_some_and(|remind_at| remind_at <= now);
-            !reminder_due
-                && match (thread.state, self.marks.get(&thread.id)) {
-                    (ThreadState::Snoozed { until }, _) => until > now,
-                    (_, Some(Mark::Snoozed { until })) => *until <= now,
-                    _ => true,
-                }
-        })
+    /// Whether no snooze ended and no wait reminder fell due since the last
+    /// build. A clock that moved backwards counts as a change.
+    fn snooze_state_unchanged(&self, now: Timestamp) -> bool {
+        now >= self.last_built_at && self.next_expiry.is_none_or(|at| now < at)
     }
 
     /// Return true when cached contexts for `source` already equal `incoming`
