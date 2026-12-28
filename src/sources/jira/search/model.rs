@@ -1,6 +1,6 @@
 use crate::{
     domain::LinkType,
-    sources::jira::{adf::needs_media_ids_for_names, search::map::shown},
+    sources::jira::{adf::needs_media_ids, search::map::shown},
 };
 use dioxus::logger::tracing::warn;
 use jiff::Timestamp;
@@ -32,10 +32,10 @@ impl Issue {
             .comment
             .as_ref()
             .map_or(&[][..], |page| shown(&page.comments));
-        let needed = needs_media_ids_for_names(&self.fields.description, &filenames)
+        let needed = needs_media_ids(&self.fields.description, &filenames)
             || comments
                 .iter()
-                .any(|comment| needs_media_ids_for_names(&comment.body, &filenames));
+                .any(|comment| needs_media_ids(&comment.body, &filenames));
         if needed {
             self.fields
                 .attachment

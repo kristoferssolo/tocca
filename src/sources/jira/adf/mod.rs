@@ -16,7 +16,7 @@
 mod files;
 
 use crate::mrkdwn::{is_rule, join_lines, push_escaped, table_row, table_rule};
-pub use crate::sources::jira::adf::files::{Files, needs_media_ids_for_names};
+pub use crate::sources::jira::adf::files::{Files, needs_media_ids};
 use jiff::Timestamp;
 use serde_json::Value;
 use std::{borrow::Cow, fmt::Write, slice};
@@ -699,7 +699,6 @@ mod tests {
 
     #[rstest]
     #[case::named_by_alt(json!({ "type": "file", "id": "m", "alt": "api.json" }), false)]
-    #[case::known_media_id(json!({ "type": "file", "id": "media-json" }), false)]
     #[case::inline_without_alt(json!({ "type": "file", "id": "m" }), true)]
     #[case::alt_names_no_attachment(json!({ "type": "file", "id": "m", "alt": "x.png" }), true)]
     #[case::alt_names_two_attachments(json!({ "type": "file", "id": "m", "alt": "shot.png" }), true)]
@@ -711,7 +710,8 @@ mod tests {
         let comment = doc(json!([paragraph(json!([
             { "type": "mediaInline", "attrs": attrs },
         ]))]));
-        assert_eq!(files().needs_media_ids(&comment), expected);
+        let filenames = ["shot.png", "api.json", "shot.png"];
+        assert_eq!(needs_media_ids(&comment, &filenames), expected);
     }
 
     #[rstest]
