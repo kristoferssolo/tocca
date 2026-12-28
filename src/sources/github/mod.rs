@@ -46,10 +46,6 @@ struct FetchedPullRequest {
 impl GitHubClient {
     /// Builds a client for an API base such as `https://api.github.com`.
     /// The client appends `/graphql` and sends `token` as a bearer token.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid configuration.
     pub fn new(
         http: Client,
         token: &str,
@@ -70,10 +66,6 @@ impl GitHubClient {
     }
 
     /// The login the token signs in as, through one read-only REST request
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when GitHub refuses the token or cannot be reached.
     pub async fn signed_in_as(&self) -> Result<String, GitHubError> {
         #[derive(Deserialize)]
         struct Viewer {
@@ -86,7 +78,6 @@ impl GitHubClient {
     /// Tracks merged PRs into the default branch through successful push
     /// runs of `workflow`, a workflow file name such as `main.yml`.
     /// `None` leaves every PR [`Staging::Untracked`].
-    #[must_use]
     pub fn with_staging_workflow(mut self, workflow: Option<String>) -> Self {
         self.staging_workflow = workflow;
         self
@@ -96,11 +87,6 @@ impl GitHubClient {
     /// or reviewed that merged in the preceding `merged_within_days` 24-hour
     /// periods.
     /// GitHub includes team requests in its `review-requested` search.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the lookback is out of range or GitHub cannot
-    /// provide all the requested pages.
     pub async fn fetch_pull_requests(
         &self,
         merged_within_days: u32,

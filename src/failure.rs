@@ -43,7 +43,6 @@ pub enum FailureKind {
 impl FailureKind {
     /// The category of a request that did not complete
     #[cfg(feature = "server")]
-    #[must_use]
     pub fn of_request(error: &reqwest::Error) -> Self {
         if error.is_timeout() {
             Self::Timeout
@@ -56,7 +55,6 @@ impl FailureKind {
 
     /// Whether the failure comes from the request itself rather than from a
     /// source, the store, or tocca, so a log can keep it below a warning
-    #[must_use]
     pub const fn is_expected(self) -> bool {
         matches!(
             self,

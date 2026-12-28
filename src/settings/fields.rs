@@ -16,7 +16,6 @@ pub enum Section {
 }
 
 impl Section {
-    #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
             Self::General => "General",
@@ -29,7 +28,6 @@ impl Section {
     }
 
     /// The source whose token this section holds
-    #[must_use]
     pub const fn source(self) -> Option<Source> {
         match self {
             Self::Jira => Some(Source::Jira),
@@ -358,55 +356,46 @@ impl Field {
     }
 
     /// The setting's dotted name in config.toml, as errors name it
-    #[must_use]
     pub const fn key(self) -> &'static str {
         self.meta().key
     }
 
     /// The field a dotted name such as `standup.weekdays[0]` belongs to
-    #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
         let key = key.split_once('[').map_or(key, |(base, _)| base);
         Self::iter().find(|field| field.key() == key)
     }
 
-    #[must_use]
     pub const fn section(self) -> Section {
         self.meta().section
     }
 
     /// The only provider that uses this setting, or `None` when it always
     /// applies
-    #[must_use]
     pub const fn provider(self) -> Option<Provider> {
         self.meta().provider
     }
 
-    #[must_use]
     pub const fn label(self) -> &'static str {
         self.meta().label
     }
 
-    #[must_use]
     pub const fn kind(self) -> Kind {
         self.meta().kind
     }
 
     /// The value tocca uses when the setting is unset, or an example for a
     /// required setting
-    #[must_use]
     pub const fn placeholder(self) -> &'static str {
         self.meta().placeholder
     }
 
     /// Whether config.toml must set it
-    #[must_use]
     pub const fn required(self) -> bool {
         self.meta().required
     }
 
     /// A short note under the label, where the label alone is unclear
-    #[must_use]
     pub const fn hint(self) -> Option<&'static str> {
         self.meta().hint
     }

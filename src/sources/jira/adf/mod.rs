@@ -23,7 +23,6 @@ use std::{fmt::Write, slice};
 
 /// The document `doc` as mrkdwn, with an empty line between blocks. Media
 /// refers to the attachments in `files`.
-#[must_use]
 pub fn to_mrkdwn(doc: &Value, files: &Files) -> String {
     let mut lines = Vec::new();
     blocks(children(doc), files, &mut lines);

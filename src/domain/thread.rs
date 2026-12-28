@@ -123,7 +123,6 @@ pub struct Thread {
 
 impl Thread {
     /// The ticket the work item is named after, or else its first ticket
-    #[must_use]
     pub fn ticket_key(&self) -> Option<TicketKey> {
         self.id
             .as_str()
@@ -146,7 +145,6 @@ impl Thread {
     ///
     /// A pull request the user has yet to share for review is their own move,
     /// and a settled thread waits for nothing.
-    #[must_use]
     pub fn awaited(&self) -> Vec<Awaited<'_>> {
         if matches!(self.state, ThreadState::Settled { .. }) {
             return Vec::new();
@@ -201,7 +199,6 @@ impl Thread {
     }
 
     /// Whether an action offers to share `context` for review.
-    #[must_use]
     pub fn offers_share(&self, context: &Context) -> bool {
         let Context::PullRequest(pr) = context else {
             return false;

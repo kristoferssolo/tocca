@@ -58,14 +58,12 @@ impl Choice {
     }
 
     /// The step to show, or the first one when the choice says nothing
-    #[must_use]
     pub fn resolve_or_first(&self, items: &[Item]) -> Option<String> {
         self.resolve(items)
             .or_else(|| items::steps(items).next().map(|step| step.id.clone()))
     }
 
     /// Whether `id` is the chosen step
-    #[must_use]
     pub fn is(&self, id: &str) -> bool {
         self.id.as_deref() == Some(id)
     }

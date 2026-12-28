@@ -115,10 +115,6 @@ impl GitHubClient {
     /// Who can review pull requests of `repo`, an `owner/name`, with the
     /// people the user usually asks there first. Without any request there,
     /// their other repositories decide.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when GitHub cannot find the repository or be reached.
     pub async fn reviewer_options(&self, repo: &str) -> Result<ReviewerOptions, GitHubError> {
         let in_repo = format!("repo:{repo}");
         let (people, mut asked) =

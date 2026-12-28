@@ -22,10 +22,6 @@ const RULES: &str = include_str!("rules.md");
 
 /// Render the drafting `instructions`, the fixed rules, and a JSON payload
 /// containing only the facts
-///
-/// # Errors
-///
-/// Returns an error if the facts cannot be serialized.
 pub fn render_prompt(
     instructions: &str,
     input: &StandupInput,

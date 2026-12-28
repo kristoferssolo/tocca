@@ -77,9 +77,6 @@ pub struct SecretToken {
 
 impl SecretToken {
     /// Validates and takes ownership of a token
-    ///
-    /// # Errors
-    /// Returns an error for empty or malformed values.
     pub fn new(kind: Source, value: String) -> Result<Self, SecretError> {
         let value = Zeroizing::new(value);
         if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -97,13 +94,11 @@ impl SecretToken {
         Ok(Self { kind, value })
     }
 
-    #[must_use]
     pub const fn kind(&self) -> Source {
         self.kind
     }
 
     /// Borrows the raw token when constructing an authenticated API client
-    #[must_use]
     pub fn expose_secret(&self) -> &str {
         &self.value
     }
@@ -124,9 +119,6 @@ pub trait SecretStore {
     fn read(&self, kind: Source) -> Result<SecretToken, SecretError>;
 
     /// Creates or replaces the token for its source
-    ///
-    /// # Errors
-    /// Returns an error if the store rejects the write.
     fn write(&self, token: &SecretToken) -> Result<(), SecretError>;
 }
 
@@ -218,7 +210,6 @@ pub enum ServiceProblem {
 
 impl SecretError {
     /// What went wrong, safe to log where the message is not
-    #[must_use]
     pub const fn category(&self) -> &'static str {
         match self {
             Self::Missing { .. } => "missing",

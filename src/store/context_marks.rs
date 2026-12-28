@@ -10,19 +10,11 @@ use std::{collections::HashMap, str::FromStr};
 
 impl Store {
     /// Set or overwrite the [`ContextMark`] of the context with `context_key`
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database write fails.
     pub async fn set_context_mark(&self, context_key: &str, mark: ContextMark) -> Result<()> {
         Self::set_context_mark_with(&self.pool, context_key, mark).await
     }
 
     /// Set or overwrite multiple [`ContextMark`] entries in one transaction
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if any database write or transaction commit fails.
     pub async fn set_context_marks(&self, marks: &[(String, ContextMark)]) -> Result<()> {
         if marks.is_empty() {
             return Ok(());
@@ -69,19 +61,11 @@ impl Store {
     }
 
     /// Clear the [`ContextMark`] of `context_key`, returning whether one existed
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database delete fails.
     pub async fn clear_context_mark(&self, context_key: &str) -> Result<bool> {
         Self::clear_context_mark_with(&self.pool, context_key).await
     }
 
     /// Clear multiple [`ContextMark`] entries in one transaction
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if any database delete or transaction commit fails.
     pub async fn clear_context_marks(&self, keys: &[String]) -> Result<()> {
         if keys.is_empty() {
             return Ok(());

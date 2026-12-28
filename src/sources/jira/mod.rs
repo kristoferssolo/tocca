@@ -74,7 +74,6 @@ impl JiraClient {
     /// that signs in with the account `email` and its API token. `http` must
     /// not follow redirects: the client follows them itself, so that the
     /// account's credentials go only to the site.
-    #[must_use]
     pub fn new(
         http: Client,
         site: &Url,
@@ -96,10 +95,6 @@ impl JiraClient {
     /// moved to a done status within the last `done_within_days` days, most
     /// recently updated first. Reads every page of results, logging and
     /// skipping individual issues that cannot be converted to tickets.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`JiraError`] if a request fails or its page cannot be decoded.
     pub async fn assigned_tickets(&self, done_within_days: u32) -> Result<Vec<Ticket>, JiraError> {
         self.search(&search::assigned_jql(done_within_days), None)
             .await
@@ -165,10 +160,6 @@ impl JiraClient {
 
     /// The display name of the signed-in account, or its id when Jira gives
     /// no name. One read-only request, which checks the site and token.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`JiraError`] if the request fails or Jira refuses it.
     pub async fn signed_in_as(&self) -> Result<String, JiraError> {
         let myself: Myself = self
             .send_for_json(self.http.get(self.url(MYSELF_PATH)))

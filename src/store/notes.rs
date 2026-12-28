@@ -31,10 +31,6 @@ impl TryFrom<NoteRow> for Note {
 
 impl Store {
     /// Create a new note, optionally attached to `thread`, with a generated [`NoteId`]
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database insert fails.
     pub async fn create_note(
         &self,
         thread: Option<&ThreadId>,
@@ -69,10 +65,6 @@ impl Store {
     }
 
     /// Replace the body text of an existing note, returning `None` if no note has `id`
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database update fails or the stored row is malformed.
     pub async fn edit_note(&self, id: &NoteId, text: &str) -> Result<Option<Note>> {
         let note_id = id.0.as_str();
         let row = sqlx::query_as!(
@@ -100,10 +92,6 @@ impl Store {
     }
 
     /// Delete a note by [`NoteId`], returning whether a row was removed
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database delete fails.
     pub async fn delete_note(&self, id: &NoteId) -> Result<bool> {
         let note_id = id.0.as_str();
         let outcome = sqlx::query!(

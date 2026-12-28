@@ -58,9 +58,6 @@ pub enum SaveError {
 
 impl ConfigFile {
     /// Reads the file at `path`; a missing file is not an error
-    ///
-    /// # Errors
-    /// Returns [`ConfigError::Read`] when the file exists but cannot be read.
     pub fn read(path: &Path) -> Result<Self, ConfigError> {
         let text = match fs::read_to_string(path) {
             Ok(text) => Some(text),
@@ -79,13 +76,11 @@ impl ConfigFile {
     }
 
     /// Whether the file exists
-    #[must_use]
     pub const fn exists(&self) -> bool {
         self.text.is_some()
     }
 
     /// Identifies the file's contents, `None` when it does not exist
-    #[must_use]
     pub fn revision(&self) -> Option<u64> {
         self.text.as_deref().map(revision)
     }
@@ -105,9 +100,6 @@ impl ConfigFile {
     }
 
     /// Every setting in the file as the form shows it
-    ///
-    /// # Errors
-    /// Returns [`ConfigError::Syntax`] when the file is not valid TOML.
     pub fn form(&self) -> Result<SettingsForm, ConfigError> {
         let document = self.document()?;
         let mut form = SettingsForm::default();
@@ -214,7 +206,6 @@ fn check_text(path: &Path, text: &str) -> Result<Config, Vec<FieldError>> {
 }
 
 /// `error` as the screen shows it: beside its field, without the file path
-#[must_use]
 pub fn field_error(error: &ConfigError) -> FieldError {
     match error {
         ConfigError::Field { field, reason, .. } => Field::from_key(field).map_or_else(

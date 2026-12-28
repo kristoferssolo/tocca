@@ -3,7 +3,6 @@
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
 /// Short age such as `5m`, `6h`, or `3d`. Future times read as `0m`.
-#[must_use]
 pub fn age(at: Timestamp, now: Timestamp) -> String {
     let elapsed = now.duration_since(at).max(SignedDuration::ZERO);
     let hours = elapsed.as_hours();
@@ -18,7 +17,6 @@ pub fn age(at: Timestamp, now: Timestamp) -> String {
 
 /// A day within the coming or past week as its weekday (`Mon`), with the time
 /// when `with_time` is set; anything further away as `Dec 3`.
-#[must_use]
 pub fn day(at: Timestamp, now: Timestamp, zone: &TimeZone, with_time: bool) -> String {
     let local = at.to_zoned_datetime(zone.clone());
     let days_away = now.duration_since(at).abs().as_hours().checked_div(24);

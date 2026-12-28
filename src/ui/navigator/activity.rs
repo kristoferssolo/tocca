@@ -37,7 +37,6 @@ enum ActivityEvent<'a> {
 /// The latest activity in each context of `threads`, newest first: a
 /// message from someone else, a review of the user's pull request with or
 /// without comments, or a merge, at the time its source gives.
-#[must_use]
 pub fn recent_activity(threads: &[Arc<Thread>]) -> Vec<Entry> {
     let mut latest = threads
         .iter()
@@ -131,7 +130,6 @@ pub struct WakeUp {
 
 /// The snoozed items that wake soonest, leaving out those snoozed until
 /// woken. `snoozed` is soonest first, as [`view::Groups::snoozed`] is.
-#[must_use]
 pub fn wake_ups(snoozed: &[Arc<Thread>], now: Timestamp, zone: &TimeZone) -> Vec<WakeUp> {
     snoozed
         .iter()

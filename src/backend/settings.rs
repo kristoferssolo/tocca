@@ -189,10 +189,6 @@ fn token_state(store: &dyn SecretStore, source: Source) -> TokenState {
 }
 
 /// Every problem `form` would have once saved
-///
-/// # Errors
-///
-/// Fails when config.toml cannot be read.
 pub fn check(form: &SettingsForm) -> Result<Vec<FieldError>, SettingsError> {
     let file = ConfigFile::read(&Config::default_path()?)?;
     Ok(match file.apply(form) {
@@ -204,11 +200,6 @@ pub fn check(form: &SettingsForm) -> Result<Vec<FieldError>, SettingsError> {
 
 /// Writes `form` into config.toml when it still matches `revision`, then
 /// restarts the backend with it
-///
-/// # Errors
-///
-/// Fails when config.toml cannot be read or written, or when the backend
-/// cannot restart with the saved file.
 pub async fn save(revision: Option<u64>, form: &SettingsForm) -> Result<Saved, SettingsError> {
     match ConfigFile::save(&Config::default_path()?, revision, form) {
         Ok(_) => {}

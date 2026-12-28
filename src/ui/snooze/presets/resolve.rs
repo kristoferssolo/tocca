@@ -40,7 +40,6 @@ fn preset_label(preset: SnoozePreset, days_ahead: i8) -> String {
 /// today. Set times advance by calendar days, so they keep their local time
 /// across daylight saving changes; a time skipped by a change wakes as late
 /// as the change moved it, and a repeated time wakes at its first occurrence.
-#[must_use]
 pub fn resolve(preset: SnoozePreset, now: &ZonedDateTime) -> Option<SnoozeOption> {
     let zone = now.time_zone().clone();
     let (until, days_ahead) = match preset {
@@ -95,7 +94,6 @@ pub(super) fn wake_minute(until: Timestamp) -> i64 {
 /// The snooze menu: soonest first, one row per wake minute, then
 /// Indefinitely. Of options that wake in the same minute, the first in
 /// `presets` stays.
-#[must_use]
 pub fn resolve_all(presets: &[SnoozePreset], now: &ZonedDateTime) -> Vec<SnoozeOption> {
     let mut options = presets
         .iter()
@@ -112,7 +110,6 @@ pub fn resolve_all(presets: &[SnoozePreset], now: &ZonedDateTime) -> Vec<SnoozeO
 /// duration starts at the pick, so it resolves again from its preset; a set
 /// time keeps the shown wake, which a day change would otherwise shift, and
 /// is gone once that wake has passed.
-#[must_use]
 pub fn pick(
     shown: &[SnoozeOption],
     id: &str,
@@ -135,7 +132,6 @@ pub fn pick(
 /// after `now`. A local time that a daylight saving change skips does not
 /// exist and is refused; a repeated one wakes at its first occurrence. A day
 /// is 24 hours.
-#[must_use]
 pub fn resolve_custom(input: CustomSnooze<'_>, now: &ZonedDateTime) -> Option<Timestamp> {
     let wake = match input {
         CustomSnooze::Duration { amount, unit } => {
@@ -176,7 +172,6 @@ fn parse_date(text: &str) -> Option<Date> {
 }
 
 /// The Undo toast's text for a snooze until `until`.
-#[must_use]
 pub fn snoozed_text(until: Timestamp, now: &ZonedDateTime) -> String {
     if is_indefinite(until) {
         return "Snoozed indefinitely".to_owned();
@@ -185,7 +180,6 @@ pub fn snoozed_text(until: Timestamp, now: &ZonedDateTime) -> String {
 }
 
 /// The Undo toast's text for a wait with a reminder at `remind_at`.
-#[must_use]
 pub fn reminder_text(remind_at: Timestamp, now: &ZonedDateTime) -> String {
     format!("Waiting, reminder {}", wake_text(remind_at, now))
 }

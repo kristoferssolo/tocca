@@ -49,7 +49,6 @@ pub struct StandupInput {
 /// Finished work that `reported` holds is left out, as an earlier standup
 /// already said it. Work with an outcome, such as a merge, comes before work
 /// that only has talk, so the outcome is not lost among the talk.
-#[must_use]
 pub fn build_input(
     threads: &[impl Borrow<Thread>],
     window: &MeetingWindow,

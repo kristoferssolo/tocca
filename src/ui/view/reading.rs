@@ -9,7 +9,6 @@ use jiff::{SignedDuration, Timestamp};
 use std::{collections::HashMap, sync::Arc};
 
 /// Messages after the user's last reply.
-#[must_use]
 pub fn after_mine(messages: &[Message]) -> &[Message] {
     let start = messages
         .iter()
@@ -19,13 +18,11 @@ pub fn after_mine(messages: &[Message]) -> &[Message] {
 }
 
 /// Messages after the user's last reply in a Slack thread.
-#[must_use]
 pub fn unanswered(slack: &SlackThread) -> &[Message] {
     after_mine(&slack.messages)
 }
 
 /// Whether any context of `thread` is unread
-#[must_use]
 pub fn is_unread(thread: &Thread) -> bool {
     thread
         .contexts
@@ -34,14 +31,12 @@ pub fn is_unread(thread: &Thread) -> bool {
 }
 
 /// How many of `threads` are unread, which the Todo switch highlights
-#[must_use]
 pub fn unread_count(threads: &[Arc<Thread>]) -> usize {
     threads.iter().filter(|thread| is_unread(thread)).count()
 }
 
 /// The keys of the contexts at `indexes` of `thread` that can be read or
 /// unread: all but notes
-#[must_use]
 pub fn readable_keys(thread: &Thread, indexes: impl IntoIterator<Item = usize>) -> Vec<String> {
     indexes
         .into_iter()
@@ -53,7 +48,6 @@ pub fn readable_keys(thread: &Thread, indexes: impl IntoIterator<Item = usize>) 
 
 /// The latest activity by someone else in the contexts at `indexes` of
 /// `thread`, as unread state counts it
-#[must_use]
 pub fn latest_activity(thread: &Thread, indexes: &[usize]) -> Option<Timestamp> {
     indexes
         .iter()
@@ -65,7 +59,6 @@ pub fn latest_activity(thread: &Thread, indexes: &[usize]) -> Option<Timestamp> 
 /// The unread contexts of `threads` whose keys `wanted` accepts, each with
 /// the latest activity the user sees in it, which marking it read reads
 /// through
-#[must_use]
 pub fn unread_activity<'a>(
     threads: impl IntoIterator<Item = &'a Thread>,
     wanted: impl Fn(&str) -> bool,
@@ -105,7 +98,6 @@ impl Dwell {
     /// The contexts to mark read when the wait `serial` ends, or `None` when
     /// another wait started since. Contexts the user marked unread during
     /// the wait stay unread.
-    #[must_use]
     pub fn due(&self, serial: u64, hand: &HandUnread) -> Option<Vec<String>> {
         (serial == self.serial).then(|| {
             self.shown
@@ -141,7 +133,6 @@ impl HandUnread {
 
 /// The first message someone else wrote after `since`, which a "New"
 /// divider sits above
-#[must_use]
 pub fn first_unread(messages: &[Message], since: Option<Timestamp>) -> Option<usize> {
     let since = since?;
     messages
@@ -154,7 +145,6 @@ const MESSAGE_GROUP_GAP: SignedDuration = SignedDuration::from_mins(10);
 
 /// Whether the message at `index` shows its author line: the first message,
 /// one by another author, or one after a pause of over ten minutes.
-#[must_use]
 pub fn starts_group(messages: &[Message], index: usize) -> bool {
     let previous = index.checked_sub(1).and_then(|before| messages.get(before));
     let (Some(previous), Some(message)) = (previous, messages.get(index)) else {
@@ -175,7 +165,6 @@ pub struct SlackHistory<'a> {
     pub fold: bool,
 }
 
-#[must_use]
 pub fn slack_history(slack: &SlackThread) -> SlackHistory<'_> {
     let new = unanswered(slack);
     let (earlier, _) = slack
@@ -298,7 +287,6 @@ const FOLDED_LINES: usize = 6;
 /// How many of a description's `blocks` show while it is folded, or `None`
 /// when it is short enough to show whole. A code block counts each of its
 /// lines; at least one block shows.
-#[must_use]
 pub fn folded_len(blocks: &[Block]) -> Option<usize> {
     if blocks.iter().map(block_lines).sum::<usize>() <= FOLD_AFTER_LINES {
         return None;
@@ -322,7 +310,6 @@ pub fn folded_len(blocks: &[Block]) -> Option<usize> {
 /// in any case. An `@` inside a word, as in an email address, and a name that
 /// runs on into a longer word do not count. Each part says whether it is a
 /// mention.
-#[must_use]
 pub fn mention_parts<'a>(text: &'a str, names: &[String]) -> Vec<(&'a str, bool)> {
     if text.is_empty() {
         return Vec::new();

@@ -116,7 +116,6 @@ pub struct PullRequest {
 impl PullRequest {
     /// Whether the user still has to review this open or draft pull request:
     /// they have not approved it, or were asked to review it again since.
-    #[must_use]
     pub const fn awaits_my_review(&self) -> bool {
         matches!(self.state, PrState::Open | PrState::Draft)
             && match self.role {

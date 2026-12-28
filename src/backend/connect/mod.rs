@@ -172,7 +172,6 @@ pub struct Tokens {
 
 impl Tokens {
     /// Reads each source's token; a missing or invalid one becomes a problem
-    #[must_use]
     pub fn read(store: &dyn SecretStore) -> Self {
         let mut problems = Vec::new();
         let mut read = |kind| {
@@ -196,7 +195,6 @@ impl Tokens {
     }
 
     /// No tokens, because the store itself could not be opened
-    #[must_use]
     pub fn unavailable(reason: &str) -> Self {
         Self {
             problems: vec![capitalize(reason)],

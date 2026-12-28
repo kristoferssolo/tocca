@@ -12,7 +12,6 @@ pub struct SearchQuery {
 
 impl SearchQuery {
     /// Returns `None` when `query` is blank.
-    #[must_use]
     pub fn new(query: &str) -> Option<Self> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -29,7 +28,6 @@ impl SearchQuery {
 
     /// Whether `thread` mentions this query, ignoring case, in its title,
     /// project, keys, people, or text.
-    #[must_use]
     pub fn matches(&self, thread: &Thread) -> bool {
         let found = |text: &str| self.contains(text);
         let in_messages = |messages: &[Message]| {

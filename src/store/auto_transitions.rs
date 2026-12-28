@@ -14,10 +14,6 @@ impl Store {
     /// merged up to `merged_at`
     ///
     /// Re-recording a ticket replaces its previous attempt.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database write fails.
     pub async fn record_auto_transition(
         &self,
         key: &TicketKey,

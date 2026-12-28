@@ -20,7 +20,6 @@ pub struct Files {
 }
 
 impl Files {
-    #[must_use]
     pub fn new(attachments: Vec<Attachment>, by_media_id: HashMap<String, String>) -> Self {
         Self {
             attachments,
@@ -30,7 +29,6 @@ impl Files {
     }
 
     /// The attachments the converted text refers to, in the ticket's order
-    #[must_use]
     pub fn into_used(self) -> Vec<Attachment> {
         let used = self.used.into_inner();
         self.attachments
@@ -67,7 +65,6 @@ impl Files {
 /// Whether a `file` media node in `doc` matches none of the attachments
 /// `filenames`, or several, by `alt`, so only its Media Services id could
 /// tell which one it shows
-#[must_use]
 pub fn needs_media_ids(doc: &Value, filenames: &[&str]) -> bool {
     let is_file = matches!(kind(doc), "media" | "mediaInline")
         && attr(doc, "type").is_none_or(|kind| kind == "file");

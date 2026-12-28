@@ -131,17 +131,11 @@ impl Config {
     /// Returns the explicitly configured path or the user's tocca/config.toml
     /// under the Linux XDG config directory, `%APPDATA%` on Windows, or
     /// ~/.config
-    ///
-    /// # Errors
-    /// Returns [`ConfigError::HomeDirectory`] if the home directory is unavailable.
     pub fn default_path() -> Result<PathBuf, ConfigError> {
         config_path(env::var_os(CONFIG_VAR), env::var_os(CONFIG_HOME_VAR))
     }
 
     /// Loads a caller-supplied path, or the standard config path for None
-    ///
-    /// # Errors
-    /// Returns a [`ConfigError`] if the file cannot be located, read, or validated.
     pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
         let default_path;
         let path = if let Some(path) = path {

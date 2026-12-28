@@ -10,11 +10,6 @@ impl Store {
     /// Record that pull request `(repo, number)` was shared to the review channel at `shared_at`
     ///
     /// Re-recording an already-shared pull request updates its stored timestamp.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `number` exceeds `SQLite`'s signed 64-bit integer
-    /// range or if the database write fails.
     pub async fn mark_pr_shared(
         &self,
         repo: &str,

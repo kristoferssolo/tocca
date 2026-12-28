@@ -38,10 +38,6 @@ pub enum StandupError {
 
 impl Backend {
     /// What the next standup covers, and the one already saved for it, if any
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend or when the standups cannot be read.
     pub async fn standup_plan(&self) -> Result<StandupPlan, ApiError> {
         let live = self.live()?;
         let held = live.store.held_standups().await.map_err(SyncError::from)?;
@@ -57,11 +53,6 @@ impl Backend {
 
     /// Drafts a standup for `period` from the inbox and records what it
     /// reports as done
-    ///
-    /// # Errors
-    ///
-    /// Fails without a live backend, for an empty period, or when the CLI
-    /// does not reply.
     pub async fn draft_standup(&self, period: StandupPeriod) -> Result<DraftedStandup, ApiError> {
         let live = self.live()?;
         let cli = cli(&live.standup);
@@ -91,11 +82,6 @@ impl Backend {
 
     /// Saves `text` as the standup drafted as `id`, keeping the ones saved
     /// before. Later drafts then leave out what it reported as done.
-    ///
-    /// # Errors
-    ///
-    /// Fails for blank text, without a live backend, or when the standup
-    /// cannot be saved.
     pub async fn save_standup(&self, id: StandupId, text: &str) -> Result<SavedStandup, ApiError> {
         let live = self.live()?;
         let text = text.trim();

@@ -38,7 +38,6 @@ pub struct Tab {
 const NOTES_TAB: &str = "notes";
 
 /// The key of the tab showing the context with `context_key`: notes share one
-#[must_use]
 pub fn tab_key(thread: &Thread, context_key: String) -> String {
     let is_note = thread
         .contexts
@@ -54,7 +53,6 @@ pub fn tab_key(thread: &Thread, context_key: String) -> String {
 
 impl Tab {
     /// The keys of its contexts that can be read or unread: none for notes
-    #[must_use]
     pub fn readable_keys(&self) -> Vec<String> {
         if self.key == NOTES_TAB {
             Vec::new()
@@ -69,7 +67,6 @@ impl Tab {
 /// instead. Slack threads in one channel go by the pull requests they link
 /// to, or else by how they start, with the channel in their title, and get a
 /// number when that is shared too.
-#[must_use]
 pub fn tabs(thread: &Thread) -> Vec<Tab> {
     let mut tabs: Vec<Tab> = Vec::with_capacity(thread.contexts.len());
     for (
@@ -225,7 +222,6 @@ fn opening(slack: &SlackThread) -> Option<String> {
 
 /// `tabs` in the user's saved order: tabs it names first, in its order, then
 /// the others as they come.
-#[must_use]
 pub fn order_tabs(mut tabs: Vec<Tab>, saved: Option<&[String]>) -> Vec<Tab> {
     let Some(saved) = saved else {
         return tabs;
@@ -244,7 +240,6 @@ pub fn order_tabs(mut tabs: Vec<Tab>, saved: Option<&[String]>) -> Vec<Tab> {
 /// the tabs between them shift one place toward where it came from. Saved
 /// keys of tabs not shown now stay after the shown ones, so a tab that comes
 /// back keeps its place among them.
-#[must_use]
 pub fn move_tab(
     shown: &[String],
     saved: Option<&[String]>,
@@ -274,7 +269,6 @@ pub fn move_tab(
 
 /// The order to save after moving the tab `key` of `shown` one place
 /// toward the start (`back`) or the end. It stays put at either end.
-#[must_use]
 pub fn step_tab(shown: &[String], saved: Option<&[String]>, key: &str, back: bool) -> Vec<String> {
     let target = shown
         .iter()
@@ -305,7 +299,6 @@ pub fn long_label(context: &Context) -> String {
 /// The tab an expanded item shows: the one the user chose, while it still
 /// exists. PR reviews prefers a review still to give, then the most actionable
 /// tab.
-#[must_use]
 pub fn active_tab(thread: &Thread, tabs: &[Tab], chosen: Option<&str>, reviews: bool) -> usize {
     if let Some(index) = chosen.and_then(|key| tabs.iter().position(|tab| tab.key == key)) {
         return index;

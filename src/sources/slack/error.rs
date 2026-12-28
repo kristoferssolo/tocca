@@ -77,7 +77,6 @@ pub enum SlackError {
 
 impl SlackError {
     /// What kind of failure this is, for logs that must not carry its text
-    #[must_use]
     pub fn failure_kind(&self) -> FailureKind {
         match self {
             Self::Http(error) => FailureKind::of_request(error),

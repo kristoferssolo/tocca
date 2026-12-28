@@ -25,7 +25,6 @@ pub(super) fn blocked_by<'a>(tickets: impl IntoIterator<Item = &'a Ticket>) -> O
 }
 
 /// The tickets of `thread` that wait on a ticket that is not done
-#[must_use]
 pub fn thread_blocked_by(thread: &Thread) -> Option<String> {
     blocked_by(
         thread
@@ -50,7 +49,6 @@ pub struct RelationRow {
 
 /// A ticket's parent, then its sub-tasks, then its links grouped by how they
 /// read, those that block it first.
-#[must_use]
 pub fn relation_rows(relations: &Relations) -> Vec<RelationRow> {
     let mut rows = Vec::new();
     if let Some(parent) = &relations.parent {
@@ -100,7 +98,6 @@ pub struct RelationChoice {
 /// What a ticket can become toward another: each side of each link type in
 /// Jira's wording, blocking ones first, then child of and parent of. A type
 /// that reads the same both ways, such as `relates to`, is offered once.
-#[must_use]
 pub fn relation_choices(types: &[LinkType]) -> Vec<RelationChoice> {
     let mut ordered = types.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|kind| !kind.is_blocking());
@@ -161,7 +158,6 @@ fn typed_key(input: &str, this: Option<&TicketKey>) -> Result<TicketKey, String>
 }
 
 /// Whether the Jira site has the link type an added ticket is linked with
-#[must_use]
 pub fn can_link_added(types: &[LinkType]) -> bool {
     types
         .iter()
@@ -174,7 +170,6 @@ const MOVE_TARGETS: usize = 8;
 /// The work items a context of `from` can move to: the others that are not
 /// settled, in inbox order, whose title, project, or id has every word of
 /// `query`, ignoring case
-#[must_use]
 pub fn move_targets(threads: &[Arc<Thread>], from: &ThreadId, query: &str) -> Vec<Arc<Thread>> {
     let words = query
         .split_whitespace()
@@ -201,7 +196,6 @@ pub fn move_targets(threads: &[Arc<Thread>], from: &ThreadId, query: &str) -> Ve
 
 /// The relation among `choices` whose [`RelationChoice::value`] is `picked`;
 /// the first one until the user picks
-#[must_use]
 pub fn chosen_relation<'a>(
     picked: Option<&str>,
     choices: &'a [RelationChoice],
@@ -228,13 +222,11 @@ enum KeyPhase {
 }
 
 impl KeyForm {
-    #[must_use]
     pub const fn sending(&self) -> bool {
         matches!(self.phase, KeyPhase::Sending)
     }
 
     /// The message to show, if the last try failed
-    #[must_use]
     pub fn problem(&self) -> Option<&str> {
         match &self.phase {
             KeyPhase::Failed(message) => Some(message),

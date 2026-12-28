@@ -19,7 +19,6 @@ pub struct ReviewerRow {
 
 impl ReviewerRow {
     /// Where they stand, or that the user usually asks them
-    #[must_use]
     pub const fn note(&self) -> &'static str {
         match self.state {
             Some(ReviewState::Waiting) => "waiting",
@@ -49,7 +48,6 @@ impl ReviewerChoice {
     ///
     /// Whom `picks` leaves out is picked when asked already, or when usual and
     /// nobody was asked yet nor reviewed it since it left draft.
-    #[must_use]
     pub fn of(pr: &PullRequest, options: &ReviewerOptions, picks: Option<&Picks>) -> Option<Self> {
         if pr.role != PrRole::Author || !matches!(pr.state, PrState::Draft | PrState::Open) {
             return None;
@@ -91,7 +89,6 @@ impl ReviewerChoice {
     }
 
     /// What GitHub does not have yet
-    #[must_use]
     pub fn change(&self) -> ReviewerChange {
         let logins = |picked: bool| {
             self.rows
@@ -111,7 +108,6 @@ impl ReviewerChoice {
     /// What `action` changes when it marks pull requests ready. In a stack it
     /// names everyone picked, as the others in it may not have asked those
     /// waiting on this one.
-    #[must_use]
     pub fn with_reviewers(&self, action: Action) -> Action {
         match action {
             Action::MarkReady {
@@ -141,7 +137,6 @@ impl ReviewerChoice {
     }
 
     /// The people in `change` by name, such as `Asks Dace, removes Elza`
-    #[must_use]
     pub fn describe(&self, change: &ReviewerChange) -> String {
         let names = |logins: &[String]| {
             self.rows
@@ -164,7 +159,6 @@ impl ReviewerChoice {
     }
 
     /// The button that opens the list on an open pull request
-    #[must_use]
     pub fn summary(&self) -> String {
         let states = || self.rows.iter().filter_map(|row| row.state);
         let approved = states()
@@ -178,7 +172,6 @@ impl ReviewerChoice {
 }
 
 /// Whether the usual reviewers are picked for `pr` until the user chooses
-#[must_use]
 pub fn takes_usual(pr: &PullRequest) -> bool {
     match pr.state {
         PrState::Draft => !pr

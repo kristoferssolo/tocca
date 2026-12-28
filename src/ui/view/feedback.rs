@@ -10,7 +10,6 @@ use jiff::Timestamp;
 /// The outline's sync status: `Syncing…` while a refresh runs or a source
 /// has not synced yet, the sources whose last sync failed, or the age of the
 /// oldest sync. `None` when no source is configured.
-#[must_use]
 pub fn sync_label(sources: &[SourceStatus], syncing: bool, now: Timestamp) -> Option<String> {
     let configured = sources
         .iter()
@@ -44,7 +43,6 @@ pub fn sync_label(sources: &[SourceStatus], syncing: bool, now: Timestamp) -> Op
 }
 
 /// Every source's last sync error, one per line, for a tooltip.
-#[must_use]
 pub fn sync_errors(sources: &[SourceStatus]) -> String {
     sources
         .iter()
@@ -66,7 +64,6 @@ pub enum Phase {
 
 impl Phase {
     /// `a` or `b` for the current phase, empty while idle.
-    #[must_use]
     pub const fn class(self, a: &'static str, b: &'static str) -> &'static str {
         match self {
             Self::Idle => "",
@@ -91,7 +88,6 @@ pub struct Replay<T> {
 }
 
 impl<T: PartialEq> Replay<T> {
-    #[must_use]
     pub const fn new(value: T) -> Self {
         Self {
             value,
@@ -173,7 +169,6 @@ pub const SNOOZE_RETURNS: &str = "Back at that time, whatever happens";
 
 /// What brings `context` back after the user marks it done. A note takes no
 /// such mark.
-#[must_use]
 pub const fn source_returns(context: &Context) -> Option<&'static str> {
     match context {
         Context::Slack(slack) => Some(match slack.kind {

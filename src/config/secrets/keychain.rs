@@ -36,9 +36,6 @@ pub struct LoginKeychain {
 impl LoginKeychain {
     /// Names the login Keychain explicitly so the user's configured default
     /// Keychain cannot redirect tocca credentials to another store
-    ///
-    /// # Errors
-    /// Returns a credential error if the home directory is unavailable.
     pub fn open() -> Result<Self, SecretError> {
         let home = env::home_dir().ok_or(SecretError::NoHomeDirectory)?;
         let service = service_name(env::var_os(SERVICE_VAR), cfg!(debug_assertions))?;

@@ -57,11 +57,6 @@ impl Store {
     /// Open or create the `SQLite` database at `path` and apply embedded migrations
     ///
     /// Missing parent directories are created automatically.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the parent directory cannot be created, the database
-    /// cannot be opened, or embedded migrations fail.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         create_parent_dir(path).await?;

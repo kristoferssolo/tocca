@@ -83,7 +83,6 @@ pub fn init() {
 /// The folder that holds the log file: `~/Library/Logs/tocca` on macOS,
 /// `%LOCALAPPDATA%\tocca\logs` on Windows, or `$XDG_STATE_HOME/tocca`
 /// (`~/.local/state/tocca`) elsewhere
-#[must_use]
 pub fn default_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         return env::home_dir().map(|home| home.join("Library/Logs/tocca"));

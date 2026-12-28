@@ -71,11 +71,6 @@ impl Store {
     ///
     /// Keeping every read on the already-open connection avoids opening extra
     /// pool connections during startup and guarantees a consistent snapshot.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the transaction or any query fails, or if a stored row
-    /// cannot be decoded.
     pub async fn load_startup_snapshot(&self) -> Result<StartupSnapshot> {
         let mut tx = self.pool.begin().await?;
         let context_payloads = Self::load_context_payloads_with(&mut tx).await?;

@@ -47,9 +47,6 @@ pub struct SecretService {
 impl SecretService {
     /// Uses `secret-tool` from `PATH`. Nothing runs until the first read or
     /// write, so opening never waits on the service.
-    ///
-    /// # Errors
-    /// Returns a credential error for a malformed service override.
     #[cfg(target_os = "linux")]
     pub fn open() -> Result<Self, SecretError> {
         let service = service_name(env::var_os(SERVICE_VAR), cfg!(debug_assertions))?;

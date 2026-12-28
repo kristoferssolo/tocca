@@ -27,7 +27,6 @@ fn unanswered_mention(messages: &[Message]) -> Option<&Message> {
 
 /// When `thread` last asked something of the user: its latest
 /// [`ThreadContext::ask`], else its latest update.
-#[must_use]
 pub(super) fn asked_at(thread: &Thread) -> Timestamp {
     thread
         .contexts
@@ -39,7 +38,6 @@ pub(super) fn asked_at(thread: &Thread) -> Timestamp {
 
 /// Whether `thread` waits for the user to take up an ask. Snoozed and
 /// settled threads do not.
-#[must_use]
 pub(super) fn asks(thread: &Thread) -> bool {
     matches!(
         thread.state,
@@ -61,7 +59,6 @@ pub enum StartKind {
 }
 
 impl StartKind {
-    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Ticket { .. } | Self::Move => "Start",
@@ -69,7 +66,6 @@ impl StartKind {
         }
     }
 
-    #[must_use]
     pub const fn pending_label(self) -> &'static str {
         match self {
             Self::Ticket { .. } | Self::Move => "Starting…",
@@ -77,7 +73,6 @@ impl StartKind {
         }
     }
 
-    #[must_use]
     pub const fn retry_label(self) -> &'static str {
         match self {
             Self::Ticket { .. } | Self::Move => "Retry start",
@@ -85,7 +80,6 @@ impl StartKind {
         }
     }
 
-    #[must_use]
     pub const fn tip(self) -> &'static str {
         match self {
             Self::Ticket { in_my_work: false } => {
@@ -100,7 +94,6 @@ impl StartKind {
     }
 
     /// What a failure message follows, such as `Could not start`.
-    #[must_use]
     pub const fn failure(self) -> &'static str {
         match self {
             Self::Ticket { .. } | Self::Move => "Could not start",
@@ -110,7 +103,6 @@ impl StartKind {
 }
 
 /// What Start would do for `thread`, or `None` when it asks nothing.
-#[must_use]
 pub fn start_kind(thread: &Thread) -> Option<StartKind> {
     if !asks(thread) {
         return None;
@@ -141,7 +133,6 @@ pub struct NextStep {
 /// until when they are snoozed. A thread waiting by hand says when its
 /// reminder is due, or once due, since when nobody replied; one with an
 /// unanswered question asks whether it waits on a reply.
-#[must_use]
 pub fn next_step(thread: &Thread, now: Timestamp, zone: &TimeZone) -> Option<NextStep> {
     let muted = |text: String| Some(NextStep { text, mine: false });
     if let Some(waiting) = thread.waiting {

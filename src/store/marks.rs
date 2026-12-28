@@ -14,10 +14,6 @@ const MARK_KIND_SETTLED: &str = "settled";
 impl Store {
     /// Set or overwrite the manual [`Mark`] for `thread_id`, replacing its
     /// [`crate::domain::Wait`], in one transaction
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database write fails.
     pub async fn set_mark(&self, thread_id: &ThreadId, mark: Mark) -> Result<()> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         Self::clear_wait_with(&mut tx, thread_id).await?;
@@ -48,10 +44,6 @@ impl Store {
 
     /// Clear any manual [`Mark`] or [`crate::domain::Wait`] for `thread_id`,
     /// returning whether one existed
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database delete fails.
     pub async fn clear_mark(&self, thread_id: &ThreadId) -> Result<bool> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let waits = Self::clear_wait_with(&mut tx, thread_id).await?;

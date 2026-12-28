@@ -121,7 +121,6 @@ pub enum ApiError {
 
 impl ApiError {
     /// What kind of failure this is, safe to log where the message is not
-    #[must_use]
     pub fn failure_kind(&self) -> FailureKind {
         match self {
             Self::Unavailable(_) => FailureKind::Config,

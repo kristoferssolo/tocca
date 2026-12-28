@@ -39,7 +39,6 @@ pub struct Focus {
 
 impl Focus {
     /// Starts with `open` as the active item, showing its details.
-    #[must_use]
     pub fn new(open: impl IntoIterator<Item = ThreadId>) -> Self {
         let recent = open.into_iter().collect::<Vec<_>>();
         let view = if recent.is_empty() {
@@ -52,7 +51,6 @@ impl Focus {
 
     /// Whether [`Self::activate`] with `id` and `visible` would change
     /// anything.
-    #[must_use]
     pub fn activates(&self, id: &ThreadId, visible: impl Fn(&ThreadId) -> bool) -> bool {
         self.recent.last() != Some(id)
             || (self.view == RailView::Activity && self.active(visible) != Some(id))
@@ -92,7 +90,6 @@ impl Focus {
     }
 
     /// The page to show; activity when no item is active.
-    #[must_use]
     pub const fn view(&self, has_active: bool) -> RailView {
         if has_active {
             self.view
@@ -134,7 +131,6 @@ pub enum Side {
 /// else the section's threads, then only the unread ones when the unread
 /// filter is on. An unread list keeps the items in `held`, which were read
 /// while open, until they close or the list changes.
-#[must_use]
 pub fn outline_threads(
     threads: &[Arc<Thread>],
     groups: &Groups,
@@ -175,7 +171,6 @@ pub const SETTLED_PAGE: usize = 25;
 
 /// How many Settled items to list so that the one at `index` shows, keeping
 /// whole pages
-#[must_use]
 pub const fn settled_shown_for(index: usize) -> usize {
     let past_first = index.saturating_add(1).saturating_sub(SETTLED_FIRST);
     let pages = past_first.div_ceil(SETTLED_PAGE);
@@ -184,7 +179,6 @@ pub const fn settled_shown_for(index: usize) -> usize {
 
 /// The ids of the items on the open shelves in the order they show, the first
 /// `settled_shown` of Settled
-#[must_use]
 pub fn shelved_ids(
     groups: &Groups,
     shelves: Option<&HashSet<Shelf>>,
@@ -209,7 +203,6 @@ pub fn shelved_ids(
 }
 
 /// Keeps the first of each pinned id, in pin order.
-#[must_use]
 pub fn sanitize_pins(mut pins: Vec<ThreadId>) -> Vec<ThreadId> {
     let mut seen = HashSet::new();
     pins.retain(|pin| seen.insert(pin.clone()));
@@ -217,7 +210,6 @@ pub fn sanitize_pins(mut pins: Vec<ThreadId>) -> Vec<ThreadId> {
 }
 
 /// The pinned threads that the inbox still has, in pin order.
-#[must_use]
 pub fn pinned(pins: &[ThreadId], threads: &[Arc<Thread>]) -> Vec<Arc<Thread>> {
     pins.iter()
         .filter_map(|pin| threads.iter().find(|thread| thread.id == *pin))

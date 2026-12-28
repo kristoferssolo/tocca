@@ -45,7 +45,6 @@ impl TicketKey {
     /// Whether `prefix` is a valid uppercase Jira project prefix: an ASCII
     /// uppercase letter followed by zero or more ASCII uppercase letters or
     /// digits.
-    #[must_use]
     pub fn is_valid_project(prefix: &str) -> bool {
         let mut bytes = prefix.bytes();
         bytes.next().is_some_and(|b| b.is_ascii_uppercase())
@@ -53,7 +52,6 @@ impl TicketKey {
     }
 
     /// Parses a whole key: an uppercase project prefix, a dash, and a number.
-    #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let (project, number) = text.split_once('-')?;
         let number_is_valid = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
@@ -62,7 +60,6 @@ impl TicketKey {
 
     /// Finds the first `(project, number)` of one of `projects` in free text,
     /// ignoring case, without allocating.
-    #[must_use]
     pub(crate) fn find_in_parts<'a, 'p>(
         text: &'a str,
         projects: &[&'p str],
@@ -103,7 +100,6 @@ impl TicketKey {
     ///
     /// Only the given project prefixes count, because text like `utf-8` has
     /// the same shape as a key.
-    #[must_use]
     pub fn find_in(text: &str, projects: &[&str]) -> Option<Self> {
         let (project, number) = Self::find_in_parts(text, projects)?;
         let mut key = format!("{project}-{number}");
@@ -111,7 +107,6 @@ impl TicketKey {
         Some(Self(key))
     }
 
-    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -130,13 +125,11 @@ pub struct ThreadId(String);
 
 impl ThreadId {
     /// The thread of a Jira ticket and everything that mentions its key.
-    #[must_use]
     pub fn for_ticket(key: &TicketKey) -> Self {
         Self(format!("ticket:{key}"))
     }
 
     /// The thread of a pull request that mentions no ticket.
-    #[must_use]
     pub fn for_pull_request(repo: &str, number: u64) -> Self {
         Self(format!("pr:{repo}#{number}"))
     }
@@ -145,7 +138,6 @@ impl ThreadId {
     /// [`crate::engine::Input::shared_for_review`]. GitHub ignores case in
     /// repository names and Slack keeps the case someone posted, so the key
     /// ignores it too.
-    #[must_use]
     pub fn for_shared_pull_request(repo: &str, number: u64) -> Self {
         let mut id = format!("pr:{repo}#{number}");
         id.make_ascii_lowercase();
@@ -153,24 +145,20 @@ impl ThreadId {
     }
 
     /// The thread of a Slack conversation without a linked ticket or pull request.
-    #[must_use]
     pub fn for_slack_thread(channel_id: &str, thread_ts: &str) -> Self {
         Self(format!("slack:{channel_id}/{thread_ts}"))
     }
 
     /// The thread of a note that is not attached to any other thread.
-    #[must_use]
     pub fn for_note(note: &NoteId) -> Self {
         Self(format!("note:{}", note.0))
     }
 
     /// Rebuilds an id read back from storage.
-    #[must_use]
     pub const fn from_stored(id: String) -> Self {
         Self(id)
     }
 
-    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }

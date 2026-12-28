@@ -67,10 +67,6 @@ pub struct NoteAdded {
 }
 
 /// The current inbox, with sync status and setup problems
-///
-/// # Errors
-///
-/// Fails when the server cannot be reached from a client-only build.
 #[get("/api/inbox")]
 pub async fn inbox() -> Result<Inbox, ServerFnError> {
     Ok(backend::shared().await.inbox())
@@ -82,10 +78,6 @@ pub async fn inbox() -> Result<Inbox, ServerFnError> {
 /// After a while without changes it returns `Ok(None)`, so callers loop
 /// without transferring or cloning an unchanged inbox and a client never holds
 /// one request open indefinitely.
-///
-/// # Errors
-///
-/// Fails when the server cannot be reached from a client-only build.
 #[post("/api/inbox/wait")]
 pub async fn wait_for_change(generation: u64, since: u64) -> Result<Option<Inbox>, ServerFnError> {
     Ok(backend::backends()
@@ -110,20 +102,12 @@ pub async fn refresh() -> Result<Inbox, ServerFnError> {
 }
 
 /// Hides `thread` until `until`
-///
-/// # Errors
-///
-/// Fails when the mark cannot be saved.
 #[post("/api/threads/snooze")]
 pub async fn snooze(thread: ThreadId, until: Timestamp) -> Result<Inbox, ServerFnError> {
     backend::change("snooze", async |sync| sync.snooze(&thread, until).await).await
 }
 
 /// Marks `thread` as handled until it changes again
-///
-/// # Errors
-///
-/// Fails when the mark cannot be saved.
 #[post("/api/threads/settle")]
 pub async fn settle(thread: ThreadId) -> Result<Inbox, ServerFnError> {
     backend::change("settle", async |sync| sync.settle(&thread).await).await
@@ -131,30 +115,18 @@ pub async fn settle(thread: ThreadId) -> Result<Inbox, ServerFnError> {
 
 /// Puts `thread` in Waiting, to come back to My work at `remind_at` unless
 /// someone responds first; `None` waits without a deadline
-///
-/// # Errors
-///
-/// Fails when the thread is gone or the wait cannot be saved.
 #[post("/api/threads/wait")]
 pub async fn wait(thread: ThreadId, remind_at: Option<Timestamp>) -> Result<Inbox, ServerFnError> {
     backend::change("wait", async |sync| sync.wait(&thread, remind_at).await).await
 }
 
 /// Removes a snooze, settle, or waiting mark from `thread`
-///
-/// # Errors
-///
-/// Fails when the mark cannot be removed.
 #[post("/api/threads/clear-mark")]
 pub async fn clear_mark(thread: ThreadId) -> Result<Inbox, ServerFnError> {
     backend::change("clear_mark", async |sync| sync.clear_mark(&thread).await).await
 }
 
 /// Attaches a note to `thread`, or starts a thread of its own for `None`
-///
-/// # Errors
-///
-/// Fails when the note is blank or cannot be saved.
 #[post("/api/notes/add")]
 pub async fn add_note(thread: Option<ThreadId>, text: String) -> Result<NoteAdded, ServerFnError> {
     backend::shared()
@@ -165,10 +137,6 @@ pub async fn add_note(thread: Option<ThreadId>, text: String) -> Result<NoteAdde
 }
 
 /// Replaces the text of a note
-///
-/// # Errors
-///
-/// Fails when the note is blank, no longer exists, or cannot be saved.
 #[post("/api/notes/edit")]
 pub async fn edit_note(id: NoteId, text: String) -> Result<Inbox, ServerFnError> {
     backend::shared()
@@ -179,10 +147,6 @@ pub async fn edit_note(id: NoteId, text: String) -> Result<Inbox, ServerFnError>
 }
 
 /// Deletes a note
-///
-/// # Errors
-///
-/// Fails when the note no longer exists or cannot be deleted.
 #[post("/api/notes/delete")]
 pub async fn delete_note(id: NoteId) -> Result<Inbox, ServerFnError> {
     backend::shared()
@@ -193,10 +157,6 @@ pub async fn delete_note(id: NoteId) -> Result<Inbox, ServerFnError> {
 }
 
 /// Runs a one-click fix, such as moving a ticket, and refreshes its source
-///
-/// # Errors
-///
-/// Fails when the source is not set up or rejects the change.
 #[post("/api/actions")]
 pub async fn perform_action(action: Action) -> Result<Inbox, ServerFnError> {
     backend::shared()
@@ -208,10 +168,6 @@ pub async fn perform_action(action: Action) -> Result<Inbox, ServerFnError> {
 
 /// Who the user can ask to review pull requests of `repo`, an `owner/name`,
 /// with the people they usually ask there first
-///
-/// # Errors
-///
-/// Fails when GitHub is not set up or does not answer.
 #[post("/api/reviewers")]
 pub async fn reviewer_options(repo: String) -> Result<ReviewerOptions, ServerFnError> {
     backend::shared()
@@ -223,10 +179,6 @@ pub async fn reviewer_options(repo: String) -> Result<ReviewerOptions, ServerFnE
 
 /// Sets whose move one conversation is by hand, or with `None` hands it back
 /// to what tocca derives. `context` is [`crate::domain::Context::key`].
-///
-/// # Errors
-///
-/// Fails when the conversation is gone or the status cannot be saved.
 #[post("/api/contexts/status")]
 pub async fn set_context_status(
     context: String,
@@ -252,11 +204,6 @@ pub async fn start(thread: ThreadId) -> Result<Inbox, ServerFnError> {
 
 /// The image attachment `id` of a ticket in the inbox as a `data:` URL, so
 /// the panel can show it without the Jira token
-///
-/// # Errors
-///
-/// Fails when Jira is not set up, no ticket shows that image, or Jira does
-/// not send it.
 #[post("/api/jira/attachment")]
 pub async fn jira_attachment(id: String) -> Result<String, ServerFnError> {
     backend::shared()
@@ -267,10 +214,6 @@ pub async fn jira_attachment(id: String) -> Result<String, ServerFnError> {
 }
 
 /// The issue link types the Jira site has, such as `Blocks`
-///
-/// # Errors
-///
-/// Fails when Jira is not set up or does not answer.
 #[get("/api/jira/link-types")]
 pub async fn jira_link_types() -> Result<Vec<LinkType>, ServerFnError> {
     backend::shared()
@@ -324,10 +267,6 @@ pub async fn add_ticket(
 
 /// Moves the context `context`, a [`crate::domain::Context::key`], into the
 /// work item `thread`, or into a work item of its own for `None`
-///
-/// # Errors
-///
-/// Fails when the context or work item is gone, or the move cannot be saved.
 #[post("/api/contexts/move")]
 pub async fn move_context(
     context: String,
@@ -341,10 +280,6 @@ pub async fn move_context(
 
 /// Takes back how the user placed the context `context`: a moved one goes
 /// back where tocca groups it, and an added ticket leaves
-///
-/// # Errors
-///
-/// Fails when the change cannot be saved.
 #[post("/api/contexts/placement/clear")]
 pub async fn clear_placement(context: String) -> Result<Inbox, ServerFnError> {
     backend::change("clear_placement", async |sync| {
@@ -356,10 +291,6 @@ pub async fn clear_placement(context: String) -> Result<Inbox, ServerFnError> {
 /// Marks each context in `seen`, by [`crate::domain::Context::key`], read
 /// through the latest activity the user saw in it, as
 /// [`crate::engine::latest_activity`] gives it. Newer activity stays unread.
-///
-/// # Errors
-///
-/// Fails when the reads cannot be saved.
 #[post("/api/reads/read")]
 pub async fn mark_read(seen: Vec<(String, Option<Timestamp>)>) -> Result<Inbox, ServerFnError> {
     backend::change("mark_read", async |sync| sync.mark_read(&seen).await).await
@@ -367,10 +298,6 @@ pub async fn mark_read(seen: Vec<(String, Option<Timestamp>)>) -> Result<Inbox, 
 
 /// Marks the contexts with `contexts`, by [`crate::domain::Context::key`],
 /// unread until the user reads them again
-///
-/// # Errors
-///
-/// Fails when the marks cannot be saved.
 #[post("/api/reads/unread")]
 pub async fn mark_unread(contexts: Vec<String>) -> Result<Inbox, ServerFnError> {
     backend::change("mark_unread", async |sync| {

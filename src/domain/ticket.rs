@@ -46,7 +46,6 @@ impl Ticket {
     /// Whether Start moves this ticket to the start status in Jira: the
     /// user's own ticket that is still to do. A ticket added by hand that is
     /// assigned to someone else stays where it is.
-    #[must_use]
     pub fn moves_on_start(&self) -> bool {
         self.category == StatusCategory::ToDo && !self.not_mine
     }
@@ -73,7 +72,6 @@ pub struct Relations {
 }
 
 impl Relations {
-    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.parent.is_none() && self.children.is_empty() && self.links.is_empty()
     }
@@ -105,7 +103,6 @@ pub struct TicketLink {
 impl TicketLink {
     /// How the ticket relates to `other`, in Jira's wording, such as
     /// `is blocked by`.
-    #[must_use]
     pub fn label(&self) -> &str {
         let wording = match self.direction {
             LinkDirection::Inward => &self.kind.inward,
@@ -119,7 +116,6 @@ impl TicketLink {
     }
 
     /// Whether `other` blocks the ticket: the inward side of a blocking link.
-    #[must_use]
     pub fn blocks_this(&self) -> bool {
         self.direction == LinkDirection::Inward && self.kind.is_blocking()
     }
@@ -139,7 +135,6 @@ pub struct LinkType {
 impl LinkType {
     /// Whether this is Jira's blocking link type. Its name is `Blocks` on a
     /// standard site; a renamed one is still recognized by its inward wording.
-    #[must_use]
     pub fn is_blocking(&self) -> bool {
         self.name.eq_ignore_ascii_case("blocks")
             || self
@@ -194,7 +189,6 @@ pub struct Discussion {
 }
 
 impl Discussion {
-    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.description.is_empty()
             && self.comments.is_empty()
@@ -233,13 +227,11 @@ impl Attachment {
     ];
 
     /// Whether the panel shows the file as an image in place
-    #[must_use]
     pub fn shows_inline(&self) -> bool {
         self.size <= Self::INLINE_LIMIT && Self::INLINE_TYPES.contains(&self.mime_type.as_str())
     }
 
     /// The size for people, such as `163 KB`
-    #[must_use]
     pub fn size_label(&self) -> String {
         const KB: u64 = 1024;
         const MB: u64 = KB * KB;

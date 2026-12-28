@@ -81,7 +81,6 @@ const REPLY_LIMIT: usize = 3;
 /// The details of `thread`. `tabs` are its tabs in the order shown, and
 /// `current` the key of the one shown; `has_thread` says which ids the
 /// inbox has, so a blocker with its own item opens it.
-#[must_use]
 pub fn details(
     thread: &Thread,
     tabs: &[view::Tab],

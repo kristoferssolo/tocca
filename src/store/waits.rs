@@ -12,11 +12,6 @@ use std::collections::HashMap;
 impl Store {
     /// Set or overwrite the [`Wait`] of `thread_id`, replacing its snooze or
     /// settle mark, in one transaction
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the baseline cannot be serialized or the database
-    /// write fails.
     pub async fn set_wait(&self, thread_id: &ThreadId, wait: &Wait) -> Result<()> {
         let thread_id = thread_id.as_str();
         let waited_at = format_timestamp(wait.at);
@@ -59,10 +54,6 @@ impl Store {
 
     /// Clear each lapsed [`Wait`], given by its thread and when it was set.
     /// A wait set again since stays.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a database delete or the transaction fails.
     pub async fn clear_lapsed_waits(&self, lapsed: &[(ThreadId, Timestamp)]) -> Result<()> {
         if lapsed.is_empty() {
             return Ok(());

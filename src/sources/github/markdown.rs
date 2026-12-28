@@ -14,14 +14,12 @@ use crate::mrkdwn::{SUGGESTION, join_lines, push_escaped, table_row, table_rule}
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// The description `markdown` as mrkdwn, with an empty line between blocks.
-#[must_use]
 pub fn to_mrkdwn(markdown: &str) -> String {
     write(markdown, Writer::default())
 }
 
 /// The review comment `markdown` as mrkdwn, its suggestions replacing
 /// `commented`, the lines the comment is on.
-#[must_use]
 pub fn comment_to_mrkdwn(markdown: &str, commented: &[&str]) -> String {
     write(
         markdown,

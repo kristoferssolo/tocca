@@ -61,7 +61,6 @@ pub enum StoreError {
 
 impl StoreError {
     /// What part of the store failed, safe to log where the message is not
-    #[must_use]
     pub const fn category(&self) -> &'static str {
         match self {
             Self::Database(_) => "database",

@@ -23,8 +23,6 @@ pub struct CredentialManager {
 }
 
 impl CredentialManager {
-    /// # Errors
-    /// Returns a credential error for a malformed service override.
     pub fn open() -> Result<Self, SecretError> {
         let service = service_name(env::var_os(SERVICE_VAR), cfg!(debug_assertions))?;
         Self::new(service)

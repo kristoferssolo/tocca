@@ -85,7 +85,6 @@ impl SlackClient {
     ///
     /// `projects` are the Jira project prefixes to look for in messages, and
     /// `lookback` is how far back threads and review posts are read.
-    #[must_use]
     pub fn new(
         http: Client,
         api_base: &Url,
@@ -110,7 +109,6 @@ impl SlackClient {
     /// Leaves the channels and DMs with these names or ids out of synced
     /// threads, in any case. A DM's name is the other person's or app's. Group
     /// DMs cannot be left out.
-    #[must_use]
     pub fn excluding(mut self, conversations: Vec<String>) -> Self {
         self.excluded = conversations
             .into_iter()
@@ -120,11 +118,6 @@ impl SlackClient {
     }
 
     /// The user name and id the token signs in as, through `auth.test`
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`SlackError`] when Slack refuses the token or cannot be
-    /// reached.
     pub async fn signed_in_as(&self) -> Result<(String, String), SlackError> {
         #[derive(Deserialize)]
         struct AuthTest {

@@ -59,7 +59,6 @@ pub enum Context {
 impl Context {
     /// Stable key of the context, which the store keys its
     /// [`ContextMark`] by. The format must not change once data exists.
-    #[must_use]
     pub fn key(&self) -> String {
         let mut out = String::new();
         self.write_key(&mut out);
@@ -80,7 +79,6 @@ impl Context {
     /// The user's question nobody has answered: the last word in a Slack
     /// thread or a ticket's comments, when the user wrote it and it ends in
     /// a question mark.
-    #[must_use]
     pub fn open_question(&self) -> Option<&Message> {
         let messages = match self {
             Self::Ticket(ticket) => ticket.discussion.comments.as_slice(),
@@ -191,7 +189,6 @@ pub enum ContextStatus {
 }
 
 impl ContextStatus {
-    #[must_use]
     pub const fn turn(self) -> Turn {
         match self {
             Self::NeedsReply => Turn::Mine,

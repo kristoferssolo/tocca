@@ -54,10 +54,6 @@ impl Store {
     /// Mark each context in `reads`, a context key and the time it is read
     /// through, read and no longer unread by hand. A context's read time
     /// never moves back.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a database write or the transaction fails.
     pub async fn mark_read(&self, reads: &[(String, Timestamp)]) -> Result<()> {
         if reads.is_empty() {
             return Ok(());
@@ -88,10 +84,6 @@ impl Store {
 
     /// Mark the contexts with `context_keys` unread by hand. One the user
     /// never read keeps `since` as when it was last read.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a database write or the transaction fails.
     pub async fn mark_unread(&self, context_keys: &[String], since: Timestamp) -> Result<()> {
         if context_keys.is_empty() {
             return Ok(());

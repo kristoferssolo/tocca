@@ -41,7 +41,6 @@ pub struct Chord(String);
 
 impl Chord {
     /// Reads a chord spelled the one way `shortcuts.js` spells it.
-    #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let (ordered, key) = match text.rsplit_once('+') {
             Some((modifiers, key)) => {
@@ -71,7 +70,6 @@ impl Chord {
 
     /// The system, text editing, or moving focus needs this chord, so no
     /// action can take it.
-    #[must_use]
     pub fn is_reserved(&self) -> bool {
         // Fields, menus, and tabs use these with modifiers too, such as ⌘←.
         let edits_or_moves = matches!(
@@ -96,7 +94,6 @@ impl Chord {
     }
 
     /// The keys to draw, modifiers first as the platform orders them
-    #[must_use]
     pub fn keys(&self, mac: bool) -> Vec<String> {
         let mut keys = Vec::with_capacity(5);
         for (modifier, name) in platform_modifiers(mac) {
@@ -132,13 +129,11 @@ impl Chord {
     }
 
     /// In one piece for text, such as `⇧U` or `Shift+U`
-    #[must_use]
     pub fn label(&self, mac: bool) -> String {
         self.keys(mac).join(if mac { "" } else { "+" })
     }
 
     /// For `aria-keyshortcuts`
-    #[must_use]
     pub fn aria(&self, mac: bool) -> String {
         let key: Cow<'static, str> = match self.key() {
             "arrowup" => Cow::Borrowed("ArrowUp"),
@@ -198,7 +193,6 @@ pub struct Keymap {
 impl Keymap {
     /// Reads stored keys, dropping actions this version does not have, keys
     /// no action may take, and all but the first of two on one key.
-    #[must_use]
     pub fn from_stored(stored: &HashMap<String, Option<String>>) -> Self {
         let mut keymap = Self::default();
         for command in Command::iter() {
@@ -238,24 +232,20 @@ impl Keymap {
     }
 
     /// The key that runs `command`
-    #[must_use]
     pub fn chord(&self, command: Command) -> Option<Chord> {
         self.chord_str(command).map(|key| Chord(key.to_owned()))
     }
 
     /// The user changed the key of `command`
-    #[must_use]
     pub fn is_custom(&self, command: Command) -> bool {
         self.custom.contains_key(&command)
     }
 
-    #[must_use]
     pub fn is_changed(&self) -> bool {
         !self.custom.is_empty()
     }
 
     /// The action other than `command` that `chord` runs
-    #[must_use]
     pub fn owner(&self, chord: &Chord, command: Command) -> Option<Command> {
         Command::iter()
             .find(|other| *other != command && self.chord_str(*other) == Some(chord.0.as_str()))
@@ -289,7 +279,6 @@ impl Keymap {
 
     /// Whether the keybindings search `query` finds `command`, by its name,
     /// one of its other names, or its key
-    #[must_use]
     pub fn matches(&self, command: Command, query: &str, mac: bool) -> bool {
         let query = query.trim().to_lowercase();
         let is_key = self

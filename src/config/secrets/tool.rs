@@ -34,9 +34,6 @@ pub enum ToolError {
 ///
 /// Pipes are read on threads that are left behind on a timeout, so a process
 /// the tool started that still holds them cannot keep the caller waiting.
-///
-/// # Errors
-/// Returns a [`ToolError`] if the tool cannot run or does not finish in time.
 pub fn run(
     command: &mut Command,
     input: Option<Zeroizing<Vec<u8>>>,

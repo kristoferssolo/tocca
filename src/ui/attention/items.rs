@@ -19,7 +19,6 @@ pub struct Item {
 
 impl Item {
     /// When its first step was asked, else when the item last changed
-    #[must_use]
     pub fn at(&self) -> Timestamp {
         self.steps
             .first()
@@ -30,7 +29,6 @@ impl Item {
 /// The items of `threads` that are the user's move, with `requests` as their
 /// steps. An item goes where its most pressing step would, so items follow
 /// the order of `requests`; those without a step come last, newest first.
-#[must_use]
 pub fn items(threads: &[Arc<Thread>], requests: &[Request]) -> Vec<Item> {
     let mut found: Vec<Item> = Vec::new();
     let mut places: HashMap<&ThreadId, usize> = HashMap::new();
@@ -62,7 +60,6 @@ pub fn items(threads: &[Arc<Thread>], requests: &[Request]) -> Vec<Item> {
 
 /// The items to list: all of them, or only the unread ones and the one
 /// `keep` accepts, which the user is reading.
-#[must_use]
 pub fn listed(items: Vec<Item>, unread_only: bool, keep: impl Fn(&Item) -> bool) -> Vec<Item> {
     if !unread_only {
         return items;
@@ -81,7 +78,6 @@ pub fn steps(items: &[Item]) -> impl DoubleEndedIterator<Item = &Request> {
 /// The step to take after `id`: the next of the same item, else one that was
 /// skipped there, else the first of the next item, else of the first one.
 /// `None` when `id` is the only step left.
-#[must_use]
 pub fn after<'a>(items: &'a [Item], id: &str) -> Option<&'a Request> {
     let has = |item: &Item| item.steps.iter().any(|step| step.id == id);
     let at = items.iter().position(has)?;

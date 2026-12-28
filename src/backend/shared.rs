@@ -41,7 +41,6 @@ impl Deref for Operation<'_> {
 }
 
 impl Shared {
-    #[must_use]
     pub fn new(backend: Backend) -> Self {
         let generation = backend.generation();
         Self {
@@ -60,7 +59,6 @@ impl Shared {
         }
     }
 
-    #[must_use]
     pub fn current(&self) -> Arc<Backend> {
         Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
     }

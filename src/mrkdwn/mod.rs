@@ -95,7 +95,6 @@ pub const SUGGESTION: &str = "<suggestion>";
 
 /// Parses a Slack message. Code fences split the text first, so markup inside
 /// them stays literal; an unclosed fence is text.
-#[must_use]
 pub fn parse(text: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut rest = text;
@@ -112,7 +111,6 @@ pub fn parse(text: &str) -> Vec<Block> {
 }
 
 /// The message as one line of plain text, for titles.
-#[must_use]
 pub fn plain(text: &str) -> String {
     if !text.contains(['\n', '`', '<', '*', '_', '~', '&'])
         && list_item(text.trim_start(), false).is_none()

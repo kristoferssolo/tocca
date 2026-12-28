@@ -11,10 +11,6 @@ use std::collections::HashMap;
 
 impl Store {
     /// Set or overwrite the [`Placement`] of the context with `context_key`
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database write fails.
     pub async fn set_placement(&self, context_key: &str, placement: &Placement) -> Result<()> {
         Self::set_placement_with(&self.pool, context_key, placement).await
     }
@@ -22,11 +18,6 @@ impl Store {
     /// Set the [`Placement`] of a ticket the user added and replace the cached
     /// Jira contexts with `jira`, which holds that ticket, in one transaction,
     /// so a failure keeps neither
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a context does not belong to Jira, if JSON
-    /// serialization fails, or if the database transaction fails.
     pub async fn add_ticket_placement(
         &self,
         context_key: &str,
@@ -72,10 +63,6 @@ impl Store {
     }
 
     /// Clear the [`Placement`] of `context_key`, returning whether one existed
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database delete fails.
     pub async fn clear_placement(&self, context_key: &str) -> Result<bool> {
         let outcome = sqlx::query!(
             r#"

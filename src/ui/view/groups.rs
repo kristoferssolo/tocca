@@ -37,7 +37,6 @@ pub struct Groups {
 }
 
 impl Groups {
-    #[must_use]
     pub fn of(threads: &[Arc<Thread>]) -> Self {
         let mut groups = Self::default();
         for thread in threads {
@@ -83,7 +82,6 @@ impl Groups {
 
     /// The threads of `section`. Your move lists its items with their
     /// steps instead.
-    #[must_use]
     pub fn section(&self, section: Section) -> &[Arc<Thread>] {
         match section {
             Section::Attention => &[],
@@ -96,13 +94,11 @@ impl Groups {
     }
 
     /// How many threads in `section` are unread.
-    #[must_use]
     pub fn section_unread(&self, section: Section) -> usize {
         unread_count(self.section(section))
     }
 
     /// The threads of shelf `which`.
-    #[must_use]
     pub fn shelf(&self, which: Shelf) -> &[Arc<Thread>] {
         match which {
             Shelf::Waiting => &self.waiting,
@@ -152,7 +148,6 @@ pub enum Section {
 }
 
 impl Section {
-    #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
             Self::Attention => "Your move",
@@ -180,7 +175,6 @@ impl Shelf {
     pub const ALL: [Self; 3] = [Self::Waiting, Self::Snoozed, Self::Settled];
 
     /// The shelf that work in `state` is on, unless it is the user's move
-    #[must_use]
     pub const fn of(state: ThreadState) -> Option<Self> {
         match state {
             ThreadState::Inbox | ThreadState::Todo => None,
@@ -190,7 +184,6 @@ impl Shelf {
         }
     }
 
-    #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
             Self::Waiting => "Their move",
@@ -200,7 +193,6 @@ impl Shelf {
     }
 
     /// For DOM ids.
-    #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
             Self::Waiting => "waiting",
