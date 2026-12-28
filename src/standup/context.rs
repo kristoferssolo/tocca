@@ -80,14 +80,9 @@ impl<'a> Scope<'a> {
         let mut found = Vec::new();
         let mut has_other_work = false;
         // `at` is when it was finished, unless another work item reports it
-        let mut sort = |at: Option<Timestamp>, build: &mut dyn FnMut() -> Finished| {
-            if at.is_some_and(|at| start < at && at <= end) {
-                let finished = build();
-                if self.is_new(&finished) {
-                    found.push(finished);
-                } else {
-                    has_other_work = true;
-                }
+        let mut sort = |at: Option<Timestamp>, finished: Finished| {
+            if at.is_some_and(|at| start < at && at <= end) && self.is_new(&finished) {
+                found.push(finished);
             } else {
                 has_other_work = true;
             }
@@ -103,30 +98,18 @@ impl<'a> Scope<'a> {
         };
         for context in &thread.contexts {
             match &context.context {
-                Context::PullRequest(pr) if is_my_merge(pr) => {
-                    sort(pr.merged_at.or(Some(pr.updated_at)), &mut || {
-                        let mut merge = Finished::outcome(
-                            pr_evidence(pr, "merged"),
-                            format!("My pull request was merged: {}", pr.title),
-                        );
-                        merge.covers = pr.ticket.iter().map(ticket_evidence).collect();
-                        merge
-                    });
-                }
                 Context::PullRequest(pr) => {
-                    if let Some(kind) = closed_or_reviewed_kind(pr) {
-                        sort(Some(kind.at(pr)), &mut || kind.finish(pr));
+                    if let Some((at, finished)) = finished_pull_request(pr) {
+                        sort(Some(at), finished);
                     }
                 }
                 Context::Ticket(ticket) if ticket.category == StatusCategory::Done => {
                     let at = (!self.merged.contains(&ticket.key)).then_some(ticket.updated_at);
-                    sort(at, &mut || {
-                        let detail = format!(
-                            "Assigned ticket status is {}: {}",
-                            ticket.status, ticket.summary,
-                        );
-                        Finished::outcome(ticket_evidence(&ticket.key), detail)
-                    });
+                    let detail = format!(
+                        "Assigned ticket status is {}: {}",
+                        ticket.status, ticket.summary,
+                    );
+                    sort(at, Finished::outcome(ticket_evidence(&ticket.key), detail));
                 }
                 _ => {}
             }
@@ -189,41 +172,33 @@ fn ticket_evidence(key: &TicketKey) -> String {
     format!("ticket:{key} done")
 }
 
-#[derive(Clone, Copy)]
-enum ClosedOrReviewed {
-    Closed,
-    Reviewed,
-}
-
-impl ClosedOrReviewed {
-    /// GitHub does not say here when a pull request closed, so its last
-    /// change dates that. Snapshots saved before review times were kept fall
-    /// back to it too.
-    fn at(self, pr: &PullRequest) -> Timestamp {
-        match self {
-            Self::Closed => pr.updated_at,
-            Self::Reviewed => pr.my_reviewed_at.unwrap_or(pr.updated_at),
+/// What `pr` shows was finished and when. GitHub does not say here when a
+/// pull request closed, so its last change dates that; snapshots saved before
+/// merge or review times were kept fall back to it too.
+fn finished_pull_request(pr: &PullRequest) -> Option<(Timestamp, Finished)> {
+    match (pr.role, pr.state) {
+        (PrRole::Author, PrState::Merged) => {
+            let mut merge = Finished::outcome(
+                pr_evidence(pr, "merged"),
+                format!("My pull request was merged: {}", pr.title),
+            );
+            merge.covers = pr.ticket.iter().map(ticket_evidence).collect();
+            Some((pr.merged_at.unwrap_or(pr.updated_at), merge))
         }
-    }
-
-    fn finish(self, pr: &PullRequest) -> Finished {
-        match self {
-            Self::Closed => Finished::outcome(
+        (PrRole::Author, PrState::Closed) => Some((
+            pr.updated_at,
+            Finished::outcome(
                 pr_evidence(pr, "closed"),
                 format!("My pull request was closed: {}", pr.title),
             ),
-            Self::Reviewed => Finished::outcome(
+        )),
+        (PrRole::Reviewer { requested: false }, _) => Some((
+            pr.my_reviewed_at.unwrap_or(pr.updated_at),
+            Finished::outcome(
                 pr_evidence(pr, "reviewed"),
                 format!("I reviewed someone else's pull request: {}", pr.title),
             ),
-        }
-    }
-}
-
-const fn closed_or_reviewed_kind(pr: &PullRequest) -> Option<ClosedOrReviewed> {
-    match (pr.role, pr.state) {
-        (PrRole::Author, PrState::Closed) => Some(ClosedOrReviewed::Closed),
-        (PrRole::Reviewer { requested: false }, _) => Some(ClosedOrReviewed::Reviewed),
+        )),
         _ => None,
     }
 }
