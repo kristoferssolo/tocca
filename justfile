@@ -112,14 +112,23 @@ build:
 bundle: licenses
     dx bundle --release
 
+crate_licenses := "target/licenses/CRATE-LICENSES.txt"
+
 # `--frozen` reads the licenses from the fetched crates alone, so the result does
-# not depend on a web service.
+# not depend on a web service. It takes about ten seconds, so it is skipped while
+# the file is newer than everything it is made from.
 # Collect the licenses of the crates in the released app
 [group("build")]
 licenses:
+    @for input in Cargo.toml Cargo.lock about.toml about.hbs mise.toml; do \
+        [[ {{ crate_licenses }} -nt "$input" ]] || exec just _generate-licenses; \
+    done
+
+[private]
+_generate-licenses:
     mkdir -p target/licenses
     cargo fetch --locked
-    cargo about generate --frozen --fail --features static-openssl --output-file target/licenses/CRATE-LICENSES.txt about.hbs
+    cargo about generate --frozen --fail --features static-openssl --output-file {{ crate_licenses }} about.hbs
 
 # The release workflow uploads what `just package` leaves here. The names have
 # no version, so links to the latest release keep working.
@@ -166,7 +175,8 @@ package: licenses
 
 install_dir := env("TOCCA_INSTALL_DIR", "/Applications")
 
-# Bundle the release app and install it, replacing an earlier copy
+# The `local` profile in Cargo.toml trades some optimization for build time.
+# Bundle the app and install it, replacing an earlier copy
 [macos]
 [group("build")]
 install: licenses
@@ -174,7 +184,7 @@ install: licenses
     set -euo pipefail
     out_dir=target/install
     rm -rf "$out_dir"
-    dx bundle --release --package-types macos --out-dir "$out_dir"
+    dx bundle --profile local --package-types macos --out-dir "$out_dir"
     app="$(find "$out_dir" -name '*.app' -prune -print -quit)"
     if [[ -z "$app" ]]; then
         echo "dx bundle produced no .app in $out_dir" >&2
@@ -188,9 +198,10 @@ install: licenses
 # Install the binary and the assets Dioxus loads relative to it
 [linux]
 [group("build")]
-install: build
+install:
     #!/usr/bin/env bash
     set -euo pipefail
+    dx build --profile local
     app="${CARGO_TARGET_DIR:-target}/dx/tocca/release/linux/app"
     prefix="${TOCCA_INSTALL_DIR:-$HOME/.local}"
     # Match the case of Dioxus's compiled product name.
