@@ -466,6 +466,8 @@ mod tests {
     async fn fetches_all_roles_and_follows_both_cursors(#[future(awt)] server: MockServer) {
         for (query, cursor, include_threads, fixture) in [
             (AUTHORED_QUERY, None, true, AUTHORED),
+            // Repeats the first page's pull request, whose other threads may
+            // only be fetched once
             (AUTHORED_QUERY, Some("search-page-1"), true, AUTHORED_NEXT),
             (
                 "org:paper-grove is:pr is:open review-requested:fern-owl",

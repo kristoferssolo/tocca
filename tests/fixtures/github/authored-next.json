@@ -8,6 +8,189 @@
       },
       "nodes": [
         {
+          "id": "PR_relay41",
+          "repository": {
+            "nameWithOwner": "paper-grove/relay",
+            "defaultBranchRef": {
+              "name": "main"
+            }
+          },
+          "number": 41,
+          "title": "APP-999 Clean up delivery",
+          "url": "https://github.com/paper-grove/relay/pull/41",
+          "body": "<!-- Describe the change -->\n## Why\nRetries **failed** deliveries",
+          "author": {
+            "login": "fern-owl",
+            "name": "Fern Owl"
+          },
+          "state": "OPEN",
+          "isDraft": true,
+          "headRefName": "feature/app-214-delivery",
+          "baseRefName": "main",
+          "updatedAt": "2026-07-26T14:00:00Z",
+          "mergedAt": null,
+          "reviewDecision": null,
+          "statusCheckRollup": {
+            "state": "EXPECTED"
+          },
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": true,
+              "endCursor": "thread-page-1"
+            },
+            "nodes": [
+              {
+                "isResolved": false,
+                "comments": {
+                  "nodes": [
+                    {
+                      "author": {
+                        "login": "moss-tern",
+                        "name": null
+                      },
+                      "body": "Can we retry after a timeout?",
+                      "bodyText": "Can we retry after a timeout?",
+                      "diffHunk": "@@ -40,2 +40,2 @@\n     try:\n-        send()\n+        send(timeout=5)",
+                      "originalStartLine": null,
+                      "originalLine": 41,
+                      "createdAt": "2026-07-26T10:30:00Z",
+                      "url": "https://github.com/paper-grove/relay/pull/41#discussion_r811"
+                    }
+                  ]
+                }
+              },
+              {
+                "isResolved": true,
+                "comments": {
+                  "nodes": [
+                    {
+                      "author": {
+                        "login": "moss-tern",
+                        "name": null
+                      },
+                      "body": "Resolved in the next commit.",
+                      "bodyText": "Resolved in the next commit.",
+                      "diffHunk": "@@ -40,2 +40,2 @@\n     try:\n-        send()\n+        send(timeout=5)",
+                      "originalStartLine": null,
+                      "originalLine": 41,
+                      "createdAt": "2026-07-26T10:30:00Z",
+                      "url": "https://github.com/paper-grove/relay/pull/41#discussion_r812"
+                    }
+                  ]
+                }
+              },
+              {
+                "isResolved": false,
+                "comments": {
+                  "nodes": [
+                    {
+                      "author": {
+                        "login": "Fern-Owl",
+                        "name": "Fern Owl"
+                      },
+                      "body": "I pushed the fix.",
+                      "bodyText": "I pushed the fix.",
+                      "diffHunk": "@@ -40,2 +40,2 @@\n     try:\n-        send()\n+        send(timeout=5)",
+                      "originalStartLine": null,
+                      "originalLine": 41,
+                      "createdAt": "2026-07-26T10:30:00Z",
+                      "url": "https://github.com/paper-grove/relay/pull/41#discussion_r813"
+                    }
+                  ]
+                }
+              },
+              {
+                "isResolved": false,
+                "comments": {
+                  "nodes": []
+                }
+              }
+            ]
+          },
+          "latestReviews": {
+            "nodes": [
+              {
+                "author": {
+                  "login": "moss-tern",
+                  "name": null
+                },
+                "submittedAt": "2026-07-26T10:30:00Z"
+              },
+              {
+                "author": {
+                  "login": "reed-heron",
+                  "name": "Reed Heron"
+                },
+                "submittedAt": "2026-07-26T11:00:00Z"
+              },
+              {
+                "author": {
+                  "login": "Fern-Owl",
+                  "name": "Fern Owl"
+                },
+                "submittedAt": "2026-07-26T12:00:00Z"
+              },
+              {
+                "author": {
+                  "login": "pine-wren",
+                  "name": null
+                },
+                "submittedAt": null
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "loom-bot"
+                },
+                "submittedAt": "2026-07-26T10:00:00Z"
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "dune-lark",
+                  "name": "Dune Lark"
+                },
+                "submittedAt": "2026-07-26T09:00:00Z"
+              }
+            ]
+          },
+          "latestOpinionatedReviews": {
+            "nodes": [
+              {
+                "state": "APPROVED",
+                "author": {
+                  "login": "reed-heron"
+                }
+              },
+              {
+                "state": "CHANGES_REQUESTED",
+                "author": {
+                  "login": "moss-tern"
+                }
+              },
+              {
+                "state": "APPROVED",
+                "author": {
+                  "login": "dune-lark"
+                }
+              }
+            ]
+          },
+          "reviewRequests": {
+            "nodes": [
+              {
+                "requestedReviewer": {
+                  "login": "moss-tern",
+                  "name": null
+                }
+              },
+              {
+                "requestedReviewer": {}
+              }
+            ]
+          }
+        },
+        {
           "id": "PR_relay42",
           "repository": {
             "nameWithOwner": "paper-grove/relay",
