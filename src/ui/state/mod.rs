@@ -11,7 +11,7 @@ use crate::{
     domain::{Action, Thread, ThreadId, ThreadState},
     ui::{
         attention::selection::{AttentionState, use_attention_state},
-        navigator::{self, Focus, Listing, Panels},
+        navigator::{self, Focus, Panels},
         settings::{SettingsState, use_settings_state},
         shortcuts::{ShortcutsState, use_shortcuts_state},
         snooze::{self, presets::SnoozePreset},
@@ -187,14 +187,14 @@ pub(super) fn use_app_state(inbox: Inbox) -> AppState {
     let active_query = use_memo(move || query.read().as_deref().and_then(SearchQuery::new));
     let outline_threads = use_memo(move || {
         let active_query = active_query.read();
-        navigator::outline_threads(Listing {
-            threads: &threads.read(),
-            groups: &groups.read(),
-            section: section(),
-            query: active_query.as_ref(),
-            unread_only: unread_only(),
-            held: &held.read(),
-        })
+        navigator::outline_threads(
+            &threads.read(),
+            &groups.read(),
+            section(),
+            active_query.as_ref(),
+            unread_only(),
+            &held.read(),
+        )
     });
     let listed = use_memo(move || {
         let items = outline_threads.read();

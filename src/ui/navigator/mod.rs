@@ -130,33 +130,19 @@ pub enum Side {
     Right,
 }
 
-/// What the outline lists.
-#[derive(Debug, Clone, Copy)]
-pub struct Listing<'a> {
-    pub threads: &'a [Arc<Thread>],
-    pub groups: &'a Groups,
-    pub section: Section,
-    /// The open search's query, if it has one
-    pub query: Option<&'a SearchQuery>,
-    pub unread_only: bool,
-    /// Items read while open in an unread list, which stay listed until
-    /// they close or the list changes
-    pub held: &'a HashSet<ThreadId>,
-}
-
 /// The threads the outline lists: search results while a query is typed,
 /// else the section's threads, then only the unread ones when the unread
-/// filter is on. An unread list keeps the items in `held`.
+/// filter is on. An unread list keeps the items in `held`, which were read
+/// while open, until they close or the list changes.
 #[must_use]
-pub fn outline_threads(listing: Listing<'_>) -> Vec<Arc<Thread>> {
-    let Listing {
-        threads,
-        groups,
-        section,
-        query,
-        unread_only,
-        held,
-    } = listing;
+pub fn outline_threads(
+    threads: &[Arc<Thread>],
+    groups: &Groups,
+    section: Section,
+    query: Option<&SearchQuery>,
+    unread_only: bool,
+    held: &HashSet<ThreadId>,
+) -> Vec<Arc<Thread>> {
     let kept = |thread: &Thread| view::is_unread(thread) || held.contains(&thread.id);
     let newest_first = |keep: &dyn Fn(&Thread) -> bool| {
         let mut found = threads
@@ -191,11 +177,8 @@ pub const SETTLED_PAGE: usize = 25;
 /// whole pages
 #[must_use]
 pub const fn settled_shown_for(index: usize) -> usize {
-    let past_first = index.saturating_sub(SETTLED_FIRST);
-    if index < SETTLED_FIRST {
-        return SETTLED_FIRST;
-    }
-    let pages = (past_first / SETTLED_PAGE).saturating_add(1);
+    let past_first = index.saturating_add(1).saturating_sub(SETTLED_FIRST);
+    let pages = past_first.div_ceil(SETTLED_PAGE);
     SETTLED_FIRST.saturating_add(pages.saturating_mul(SETTLED_PAGE))
 }
 
@@ -227,14 +210,10 @@ pub fn shelved_ids(
 
 /// Keeps the first of each pinned id, in pin order.
 #[must_use]
-pub fn sanitize_pins(pins: Vec<ThreadId>) -> Vec<ThreadId> {
-    let mut kept: Vec<ThreadId> = Vec::with_capacity(pins.len());
-    for pin in pins {
-        if !kept.contains(&pin) {
-            kept.push(pin);
-        }
-    }
-    kept
+pub fn sanitize_pins(mut pins: Vec<ThreadId>) -> Vec<ThreadId> {
+    let mut seen = HashSet::new();
+    pins.retain(|pin| seen.insert(pin.clone()));
+    pins
 }
 
 /// The pinned threads that the inbox still has, in pin order.
@@ -351,17 +330,10 @@ mod tests {
         let all: Vec<Arc<Thread>> = vec![Arc::clone(&read), Arc::clone(&unread)];
         let groups = Groups::of(&all);
         let listing = |held: &HashSet<ThreadId>, section, unread_only| {
-            outline_threads(Listing {
-                threads: &all,
-                groups: &groups,
-                section,
-                query: None,
-                unread_only,
-                held,
-            })
-            .iter()
-            .map(|thread| thread.title.clone())
-            .collect::<Vec<_>>()
+            outline_threads(&all, &groups, section, None, unread_only, held)
+                .iter()
+                .map(|thread| thread.title.clone())
+                .collect::<Vec<_>>()
         };
         let none = HashSet::new();
         assert_eq!(
