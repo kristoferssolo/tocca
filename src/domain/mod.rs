@@ -11,6 +11,7 @@
 
 mod context;
 mod pull_request;
+mod reviewer;
 mod thread;
 mod ticket;
 
@@ -21,6 +22,7 @@ pub use crate::domain::{
         Placement, ReadMark, ReadState, SlackThread, ThreadContext,
     },
     pull_request::{Checks, PrRole, PrState, PullRequest, ReviewDecision, Staging},
+    reviewer::{ReviewState, Reviewer, ReviewerChange, ReviewerOptions},
     thread::{Action, Mark, Thread, ThreadState, Wait, Waiting},
     ticket::{
         Attachment, Discussion, LinkDirection, LinkType, NewRelation, RELATES, RelatedTicket,

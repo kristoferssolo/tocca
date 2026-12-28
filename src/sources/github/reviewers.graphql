@@ -1,0 +1,44 @@
+query ReviewersAsked($inRepository: String!, $anywhere: String!) {
+  inRepository: search(type: ISSUE, query: $inRepository, first: 50) {
+    ...Asked
+  }
+  anywhere: search(type: ISSUE, query: $anywhere, first: 50) {
+    ...Asked
+  }
+}
+
+query AssignableUsers($owner: String!, $name: String!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    assignableUsers(first: 100, after: $cursor) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      nodes {
+        login
+        name
+      }
+    }
+  }
+}
+
+fragment Asked on SearchResultItemConnection {
+  nodes {
+    ... on PullRequest {
+      timelineItems(first: 30, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+        nodes {
+          ... on ReviewRequestedEvent {
+            actor {
+              login
+            }
+            requestedReviewer {
+              ... on User {
+                login
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

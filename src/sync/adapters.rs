@@ -10,12 +10,15 @@ use crate::sources::jira::JiraClient;
 use crate::store::Source;
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::sync::error::SourceError;
-#[cfg(feature = "github")]
-use crate::sync::source::DraftFinisher;
 #[cfg(any(feature = "jira", feature = "github"))]
 use crate::sync::source::{ContextSource, SourceFetch};
 #[cfg(feature = "jira")]
 use crate::sync::source::{TicketFetcher, TicketLinker, TicketTransitioner};
+#[cfg(feature = "github")]
+use crate::{
+    domain::{ReviewerChange, ReviewerOptions},
+    sync::source::{DraftFinisher, ReviewRequester},
+};
 #[cfg(feature = "github")]
 use reqwest::Client;
 #[cfg(feature = "github")]
@@ -230,6 +233,23 @@ impl ContextSource for GitHubSource {
 impl DraftFinisher for GitHubSource {
     async fn mark_ready(&self, repo: &str, number: u64) -> Result<(), SourceError> {
         self.client.mark_ready(repo, number).await?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "github")]
+impl ReviewRequester for GitHubSource {
+    async fn reviewer_options(&self, repo: &str) -> Result<ReviewerOptions, SourceError> {
+        Ok(self.client.reviewer_options(repo).await?)
+    }
+
+    async fn change_reviewers(
+        &self,
+        repo: &str,
+        number: u64,
+        change: &ReviewerChange,
+    ) -> Result<(), SourceError> {
+        self.client.change_reviewers(repo, number, change).await?;
         Ok(())
     }
 }

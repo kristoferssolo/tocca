@@ -5,11 +5,13 @@ mod forms;
 mod header;
 mod markup;
 mod notes;
+mod reviewers;
 
 pub use crate::ui::detail::{
     forms::AddTicketForm,
-    header::{ActionButtons, QuickDoneButton, review_source},
+    header::{QuickDoneButton, review_source},
     notes::{Composer, composer_id},
+    reviewers::ContextActions,
 };
 use crate::{
     domain::{Context, StatusCategory, Thread, Turn},
@@ -110,7 +112,7 @@ pub fn ContextPanel(
                 status: view::status(context).into_owned(),
                 manual: thread_context.manual,
                 done: thread_context.turn == Turn::Done,
-                actions,
+                fixes: show_fix.then(|| (context.clone(), actions)),
                 show_icon,
                 show_done,
                 linking: matches!(context, Context::Ticket(ticket) if ticket.unavailable.is_none())

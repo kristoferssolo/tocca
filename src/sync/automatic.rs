@@ -143,7 +143,8 @@ impl SyncService {
                         }),
                         Action::ShareForReview { .. }
                         | Action::ShareStack { .. }
-                        | Action::MarkReady { .. } => None,
+                        | Action::MarkReady { .. }
+                        | Action::ChangeReviewers { .. } => None,
                     })
             })
             .filter(|due| !state.auto_transition_attempted(&due.key, due.merged_at))

@@ -1,7 +1,10 @@
 //! Shared UI state ([`AppState`]) and derived reactive memos.
 
+pub(super) use crate::ui::state::reviewers::People;
+
 mod actions;
 mod navigation;
+mod reviewers;
 
 use crate::{
     api::Inbox,
@@ -13,6 +16,7 @@ use crate::{
         shortcuts::{ShortcutsState, use_shortcuts_state},
         snooze::{self, presets::SnoozePreset},
         standup::{StandupState, use_standup_state},
+        state::reviewers::{ReviewersState, use_reviewers_state},
         view::{Groups, HandUnread, SearchQuery, Section, Shelf, Toast},
     },
 };
@@ -99,6 +103,8 @@ pub(super) struct AppState {
     pub(super) syncing: Signal<bool>,
     /// The action whose request is running
     pub(super) pending_action: Signal<Option<Action>>,
+    /// Who can review, and whom the user chose
+    pub(super) reviewers: ReviewersState,
     pub(super) standup: StandupState,
     pub(super) toast: Signal<Toast>,
     /// Show only unread work
@@ -173,6 +179,7 @@ pub(super) fn use_app_state(inbox: Inbox) -> AppState {
     let notice = use_signal(|| None);
     let syncing = use_signal(|| false);
     let pending_action = use_signal(|| None);
+    let reviewers = use_reviewers_state();
     let standup = use_standup_state();
     let toast = use_signal(Toast::default);
     let unread_only = use_signal(|| false);
@@ -227,6 +234,7 @@ pub(super) fn use_app_state(inbox: Inbox) -> AppState {
         notice,
         syncing,
         pending_action,
+        reviewers,
         standup,
         toast,
         unread_only,

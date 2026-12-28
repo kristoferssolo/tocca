@@ -1,4 +1,4 @@
-use crate::domain::{Message, Person, TicketKey};
+use crate::domain::{Message, Person, Reviewer, TicketKey};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::ops::Not;
@@ -79,6 +79,10 @@ pub struct PullRequest {
     /// Review comments and threads that still wait on the user's reply.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unanswered: Vec<Message>,
+    /// Who was asked to review the user's own pull request or reviewed it.
+    /// Empty for others' pull requests; teams are left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewers: Vec<Reviewer>,
     /// When someone else last submitted a review of the user's own pull
     /// request, with or without comments. `None` for others' pull requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]

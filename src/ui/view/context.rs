@@ -251,9 +251,10 @@ pub fn ready_actions(thread: &Thread, context: &Context) -> Vec<Action> {
 fn acts_on(action: &Action, context: &Context) -> bool {
     match (action, context) {
         (Action::TransitionTicket { key, .. }, Context::Ticket(ticket)) => *key == ticket.key,
-        (Action::ShareForReview { repo, number }, Context::PullRequest(pr)) => {
-            *repo == pr.repo && *number == pr.number
-        }
+        (
+            Action::ShareForReview { repo, number } | Action::ChangeReviewers { repo, number, .. },
+            Context::PullRequest(pr),
+        ) => *repo == pr.repo && *number == pr.number,
         (
             Action::ShareStack { repo, numbers } | Action::MarkReady { repo, numbers, .. },
             Context::PullRequest(pr),
@@ -269,11 +270,29 @@ pub fn action_label(action: &Action) -> String {
         Action::TransitionTicket { to_status, .. } => format!("Move to {to_status}"),
         Action::ShareForReview { .. } => "Share for review".to_owned(),
         Action::ShareStack { numbers, .. } => format!("Share stack ({})", numbers.len()),
-        Action::MarkReady { share: false, .. } => "Mark ready".to_owned(),
-        Action::MarkReady { numbers, .. } if numbers.len() > 1 => {
-            format!("Mark stack ready and share ({})", numbers.len())
+        Action::MarkReady {
+            numbers,
+            share,
+            reviewers,
+            ..
+        } => {
+            let what = if numbers.len() > 1 {
+                "Mark stack ready"
+            } else {
+                "Mark ready"
+            };
+            let then = match (reviewers.ask.len(), share) {
+                (0, false) => String::new(),
+                (0, true) => " and share".to_owned(),
+                (asked, false) => format!(" and ask {asked}"),
+                (asked, true) => format!(", ask {asked}, and share"),
+            };
+            match numbers.len() {
+                count @ 2.. => format!("{what}{then} ({count})"),
+                _ => format!("{what}{then}"),
+            }
         }
-        Action::MarkReady { .. } => "Mark ready and share".to_owned(),
+        Action::ChangeReviewers { .. } => "Update reviewers".to_owned(),
     }
 }
 

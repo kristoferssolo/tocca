@@ -1,7 +1,9 @@
 use crate::{
     api::{Inbox, NoteAdded, SourceStatus},
     backend::{ApiError, Backend, Live},
-    domain::{Action, ContextStatus, LinkType, NewRelation, NoteId, ThreadId, TicketKey},
+    domain::{
+        Action, ContextStatus, LinkType, NewRelation, NoteId, ReviewerOptions, ThreadId, TicketKey,
+    },
     fixtures,
     store::Source,
     sync::{InboxSnapshot, PollConfig},
@@ -240,6 +242,18 @@ impl Backend {
         let live = self.live()?;
         let outcome = live.service.perform_action(action).await?;
         Ok(live.inbox(&outcome.snapshot))
+    }
+
+    /// Who can review pull requests of `repo`
+    ///
+    /// # Errors
+    ///
+    /// Fails without GitHub, or when GitHub does not answer.
+    pub async fn reviewer_options(&self, repo: &str) -> Result<ReviewerOptions, ApiError> {
+        if matches!(self, Self::Fixtures) {
+            return Ok(fixtures::reviewer_options());
+        }
+        Ok(self.live()?.service.reviewer_options(repo).await?)
     }
 
     /// Sets or clears the hand-set status of the context with `context_key`

@@ -253,8 +253,11 @@ impl AppState {
             return;
         }
         self.pending_action.set(Some(action.clone()));
+        let sent = self.reviewers.sent_by(&action);
         spawn_forever(async move {
-            self.finish(api::perform_action(action).await);
+            if self.finish(api::perform_action(action).await) {
+                self.reviewers.forget(sent);
+            }
             self.pending_action.set(None);
         });
     }

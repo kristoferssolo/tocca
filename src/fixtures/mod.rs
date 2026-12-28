@@ -20,10 +20,10 @@ mod holds;
 mod other;
 
 use crate::{
-    domain::{Context, Thread, TicketKey, Turn},
+    domain::{Context, ReviewerOptions, Thread, TicketKey, Turn},
     fixtures::{
         billing::{invoice_footer, refund_drift, statement_dates, vat_rounding},
-        builders::{Clock, me},
+        builders::{Clock, anete, dace, elza, me, person, rihards},
         conversations::conversations,
         holds::{hold_expiry, legacy_hold_flags, payment_holds},
         other::{
@@ -38,6 +38,15 @@ use jiff::Timestamp;
 #[must_use]
 pub fn my_name() -> String {
     me().name
+}
+
+/// Who the fixture user can ask for a review
+#[must_use]
+pub fn reviewer_options() -> ReviewerOptions {
+    ReviewerOptions {
+        usual: vec![anete(), elza(), rihards()],
+        others: vec![dace(), person("marta", "Marta")],
+    }
 }
 
 /// Builds the fixture threads with ages relative to `now`, or `None` when a
@@ -124,6 +133,7 @@ mod tests {
                     Action::ShareForReview { .. } => "share",
                     Action::ShareStack { .. } => "share stack",
                     Action::MarkReady { .. } => "mark ready",
+                    Action::ChangeReviewers { .. } => "change reviewers",
                 });
             }
             for context in &thread.contexts {

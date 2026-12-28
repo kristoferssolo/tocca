@@ -1,6 +1,7 @@
 //! Marks the user's drafts ready for review and shares them in one step.
 
 use crate::{
+    domain::ReviewerChange,
     store::Source,
     sync::{
         ActionOutcome, SyncService,
@@ -11,9 +12,10 @@ use crate::{
 
 impl SyncService {
     /// Marks the drafts among pull requests `numbers` of `repo` ready for
-    /// review, bottom first, then posts all of them for review if `share`.
+    /// review, bottom first, applies `reviewers` to each, then posts all of
+    /// them for review if `share`.
     ///
-    /// Nothing is posted unless every one is ready. Those marked before a
+    /// Nobody is asked and nothing is posted unless every one is ready. Those marked before a
     /// failure stay ready, and the refresh that follows either way offers
     /// what is left to do.
     pub(super) async fn finish_drafts(
@@ -21,6 +23,7 @@ impl SyncService {
         repo: &str,
         numbers: &[u64],
         share: bool,
+        reviewers: &ReviewerChange,
     ) -> Result<ActionOutcome> {
         // Marking a draft ready notifies its reviewers, so find out first
         // that the post can follow
@@ -33,6 +36,9 @@ impl SyncService {
             .as_deref()
             .ok_or(SyncError::SourceNotConfigured(Source::GitHub))?;
         let mut result = self.mark_ready(finisher, repo, numbers).await;
+        if result.is_ok() {
+            result = self.change_reviewers(repo, numbers, reviewers).await;
+        }
         if share && result.is_ok() {
             result = self.post_for_review(repo, numbers).await;
         }
@@ -68,12 +74,12 @@ impl SyncService {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Action, Context, PrState, PullRequest},
+        domain::{Action, Context, PrState, PullRequest, ReviewState, Reviewer, ReviewerOptions},
         fixtures::builders,
         store::Store,
         sync::{
-            ContextSource, DraftFinisher, ReviewSharer, SharePullRequest, SourceError, SourceFetch,
-            tests::open_store,
+            ContextSource, DraftFinisher, ReviewRequester, ReviewSharer, SharePullRequest,
+            SourceError, SourceFetch, tests::open_store,
         },
     };
     use claims::{assert_err, assert_ok, assert_some};
@@ -96,7 +102,9 @@ mod tests {
     struct WorldState {
         ready: Vec<u64>,
         posts: Vec<Vec<u64>>,
+        changes: Vec<(u64, ReviewerChange)>,
         refuses_ready: Option<u64>,
+        refuses_changes: bool,
         refuses_posts: bool,
     }
 
@@ -105,7 +113,8 @@ mod tests {
             read(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
         }
 
-        /// Two stacked pull requests, drafts until marked ready
+        /// Two stacked pull requests, drafts until marked ready. Elza is asked
+        /// to review the bottom one already.
         fn pull_requests(&self) -> Vec<Context> {
             let ready = self.with(|world| world.ready.clone());
             [(10, "bottom", "main"), (11, "top", "bottom")]
@@ -119,6 +128,13 @@ mod tests {
                         },
                         head_branch: head.to_owned(),
                         base_branch: base.to_owned(),
+                        reviewers: (number == 10)
+                            .then(|| Reviewer {
+                                person: builders::elza(),
+                                state: ReviewState::Waiting,
+                            })
+                            .into_iter()
+                            .collect(),
                         ..builders::pull_request(
                             ("api", number),
                             &format!("PR #{number}"),
@@ -154,6 +170,30 @@ mod tests {
                     return Err(SourceError::new("no write access"));
                 }
                 world.ready.push(number);
+                Ok(())
+            }))
+        }
+    }
+
+    impl ReviewRequester for FakeGitHub {
+        fn reviewer_options(
+            &self,
+            _repo: &str,
+        ) -> impl Future<Output = std::result::Result<ReviewerOptions, SourceError>> {
+            ready(Ok(ReviewerOptions::default()))
+        }
+
+        fn change_reviewers(
+            &self,
+            _repo: &str,
+            number: u64,
+            change: &ReviewerChange,
+        ) -> impl Future<Output = std::result::Result<(), SourceError>> {
+            ready(self.0.with(|world| {
+                if world.refuses_changes {
+                    return Err(SourceError::new("not a collaborator"));
+                }
+                world.changes.push((number, change.clone()));
                 Ok(())
             }))
         }
@@ -197,6 +237,24 @@ mod tests {
             repo: REPO.to_owned(),
             numbers: numbers.to_vec(),
             share,
+            reviewers: ReviewerChange::default(),
+        }
+    }
+
+    fn change(ask: &[&str], withdraw: &[&str]) -> ReviewerChange {
+        let owned = |logins: &[&str]| logins.iter().copied().map(str::to_owned).collect();
+        ReviewerChange {
+            ask: owned(ask),
+            withdraw: owned(withdraw),
+        }
+    }
+
+    fn mark_ready_and_ask(numbers: &[u64]) -> Action {
+        Action::MarkReady {
+            repo: REPO.to_owned(),
+            numbers: numbers.to_vec(),
+            share: true,
+            reviewers: change(&["dace", "elza"], &[]),
         }
     }
 
@@ -212,12 +270,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::one(&[10], vec![mark_ready(&[11], true)])]
-    #[case::stack(&[10, 11], Vec::new())]
+    #[case::one(&[10], vec![mark_ready(&[11], true)], vec![(10, change(&["dace"], &[]))])]
+    #[case::stack(
+        &[10, 11],
+        Vec::new(),
+        vec![(10, change(&["dace"], &[])), (11, change(&["dace", "elza"], &[]))]
+    )]
     #[tokio::test]
-    async fn one_action_marks_ready_and_posts_once(
+    async fn one_action_marks_ready_asks_and_posts_once(
         #[case] numbers: &[u64],
         #[case] left: Vec<Action>,
+        #[case] changes: Vec<(u64, ReviewerChange)>,
     ) {
         let world = World::default();
         let (_dir, service) = service(&world, true).await;
@@ -235,11 +298,12 @@ mod tests {
             )
         );
 
-        let outcome = assert_ok!(service.perform_action(&mark_ready(numbers, true)).await);
+        let outcome = assert_ok!(service.perform_action(&mark_ready_and_ask(numbers)).await);
 
         assert!(outcome.refresh_succeeded());
         assert_some!(outcome.refresh);
         assert_eq!(world.with(|world| world.ready.clone()), numbers);
+        assert_eq!(world.with(|world| world.changes.clone()), changes);
         assert_eq!(world.with(|world| world.posts.clone()), [numbers]);
         assert_eq!(offers(&service), (Vec::new(), left));
     }
@@ -308,6 +372,37 @@ mod tests {
         assert_eq!(
             ready,
             [mark_ready(&[10, 11], true), mark_ready(&[11], true)]
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_posted_when_reviewers_cannot_be_asked() {
+        let world = World::default();
+        world.with(|world| world.refuses_changes = true);
+        let (_dir, service) = service(&world, true).await;
+
+        assert_err!(service.perform_action(&mark_ready_and_ask(&[10])).await);
+
+        assert_eq!(world.with(|world| world.ready.clone()), [10]);
+        assert!(world.with(|world| world.posts.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn changing_reviewers_skips_what_already_holds() {
+        let world = World::default();
+        let (_dir, service) = service(&world, true).await;
+        let action = Action::ChangeReviewers {
+            repo: REPO.to_owned(),
+            number: 10,
+            change: change(&["dace"], &["elza", "rihards"]),
+        };
+
+        let outcome = assert_ok!(service.perform_action(&action).await);
+
+        assert!(outcome.refresh_succeeded());
+        assert_eq!(
+            world.with(|world| world.changes.clone()),
+            [(10, change(&["dace"], &["elza"]))]
         );
     }
 

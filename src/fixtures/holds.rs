@@ -3,7 +3,8 @@
 use crate::{
     domain::{
         Action, ChannelKind, Checks, Context, LinkDirection, Note, NoteId, PrState, PullRequest,
-        Relations, StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, TicketKey, Turn,
+        Relations, ReviewState, Reviewer, StatusCategory, Thread, ThreadContext, ThreadId,
+        ThreadState, TicketKey, Turn,
     },
     fixtures::builders::{
         Clock, blocks_link, elza, me, message, mine, pull_request, related, rihards, slack, theirs,
@@ -101,6 +102,16 @@ pub(super) fn payment_holds(at: Clock, key: &TicketKey) -> Option<Thread> {
                 "Can the test cover both EUR and SEK accounts?",
                 at.hours_ago(6),
             ),
+        ],
+        reviewers: vec![
+            Reviewer {
+                person: rihards(),
+                state: ReviewState::Commented,
+            },
+            Reviewer {
+                person: elza(),
+                state: ReviewState::Waiting,
+            },
         ],
         ticket: Some(key.clone()),
         ..pull_request(

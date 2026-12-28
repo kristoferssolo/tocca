@@ -12,7 +12,7 @@ use crate::{
             items,
             requests::{Kind, Request},
         },
-        detail::{ActionButtons, ContextPanel},
+        detail::{ContextActions, ContextPanel},
         icons::{Glyph, Icon},
         outline::{ItemDetail, PinButton, StartButton, StartFailure, use_read_after_dwell},
         send_eval,
@@ -144,7 +144,12 @@ fn Step(request: Request) -> Element {
         Kind::FinishDraft => view::ready_actions(thread, &source.context),
         _ => Vec::new(),
     };
-    let leads = !actions.is_empty() || matches!((&request.kind, start), (Kind::Start, Some(_)));
+    let asks = match &source.context {
+        Context::PullRequest(pr) => state.reviewers.change_leads(pr),
+        _ => false,
+    };
+    let leads =
+        asks || !actions.is_empty() || matches!((&request.kind, start), (Kind::Start, Some(_)));
     let later_start = start.filter(|_| request.kind != Kind::Start);
     let open_id = thread.id.clone();
     let open_tab = source_key.clone();
@@ -175,7 +180,7 @@ fn Step(request: Request) -> Element {
             }
         }
         div { class: "flex flex-wrap items-center gap-2 pt-5",
-            ActionButtons { actions }
+            ContextActions { context: source.context.clone(), actions }
             if let (Kind::Start, Some(kind)) = (&request.kind, start) {
                 StartButton { id: thread.id.clone(), kind, primary: true }
             }

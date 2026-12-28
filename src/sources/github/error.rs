@@ -4,7 +4,7 @@ use reqwest::StatusCode;
 use std::time::Duration;
 use thiserror::Error;
 
-/// An error fetching pull requests or review threads, or marking a draft ready
+/// An error fetching pull requests or review threads, or changing one
 #[derive(Debug, Error)]
 pub enum GitHubError {
     #[error("invalid GitHub API base URL")]

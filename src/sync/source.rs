@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Context, LinkType, ThreadId, Ticket, TicketKey},
+    domain::{Context, LinkType, ReviewerChange, ReviewerOptions, ThreadId, Ticket, TicketKey},
     store::Source,
     sync::error::SourceError,
 };
@@ -162,6 +162,23 @@ pub trait DraftFinisher: Send + Sync {
     ) -> impl Future<Output = Result<(), SourceError>> + Send;
 }
 
+/// External target that can ask people to review the user's pull requests
+pub trait ReviewRequester: Send + Sync {
+    /// Who can review pull requests of `repo`
+    fn reviewer_options(
+        &self,
+        repo: &str,
+    ) -> impl Future<Output = Result<ReviewerOptions, SourceError>> + Send;
+
+    /// Apply `change` to pull request `number` of `repo`
+    fn change_reviewers(
+        &self,
+        repo: &str,
+        number: u64,
+        change: &ReviewerChange,
+    ) -> impl Future<Output = Result<(), SourceError>> + Send;
+}
+
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub(super) trait ErasedContextSource: Send + Sync {
@@ -282,6 +299,37 @@ impl<T: DraftFinisher> ErasedDraftFinisher for T {
         number: u64,
     ) -> BoxFuture<'a, Result<(), SourceError>> {
         Box::pin(Self::mark_ready(self, repo, number))
+    }
+}
+
+pub(super) trait ErasedReviewRequester: Send + Sync {
+    fn reviewer_options<'a>(
+        &'a self,
+        repo: &'a str,
+    ) -> BoxFuture<'a, Result<ReviewerOptions, SourceError>>;
+    fn change_reviewers<'a>(
+        &'a self,
+        repo: &'a str,
+        number: u64,
+        change: &'a ReviewerChange,
+    ) -> BoxFuture<'a, Result<(), SourceError>>;
+}
+
+impl<T: ReviewRequester> ErasedReviewRequester for T {
+    fn reviewer_options<'a>(
+        &'a self,
+        repo: &'a str,
+    ) -> BoxFuture<'a, Result<ReviewerOptions, SourceError>> {
+        Box::pin(Self::reviewer_options(self, repo))
+    }
+
+    fn change_reviewers<'a>(
+        &'a self,
+        repo: &'a str,
+        number: u64,
+        change: &'a ReviewerChange,
+    ) -> BoxFuture<'a, Result<(), SourceError>> {
+        Box::pin(Self::change_reviewers(self, repo, number, change))
     }
 }
 
