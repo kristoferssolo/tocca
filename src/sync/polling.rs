@@ -188,6 +188,10 @@ fn reschedule(
     }
 }
 
+/// Longest wait after an error. An [`Instant`] cannot be as far ahead as a
+/// source may ask for.
+const LONGEST_ERROR_DELAY: Duration = Duration::from_hours(24 * 365);
+
 /// Doubles the wait with each failure, up to 16 intervals, unless `retry_after`
 /// asks for longer
 fn next_error_delay(
@@ -196,7 +200,9 @@ fn next_error_delay(
     retry_after: Option<Duration>,
 ) -> Duration {
     let backoff = interval.saturating_mul(2_u32.saturating_pow(consecutive_failures.min(4)));
-    retry_after.map_or(backoff, |hint| backoff.max(hint))
+    retry_after
+        .map_or(backoff, |hint| backoff.max(hint))
+        .min(LONGEST_ERROR_DELAY)
 }
 
 fn add_duration(instant: Instant, duration: Duration) -> Instant {
@@ -269,9 +275,10 @@ mod tests {
     #[case::fifth_failure_stays_capped(5, None, Duration::from_mins(16))]
     #[case::retry_after_honored_above_cap(
         1,
-        Some(Duration::from_secs(600)),
-        Duration::from_secs(600)
+        Some(Duration::from_mins(20)),
+        Duration::from_mins(20)
     )]
+    #[case::absurd_retry_after_stays_schedulable(1, Some(Duration::MAX), LONGEST_ERROR_DELAY)]
     #[case::shorter_retry_after_keeps_backoff(
         2,
         Some(Duration::from_secs(30)),
