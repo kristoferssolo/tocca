@@ -71,7 +71,6 @@ pub enum SourceOutcome {
         shared_pr_count: usize,
     },
     Failed {
-        error: String,
         retry_after: Option<Duration>,
     },
 }

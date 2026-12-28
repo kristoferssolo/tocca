@@ -267,17 +267,15 @@ impl SyncServiceInner {
                     });
                 }
                 Err(error) => {
-                    let message = error.message().to_owned();
                     outcomes.insert(
                         source,
                         SourceOutcome::Failed {
-                            error: message.clone(),
                             retry_after: error.retry_after(),
                         },
                     );
                     updates.push(AppliedSourceUpdate::Failed {
                         source,
-                        error: message,
+                        error: error.message().to_owned(),
                     });
                 }
             }
@@ -485,17 +483,20 @@ mod tests {
         assert_eq!(keys, ["OPS-1", "OPS-9"]);
     }
 
+    fn last_error(report: &RefreshReport, source: Source) -> Option<&str> {
+        let state = report.snapshot.sync_states.get(&source)?;
+        state.last_error.as_deref()
+    }
+
     #[tokio::test]
     async fn a_failed_read_of_added_tickets_fails_the_jira_refresh() {
         let (_, report) = refresh_with_added(true).await;
 
         assert_some_eq!(
             report.outcomes.get(&Source::Jira),
-            &SourceOutcome::Failed {
-                error: "Jira is down".to_owned(),
-                retry_after: None,
-            }
+            &SourceOutcome::Failed { retry_after: None }
         );
+        assert_some_eq!(last_error(&report, Source::Jira), "Jira is down");
         assert_eq!(report.snapshot.threads.len(), 0);
     }
 
@@ -564,7 +565,6 @@ mod tests {
         assert_some_eq!(
             report.outcomes.get(&Source::GitHub),
             &SourceOutcome::Failed {
-                error: "GitHub rate limit exceeded".to_owned(),
                 retry_after: Some(Duration::from_secs(90)),
             }
         );
@@ -627,10 +627,8 @@ mod tests {
                 ..
             })
         ));
-        assert!(matches!(
-            report.outcomes.get(&Source::GitHub),
-            Some(SourceOutcome::Failed { error, .. }) if error.contains("timed out")
-        ));
+        let error = assert_some!(last_error(&report, Source::GitHub));
+        assert!(error.contains("timed out"), "{error}");
         assert_eq!(report.snapshot.threads.len(), 1);
     }
 

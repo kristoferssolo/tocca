@@ -174,7 +174,7 @@ fn reschedule(
         };
         match outcome {
             SourceOutcome::Succeeded { .. } => schedule.succeeded(source, interval, finished_at),
-            SourceOutcome::Failed { retry_after, .. } => {
+            SourceOutcome::Failed { retry_after } => {
                 let delay = schedule.failed(interval, retry_after, finished_at);
                 info!(
                     source = %source,
