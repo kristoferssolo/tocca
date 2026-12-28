@@ -229,55 +229,15 @@ pub fn pinned(pins: &[ThreadId], threads: &[Arc<Thread>]) -> Vec<Arc<Thread>> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Context, PullRequest, ThreadState},
-        fixtures,
+        domain::ThreadState,
+        ui::view::tests::{fixture, fixture_threads, with_unread},
     };
-    use claims::{assert_ok, assert_some};
-    use jiff::Timestamp;
     use rstest::rstest;
-
-    pub(super) fn ts(text: &str) -> Timestamp {
-        assert_ok!(text.parse())
-    }
 
     pub(super) const NOW: &str = "2026-12-10T12:00:00Z";
 
-    pub(super) fn threads() -> Vec<Arc<Thread>> {
-        assert_some!(fixtures::threads(ts(NOW)))
-            .into_iter()
-            .map(Arc::new)
-            .collect()
-    }
-
-    fn by_title(threads: &[Arc<Thread>], title: &str) -> Arc<Thread> {
-        Arc::clone(assert_some!(
-            threads.iter().find(|thread| thread.title == title)
-        ))
-    }
-
     pub(super) fn id(name: &str) -> ThreadId {
         ThreadId::from_stored(name.to_owned())
-    }
-
-    fn mark_unread(thread: &Thread) -> Arc<Thread> {
-        let mut thread = thread.clone();
-        if let Some(context) = thread.contexts.first_mut() {
-            context.unread = Some(ts("2026-12-01T00:00:00Z"));
-        }
-        Arc::new(thread)
-    }
-
-    pub(super) fn pr_thread(threads: &[Arc<Thread>]) -> Thread {
-        (*by_title(threads, "Payment holds API")).clone()
-    }
-
-    pub(super) fn with_pr(thread: &mut Thread, change: impl FnOnce(&mut PullRequest)) {
-        for context in &mut thread.contexts {
-            if let Context::PullRequest(pr) = &mut context.context {
-                change(pr);
-                return;
-            }
-        }
     }
 
     #[rstest]
@@ -324,9 +284,9 @@ mod tests {
 
     #[test]
     fn unread_lists_keep_items_read_while_open_and_count_only_unread() {
-        let threads = threads();
-        let read = by_title(&threads, "Hold expiry");
-        let unread = mark_unread(&by_title(&threads, "Payment holds API"));
+        let read = Arc::new(fixture("Hold expiry"));
+        let unread = with_unread(fixture("Payment holds API"), 0, "2026-12-01T00:00:00Z");
+        let unread = Arc::new(unread);
         let all: Vec<Arc<Thread>> = vec![Arc::clone(&read), Arc::clone(&unread)];
         let groups = Groups::of(&all);
         let listing = |held: &HashSet<ThreadId>, section, unread_only| {
@@ -361,7 +321,7 @@ mod tests {
 
     #[test]
     fn pull_request_lists_hold_each_thread_once_and_skip_settled() {
-        let threads = threads();
+        let threads = fixture_threads();
         let groups = Groups::of(&threads);
         let titles = |list: &[Arc<Thread>]| -> Vec<String> {
             list.iter().map(|thread| thread.title.clone()).collect()
@@ -404,9 +364,9 @@ mod tests {
 
     #[test]
     fn pins_keep_their_order_once_each_and_skip_gone_items() {
-        let threads = threads();
-        let first = by_title(&threads, "Hold expiry").id.clone();
-        let second = by_title(&threads, "Payment holds API").id.clone();
+        let threads = fixture_threads();
+        let first = fixture("Hold expiry").id;
+        let second = fixture("Payment holds API").id;
         let pins = sanitize_pins(vec![
             first.clone(),
             second.clone(),

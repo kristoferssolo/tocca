@@ -266,20 +266,12 @@ pub mod tests {
     use super::*;
     use crate::{
         domain::{ContextStatus, PullRequest, ThreadId, Turn, Waiting},
-        ui::tests::fixture_threads,
+        ui::{attention::tests::HOLDS, tests::fixture_threads, view::tests::fixture},
     };
     use claims::{assert_some, assert_some_eq};
     use rstest::rstest;
 
-    pub const HOLDS: &str = "Payment holds API";
     pub const EXPIRY: &str = "Hold expiry";
-
-    pub fn fixture(title: &str) -> Thread {
-        let found = fixture_threads()
-            .into_iter()
-            .find(|thread| thread.title == title);
-        assert_some!(found)
-    }
 
     pub fn of(threads: impl IntoIterator<Item = Thread>) -> Vec<Request> {
         requests(&threads.into_iter().map(Arc::new).collect::<Vec<_>>())

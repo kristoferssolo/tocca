@@ -103,11 +103,12 @@ mod tests {
     use crate::{
         domain::Turn,
         ui::{
-            attention::requests::{
-                requests,
-                tests::{EXPIRY, HOLDS, fixture},
+            attention::{
+                requests::{requests, tests::EXPIRY},
+                tests::HOLDS,
             },
             tests::fixture_threads,
+            view::tests::fixture,
         },
     };
     use claims::{assert_none, assert_some, assert_some_eq};

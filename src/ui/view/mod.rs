@@ -40,7 +40,7 @@ pub use crate::ui::view::{
 };
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::{
         bench,
@@ -52,16 +52,16 @@ mod tests {
     use jiff::{Timestamp, tz::TimeZone};
     use std::{hint::black_box, sync::Arc, time::Instant};
 
-    pub(super) fn ts(text: &str) -> Timestamp {
+    pub fn ts(text: &str) -> Timestamp {
         assert_ok!(text.parse())
     }
 
-    pub(super) fn fixture(title: &str) -> Thread {
+    pub fn fixture(title: &str) -> Thread {
         let threads = assert_some!(fixtures::threads(ts("2026-12-10T12:00:00Z")));
         assert_some!(threads.into_iter().find(|thread| thread.title == title))
     }
 
-    pub(super) fn fixture_threads() -> Vec<Arc<Thread>> {
+    pub fn fixture_threads() -> Vec<Arc<Thread>> {
         assert_some!(fixtures::threads(ts("2026-12-10T12:00:00Z")))
             .into_iter()
             .map(Arc::new)
@@ -77,7 +77,7 @@ mod tests {
     }
 
     /// `thread` with its context at `index` unread since `since`
-    pub(super) fn with_unread(mut thread: Thread, index: usize, since: &str) -> Thread {
+    pub fn with_unread(mut thread: Thread, index: usize, since: &str) -> Thread {
         assert_some!(thread.contexts.get_mut(index)).unread = Some(ts(since));
         thread
     }

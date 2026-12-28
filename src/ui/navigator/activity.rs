@@ -151,16 +151,19 @@ pub fn wake_ups(snoozed: &[Arc<Thread>], now: Timestamp, zone: &TimeZone) -> Vec
 mod tests {
     use super::*;
     use crate::ui::{
-        navigator::tests::{NOW, pr_thread, threads, ts, with_pr},
-        view::Groups,
+        attention::requests::tests::with_pull_request,
+        navigator::tests::NOW,
+        view::{
+            Groups,
+            tests::{fixture, fixture_threads, ts},
+        },
     };
     use claims::assert_some;
 
     #[test]
     fn activity_counts_reviews_without_comments_and_merges_at_their_times() {
-        let threads = threads();
-        let mut thread = pr_thread(&threads);
-        with_pr(&mut thread, |pr| {
+        let mut thread = fixture("Payment holds API");
+        with_pull_request(&mut thread, |pr| {
             pr.unanswered.clear();
             pr.review = ReviewDecision::Approved;
             pr.reviewed_at = Some(ts("2026-12-10T11:30:00Z"));
@@ -170,7 +173,7 @@ mod tests {
         assert_eq!(review.at, Some(ts("2026-12-10T11:30:00Z")));
         assert_eq!(review.tab, "pr:brightmoor/ledger-api#214");
 
-        with_pr(&mut thread, |pr| {
+        with_pull_request(&mut thread, |pr| {
             pr.merged_at = Some(ts("2026-12-10T11:45:00Z"));
         });
         let entries = recent_activity(&[Arc::new(thread)]);
@@ -187,7 +190,7 @@ mod tests {
 
     #[test]
     fn activity_lists_others_latest_message_per_context_newest_first() {
-        let threads = threads();
+        let threads = fixture_threads();
         let entries = recent_activity(&threads);
         assert!(entries.len() <= ACTIVITY_LIMIT);
         assert!(entries.windows(2).all(|pair| pair[0].at >= pair[1].at));
@@ -205,7 +208,7 @@ mod tests {
 
     #[test]
     fn wake_ups_list_timed_snoozes_soonest_first() {
-        let threads = threads();
+        let threads = fixture_threads();
         let groups = Groups::of(&threads);
         let wakes = wake_ups(&groups.snoozed, ts(NOW), &TimeZone::UTC);
         assert!((1..=WAKE_UP_LIMIT).contains(&wakes.len()), "{wakes:?}");

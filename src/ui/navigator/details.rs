@@ -335,15 +335,19 @@ mod tests {
     use super::*;
     use crate::{
         domain::{Message, Person, ThreadContext},
-        ui::navigator::tests::{NOW, id, pr_thread, threads, ts, with_pr},
+        ui::{
+            attention::requests::tests::with_pull_request,
+            navigator::tests::{NOW, id},
+            view::tests::{fixture, fixture_threads, ts},
+        },
     };
     use claims::assert_some;
     use rstest::rstest;
 
     #[test]
     fn replies_keep_source_order_when_a_late_arrival_pushes_out_a_tie() {
-        let mut thread = pr_thread(&threads());
-        with_pr(&mut thread, |pr| {
+        let mut thread = fixture("Payment holds API");
+        with_pull_request(&mut thread, |pr| {
             let comment = assert_some!(pr.unanswered.first()).clone();
             pr.unanswered = ["first", "second", "third", "newest"]
                 .map(|text| Message {
@@ -379,8 +383,7 @@ mod tests {
 
     #[test]
     fn details_show_blockers_linked_work_with_review_state_and_replies() {
-        let threads = threads();
-        let thread = pr_thread(&threads);
+        let thread = fixture("Payment holds API");
         let details = details_of(&thread, |_| false);
 
         let blocker = assert_some!(details.blockers.first());
@@ -447,7 +450,7 @@ mod tests {
         #[case] title: &str,
         #[case] expected: &[(&str, &str)],
     ) {
-        let threads = threads();
+        let threads = fixture_threads();
         let thread = assert_some!(threads.iter().find(|thread| thread.title == title));
         let blockers = details_of(thread, |_| false).blockers;
         let shown = blockers
@@ -459,8 +462,7 @@ mod tests {
 
     #[test]
     fn a_reply_after_the_read_mark_is_unread() {
-        let threads = threads();
-        let mut thread = pr_thread(&threads);
+        let mut thread = fixture("Payment holds API");
         let pr_index = assert_some!(
             thread
                 .contexts
