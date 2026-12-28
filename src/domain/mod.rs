@@ -103,13 +103,8 @@ impl TicketKey {
     #[must_use]
     pub fn find_in(text: &str, projects: &[&str]) -> Option<Self> {
         let (project, number) = Self::find_in_parts(text, projects)?;
-        let mut key =
-            String::with_capacity(project.len().saturating_add(1).saturating_add(number.len()));
-        for byte in project.bytes() {
-            key.push(char::from(byte.to_ascii_uppercase()));
-        }
-        key.push('-');
-        key.push_str(number);
+        let mut key = format!("{project}-{number}");
+        key.make_ascii_uppercase();
         Some(Self(key))
     }
 
