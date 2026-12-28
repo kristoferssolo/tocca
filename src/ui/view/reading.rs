@@ -407,13 +407,19 @@ fn mention_len(rest: &str, name: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        domain::{ChannelKind, Person},
-        mrkdwn,
-        ui::view::tests::ts,
-    };
+    use crate::{domain::ChannelKind, fixtures::builders, mrkdwn, ui::view::tests::ts};
     use claims::assert_some;
     use rstest::rstest;
+
+    /// A message by the user or by someone else
+    fn sent(from_me: bool, at: &str) -> Message {
+        let author = if from_me {
+            builders::me()
+        } else {
+            builders::person("pat", "Pat")
+        };
+        builders::message(&author, "Rollout plan?", ts(at))
+    }
 
     #[rstest]
     #[case::started_by_me(&[true, false, false], 1, 2, false)]
@@ -426,30 +432,11 @@ mod tests {
         #[case] new: usize,
         #[case] fold: bool,
     ) {
-        let slack = SlackThread {
-            channel_id: "C-TOWERS".to_owned(),
-            channel_name: "tower-planning".to_owned(),
-            kind: ChannelKind::Channel,
-            thread_ts: "1.000100".to_owned(),
-            permalink: "https://example.test/slack/towers".to_owned(),
-            messages: from_me
-                .iter()
-                .map(|&from_me| Message {
-                    author: Person {
-                        id: "pat".to_owned(),
-                        name: "Pat".to_owned(),
-                    },
-                    from_me,
-                    text: "How tall is the tower?".to_owned(),
-                    at: ts("2026-12-10T12:00:00Z"),
-                    url: None,
-                    mentions_me: false,
-                })
-                .collect(),
-            ticket: None,
-            skipped: 0,
-            skipped_mention_at: None,
-        };
+        let messages = from_me
+            .iter()
+            .map(|&from_me| sent(from_me, "2026-12-10T12:00:00Z"))
+            .collect();
+        let slack = builders::slack("tower-planning", ChannelKind::Channel, messages, None);
         let history = slack_history(&slack);
         assert_eq!(
             (history.earlier.len(), history.new.len(), history.fold),
@@ -469,16 +456,9 @@ mod tests {
     ) {
         let messages = sent
             .iter()
-            .map(|&(author, at)| Message {
-                author: Person {
-                    id: author.to_owned(),
-                    name: author.to_owned(),
-                },
-                from_me: false,
-                text: "Ready?".to_owned(),
-                at: ts(&format!("2026-12-10T{at}:00Z")),
-                url: None,
-                mentions_me: false,
+            .map(|&(author, at)| {
+                let at = ts(&format!("2026-12-10T{at}:00Z"));
+                builders::message(&builders::person(author, author), "Ready?", at)
             })
             .collect::<Vec<_>>();
         assert_eq!(starts_group(&messages, index), expected);
@@ -595,22 +575,11 @@ mod tests {
         #[case] since: Option<&str>,
         #[case] expected: Option<usize>,
     ) {
-        let message = |from_me: bool, at: &str| Message {
-            author: Person {
-                id: if from_me { "me" } else { "pat" }.to_owned(),
-                name: "Pat".to_owned(),
-            },
-            from_me,
-            text: "Rollout plan?".to_owned(),
-            at: ts(at),
-            url: None,
-            mentions_me: false,
-        };
         let messages = [
-            message(true, "2026-12-10T10:00:00Z"),
-            message(false, "2026-12-10T10:45:00Z"),
-            message(true, "2026-12-10T11:30:00Z"),
-            message(false, "2026-12-10T11:40:00Z"),
+            sent(true, "2026-12-10T10:00:00Z"),
+            sent(false, "2026-12-10T10:45:00Z"),
+            sent(true, "2026-12-10T11:30:00Z"),
+            sent(false, "2026-12-10T11:40:00Z"),
         ];
         assert_eq!(first_unread(&messages, since.map(ts)), expected);
     }
