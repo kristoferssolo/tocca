@@ -1,8 +1,6 @@
 #[cfg(unix)]
 use rpassword::{Config, ConfigBuilder, prompt_password_with_config};
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-use std::ffi::OsString;
-use std::{fmt, io, str::FromStr};
+use std::{ffi::OsString, fmt, io, str::FromStr};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -16,18 +14,16 @@ mod secret_service;
 mod tool;
 
 #[cfg(windows)]
-pub use crate::config::secrets::credential_manager::CredentialManager;
+use crate::config::secrets::credential_manager::CredentialManager;
 #[cfg(target_os = "macos")]
-pub use crate::config::secrets::keychain::LoginKeychain;
+use crate::config::secrets::keychain::LoginKeychain;
 #[cfg(target_os = "linux")]
-pub use crate::config::secrets::secret_service::SecretService;
+use crate::config::secrets::secret_service::SecretService;
 
 /// The service the tokens are stored under
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 const SERVICE: &str = "tocca";
 /// Names another service in a debug build, so development never touches the
 /// real tokens
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 const SERVICE_VAR: &str = "TOCCA_KEYCHAIN_SERVICE";
 
 /// Opens where this platform keeps tokens: the login Keychain on macOS, the
@@ -36,7 +32,6 @@ const SERVICE_VAR: &str = "TOCCA_KEYCHAIN_SERVICE";
 /// # Errors
 /// Returns a credential error if the store cannot be located, the service
 /// override is malformed, or the platform has no supported store.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn open_store() -> Result<Box<dyn SecretStore>, SecretError> {
     #[cfg(target_os = "macos")]
     let store = LoginKeychain::open()?;
@@ -47,21 +42,11 @@ pub fn open_store() -> Result<Box<dyn SecretStore>, SecretError> {
     Ok(Box::new(store))
 }
 
-/// Tokens are stored only on macOS, Linux, and Windows
-///
-/// # Errors
-/// Always returns [`SecretError::NoKeychain`].
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-pub const fn open_store() -> Result<Box<dyn SecretStore>, SecretError> {
-    Err(SecretError::NoKeychain)
-}
-
 /// The service name: the `requested` override in a `debug` build, otherwise
 /// the real one
 ///
 /// An override that is not a service name is refused rather than ignored, so
 /// a typo cannot point development at the real tokens.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn service_name(requested: Option<OsString>, debug: bool) -> Result<String, SecretError> {
     let Some(value) = requested.filter(|_| debug) else {
         return Ok(SERVICE.to_owned());
@@ -74,7 +59,6 @@ fn service_name(requested: Option<OsString>, debug: bool) -> Result<String, Secr
 }
 
 /// A name that needs no quoting in a `security -i` command
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn is_service_name(service: &str) -> bool {
     !service.is_empty()
         && service
@@ -120,7 +104,7 @@ impl FromStr for TokenKind {
     }
 }
 
-/// A token whose display and debug representations redact its value
+/// A token whose debug representation redacts its value
 pub struct SecretToken {
     kind: TokenKind,
     value: Zeroizing<String>,
@@ -161,12 +145,6 @@ impl SecretToken {
 }
 
 impl fmt::Debug for SecretToken {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, formatter)
-    }
-}
-
-impl fmt::Display for SecretToken {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("[REDACTED]")
     }
@@ -209,16 +187,11 @@ pub enum SecretError {
         #[source]
         source: io::Error,
     },
-    #[error(
-        "tokens are stored only in the macOS login Keychain, the Linux Secret Service, or Windows Credential Manager"
-    )]
-    NoKeychain,
     #[error("the credential operation was interrupted. Try again")]
     Interrupted,
     #[cfg(target_os = "macos")]
     #[error("could not find the home directory to locate the login Keychain")]
     NoHomeDirectory,
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[error(
         "TOCCA_KEYCHAIN_SERVICE must be letters, digits, dots, dashes, or underscores, so tocca does not fall back to the real tokens"
     )]
@@ -292,11 +265,9 @@ impl SecretError {
             Self::Missing { .. } => "missing",
             Self::InvalidToken { .. } => "invalid_token",
             Self::Input { .. } => "input",
-            Self::NoKeychain => "no_keychain",
             Self::Interrupted => "credential_worker",
             #[cfg(target_os = "macos")]
             Self::NoHomeDirectory => "no_home_directory",
-            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Self::InvalidService => "invalid_keychain_service",
             #[cfg(target_os = "macos")]
             Self::KeychainTool { .. } => "keychain_tool",
@@ -407,7 +378,6 @@ mod tests {
         assert_matches!(error, SecretError::InvalidToken { kind: invalid, .. } if invalid == kind);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[rstest]
     #[case::unset(None, true, Ok("tocca"))]
     #[case::override_in_debug(Some("tocca-dev"), true, Ok("tocca-dev"))]
@@ -444,7 +414,6 @@ mod tests {
             TokenKind::GitHub,
             "test-fixture".to_owned()
         ));
-        assert_eq!(format!("{token}"), "[REDACTED]");
         assert_eq!(format!("{token:?}"), "[REDACTED]");
         assert_eq!(format!("{token:#?}"), "[REDACTED]");
     }

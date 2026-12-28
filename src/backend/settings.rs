@@ -473,8 +473,7 @@ review_channel_id = \"C0123456789\"
 
     #[test]
     fn a_store_that_cannot_open_marks_every_token_unreadable() {
-        let error = SecretError::NoKeychain;
-        let states = unreadable_tokens(&error);
+        let states = unreadable_tokens(&SecretError::Interrupted);
         assert!(
             states
                 .iter()

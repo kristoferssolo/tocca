@@ -4,14 +4,8 @@ mod file;
 mod form;
 mod secrets;
 
-#[cfg(windows)]
-pub use crate::config::secrets::CredentialManager;
-#[cfg(target_os = "macos")]
-pub use crate::config::secrets::LoginKeychain;
 #[cfg(unix)]
 pub use crate::config::secrets::authenticate;
-#[cfg(target_os = "linux")]
-pub use crate::config::secrets::{SecretService, ServiceProblem};
 pub use crate::config::{
     form::{ConfigFile, SaveError, field_error},
     secrets::{SecretError, SecretStore, SecretToken, TokenKind, open_store},
