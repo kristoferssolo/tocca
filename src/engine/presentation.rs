@@ -113,10 +113,7 @@ fn slack_timestamp(thread_ts: &str) -> Option<Timestamp> {
     {
         return None;
     }
-    let mut nanos: i32 = fraction.parse().ok()?;
-    for _ in fraction.len()..9 {
-        nanos = nanos.checked_mul(10)?;
-    }
+    let nanos = format!("{fraction:0<9}").parse().ok()?;
     Timestamp::new(seconds.parse().ok()?, nanos).ok()
 }
 
