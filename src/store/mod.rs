@@ -32,7 +32,7 @@ use sqlx::{
 };
 #[cfg(test)]
 use std::path::PathBuf;
-use std::{path::Path, str::FromStr, time::Duration};
+use std::{path::Path, time::Duration};
 #[cfg(test)]
 use tempfile::{TempDir, tempdir};
 use tokio::fs;
@@ -60,33 +60,8 @@ impl Store {
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         create_parent_dir(path).await?;
-        let options = SqliteConnectOptions::new().filename(path);
-        Self::connect_with_options(options, false).await
-    }
-
-    /// Connect to a `SQLite` database URL (such as `sqlite://path/to.db` or
-    /// `sqlite::memory:`) and apply embedded migrations
-    ///
-    /// Missing parent directories are created for file-backed `sqlite://` URLs.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the URL is invalid, the parent directory cannot be
-    /// created, the database cannot be opened, or embedded migrations fail.
-    pub async fn connect(database_url: &str) -> Result<Self> {
-        create_url_parent_dir(database_url).await?;
-        let options = SqliteConnectOptions::from_str(database_url)?;
-        let is_memory = is_in_memory_url(database_url);
-        Self::connect_with_options(options, is_memory).await
-    }
-
-    /// Close the underlying connection pool cleanly
-    pub async fn close(&self) {
-        self.pool.close().await;
-    }
-
-    async fn connect_with_options(options: SqliteConnectOptions, is_memory: bool) -> Result<Self> {
-        let mut options = options
+        let options = SqliteConnectOptions::new()
+            .filename(path)
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal)
@@ -94,21 +69,12 @@ impl Store {
             .busy_timeout(BUSY_TIMEOUT)
             .pragma("temp_store", "MEMORY")
             .pragma("cache_size", CACHE_SIZE_KIB)
-            .optimize_on_close(true, None);
+            .pragma("mmap_size", MMAP_SIZE_BYTES);
 
-        if !is_memory {
-            options = options.pragma("mmap_size", MMAP_SIZE_BYTES);
-        }
-
-        let max_connections = if is_memory {
-            1
-        } else {
-            FILE_POOL_MAX_CONNECTIONS
-        };
         // Keep local SQLite connections open and skip network-style pings so
         // page/statement caches stay warm and acquires stay lock-free.
         let pool = SqlitePoolOptions::new()
-            .max_connections(max_connections)
+            .max_connections(FILE_POOL_MAX_CONNECTIONS)
             .idle_timeout(None)
             .max_lifetime(None)
             .test_before_acquire(false)
@@ -119,21 +85,12 @@ impl Store {
 
         Ok(Self { pool })
     }
-}
 
-fn is_in_memory_url(database_url: &str) -> bool {
-    database_url.contains(":memory:") || database_url.contains("mode=memory")
-}
-
-async fn create_url_parent_dir(database_url: &str) -> Result<()> {
-    let Some(path) = database_url.strip_prefix("sqlite://") else {
-        return Ok(());
-    };
-    if path == ":memory:" || path.starts_with("file:") {
-        return Ok(());
+    /// Close the underlying connection pool cleanly
+    #[cfg(test)]
+    pub(crate) async fn close(&self) {
+        self.pool.close().await;
     }
-    let raw_path = path.split('?').next().unwrap_or(path);
-    create_parent_dir(Path::new(raw_path)).await
 }
 
 async fn create_parent_dir(path: &Path) -> Result<()> {
@@ -295,22 +252,6 @@ mod tests {
         let reopened = assert_ok!(Store::open(&nested_path).await);
         assert_ok_eq!(reopened.load_marks().await, HashMap::new());
         reopened.close().await;
-    }
-
-    #[tokio::test]
-    async fn connect_supports_file_urls_and_in_memory_databases() {
-        let dir = assert_ok!(tempdir());
-        let file_url = format!(
-            "sqlite://{}",
-            dir.path().join("nested/url.sqlite3").display()
-        );
-        let file_store = assert_ok!(Store::connect(&file_url).await);
-        assert_ok_eq!(file_store.load_contexts().await, Vec::new());
-        file_store.close().await;
-
-        let mem_store = assert_ok!(Store::connect("sqlite::memory:").await);
-        assert_ok_eq!(mem_store.list_notes().await, Vec::new());
-        mem_store.close().await;
     }
 
     fn bench_pr(repo: &str, idx: u64, comments: u32, at: Timestamp) -> Context {

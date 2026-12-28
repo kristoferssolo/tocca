@@ -108,6 +108,7 @@ mod tests {
     use rstest::rstest;
     use serde_json::json;
     use std::{assert_matches, error::Error as _, slice, time::Duration};
+    use tempfile::tempdir;
     use wiremock::{
         Mock, MockBuilder, MockServer, ResponseTemplate,
         matchers::{body_json, header, method, path, query_param, query_param_is_missing},
@@ -184,7 +185,8 @@ mod tests {
         mount_review_posts(&server).await;
 
         let now: Timestamp = assert_ok!("2026-12-11T14:00:00Z".parse());
-        let store = assert_ok!(Store::connect("sqlite::memory:").await);
+        let dir = assert_ok!(tempdir());
+        let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let service = assert_ok!(
             SyncServiceBuilder::new(store.clone())
                 .with_clock(move || now)
