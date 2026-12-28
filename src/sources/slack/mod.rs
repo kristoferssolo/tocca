@@ -32,7 +32,10 @@ pub use crate::sources::slack::{
     review::{SharedPullRequest, SharedPullRequests},
     sync::SlackSource,
 };
-use crate::sources::slack::{messages::SlackMessage, users::UserInfo};
+use crate::sources::{
+    slack::{messages::SlackMessage, users::UserInfo},
+    try_in_fours,
+};
 use jiff::Timestamp;
 use reqwest::{
     Client, RequestBuilder, Url,
@@ -40,12 +43,12 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     fmt,
     sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
-use tokio::{time::sleep, try_join};
+use tokio::time::sleep;
 
 /// Slack recommends at most 200 items per page.
 const PAGE_SIZE: &str = "200";
@@ -76,7 +79,7 @@ pub struct SlackClient {
     /// Display names by user id.
     names: Mutex<HashMap<String, String>>,
     /// Permalinks by channel id and message `ts`, which never change.
-    permalinks: Mutex<HashMap<String, HashMap<String, String>>>,
+    permalinks: Mutex<HashMap<(String, String), String>>,
 }
 
 impl SlackClient {
@@ -170,49 +173,20 @@ impl SlackClient {
         &self,
         ids: impl IntoIterator<Item = &'a str>,
     ) -> Result<HashMap<String, String>, SlackError> {
-        let mut names = HashMap::new();
-        let mut missing = Vec::new();
-        let mut missing_set = HashSet::new();
-        {
+        let ids = ids.into_iter().collect::<BTreeSet<_>>();
+        let missing = {
             let cache = lock(&self.names);
-            for id in ids {
-                if names.contains_key(id) || !missing_set.insert(id) {
-                    continue;
-                }
-                if let Some(name) = cache.get(id) {
-                    names.insert(id.to_owned(), name.clone());
-                } else {
-                    missing.push(id);
-                }
-            }
-        }
-        if missing.is_empty() {
-            return Ok(names);
-        }
-        let mut fetched = Vec::with_capacity(missing.len());
-        let (chunks, remainder) = missing.as_chunks::<4>();
-        for &[a, b, c, d] in chunks {
-            let (ra, rb, rc, rd) = try_join!(
-                self.fetch_name(a),
-                self.fetch_name(b),
-                self.fetch_name(c),
-                self.fetch_name(d),
-            )?;
-            fetched.extend([(a, ra), (b, rb), (c, rc), (d, rd)]);
-        }
-        for &id in remainder {
-            fetched.push((id, self.fetch_name(id).await?));
-        }
-        {
-            let mut cache = lock(&self.names);
-            for (id, name) in &fetched {
-                cache.insert((*id).to_owned(), name.clone());
-            }
-        }
-        for (id, name) in fetched {
-            names.insert(id.to_owned(), name);
-        }
-        Ok(names)
+            ids.iter()
+                .copied()
+                .filter(|id| !cache.contains_key(*id))
+                .collect::<Vec<_>>()
+        };
+        let fetched = try_in_fours(&missing, |id| self.fetch_name(id)).await?;
+        lock(&self.names).extend(missing.into_iter().map(str::to_owned).zip(fetched));
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| Some((id.to_owned(), lock(&self.names).get(id)?.clone())))
+            .collect())
     }
 
     /// Fetches the display name of `id` without touching the cache. A user
@@ -226,33 +200,22 @@ impl SlackClient {
         }
     }
 
-    /// The display name of `id`. A user Slack no longer finds keeps the id as
-    /// a name, so one removed account does not fail a sync.
+    /// The display name of `id`
     async fn name(&self, id: &str) -> Result<String, SlackError> {
-        let cached = lock(&self.names).get(id).cloned();
-        if let Some(name) = cached {
-            return Ok(name);
-        }
-        let name = self.fetch_name(id).await?;
-        lock(&self.names).insert(id.to_owned(), name.clone());
-        Ok(name)
+        let name = self.names([id]).await?.remove(id);
+        Ok(name.unwrap_or_else(|| id.to_owned()))
     }
 
     /// A link to the message `ts` in `channel`.
     async fn permalink(&self, channel: &str, ts: &str) -> Result<String, SlackError> {
-        let cached = lock(&self.permalinks)
-            .get(channel)
-            .and_then(|by_ts| by_ts.get(ts))
-            .cloned();
+        let key = (channel.to_owned(), ts.to_owned());
+        let cached = lock(&self.permalinks).get(&key).cloned();
         if let Some(permalink) = cached {
             return Ok(permalink);
         }
         let query = [("channel", channel), ("message_ts", ts)];
         let Permalink { permalink } = self.get(PERMALINK, &query).await?;
-        lock(&self.permalinks)
-            .entry(channel.to_owned())
-            .or_default()
-            .insert(ts.to_owned(), permalink.clone());
+        lock(&self.permalinks).insert(key, permalink.clone());
         Ok(permalink)
     }
 

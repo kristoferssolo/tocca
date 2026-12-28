@@ -19,13 +19,16 @@ mod plan;
 
 use crate::{
     domain::{ChannelKind, SlackThread},
-    sources::slack::{
-        PAGE_SIZE, SlackClient, SlackError,
-        conversations::{self, Conversation},
-        error,
-        messages::{self, SlackMessage},
-        review::SharedPullRequests,
-        threads::plan::{Plan, dm_roots, plan},
+    sources::{
+        slack::{
+            PAGE_SIZE, SlackClient, SlackError,
+            conversations::{self, Conversation},
+            error,
+            messages::{self, SlackMessage},
+            review::SharedPullRequests,
+            threads::plan::{Plan, dm_roots, plan},
+        },
+        try_in_fours,
     },
 };
 use dioxus::logger::tracing::debug;
@@ -101,28 +104,14 @@ impl SlackClient {
             .iter()
             .filter(|conversation| !conversation.is_listed_in(&self.excluded))
             .collect::<Vec<_>>();
-        let mut histories = Vec::with_capacity(included.len());
-        let (chunks, remainder) = included.as_chunks::<4>();
-        for &[a, b, c, d] in chunks {
-            let (ha, hb, hc, hd) = try_join!(
-                self.fetch_readable_history(&a.id, oldest),
-                self.fetch_readable_history(&b.id, oldest),
-                self.fetch_readable_history(&c.id, oldest),
-                self.fetch_readable_history(&d.id, oldest),
-            )?;
-            histories.extend([(a, ha), (b, hb), (c, hc), (d, hd)]);
-        }
-        for &conversation in remainder {
-            histories.push((
-                conversation,
-                self.fetch_readable_history(&conversation.id, oldest)
-                    .await?,
-            ));
-        }
+        let histories = try_in_fours(&included, |conversation| {
+            self.fetch_readable_history(&conversation.id, oldest)
+        })
+        .await?;
 
         let mut threads = Vec::new();
         let mut shared = None;
-        for (conversation, history) in histories {
+        for (conversation, history) in included.into_iter().zip(histories) {
             let Some(history) = history else {
                 continue;
             };
@@ -194,29 +183,11 @@ impl SlackClient {
                     .await?,
             );
         }
-        let mut reply_batches = Vec::with_capacity(parents.len());
-        let (chunks, remainder) = parents.as_chunks::<4>();
-        for [a, b, c, d] in chunks {
-            let (ra, rb, rc, rd) = try_join!(
-                self.fetch_replies(&conversation.id, a),
-                self.fetch_replies(&conversation.id, b),
-                self.fetch_replies(&conversation.id, c),
-                self.fetch_replies(&conversation.id, d),
-            )?;
-            reply_batches.extend([
-                (a.as_str(), ra),
-                (b.as_str(), rb),
-                (c.as_str(), rc),
-                (d.as_str(), rd),
-            ]);
-        }
-        for parent in remainder {
-            reply_batches.push((
-                parent.as_str(),
-                self.fetch_replies(&conversation.id, parent).await?,
-            ));
-        }
-        for (parent, mut replies) in reply_batches {
+        let replies = try_in_fours(&parents, |parent| {
+            self.fetch_replies(&conversation.id, parent)
+        })
+        .await?;
+        for (parent, mut replies) in parents.into_iter().zip(replies) {
             if jira_app {
                 replies.retain(|message| !message.is_from_bot());
             }
@@ -226,14 +197,8 @@ impl SlackClient {
                     .any(|reply| reply.is_conversation() && reply.involves(&self.user_id));
             if involved {
                 threads.extend(
-                    self.thread(
-                        conversation,
-                        &channel_name,
-                        parent.to_owned(),
-                        replies,
-                        projects,
-                    )
-                    .await?,
+                    self.thread(conversation, &channel_name, parent, replies, projects)
+                        .await?,
                 );
             }
         }
@@ -285,7 +250,7 @@ impl SlackClient {
                     .chain(message.mentions())
             })
             .collect::<Vec<_>>();
-        let (permalink, names) = tokio::try_join!(
+        let (permalink, names) = try_join!(
             self.permalink(&conversation.id, &thread_ts),
             self.names(user_ids)
         )?;
