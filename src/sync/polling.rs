@@ -287,7 +287,7 @@ mod tests {
     use super::*;
     use crate::{
         store::{Source, Store},
-        sync::{ContextSource, SourceError, SourceFetch},
+        sync::{ContextSource, SourceError, SourceFetch, tests::without_auto_advance},
     };
     use claims::{assert_ok, assert_some};
     use jiff::Timestamp;
@@ -409,7 +409,7 @@ mod tests {
         let handle = service.start_polling(config);
 
         // Immediate first refresh fails -> backoff is 120s.
-        assert_some!(sub.next_change().await);
+        assert_some!(without_auto_advance(sub.next_change()).await);
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
@@ -417,9 +417,9 @@ mod tests {
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // At 120s, second refresh runs and fails with retry_after=300s (beats 240s backoff).
-        time::advance(Duration::from_secs(1)).await;
-        assert_some!(sub.next_change().await);
+        // Timers round up to the next millisecond. At 120s, second refresh runs and fails with retry_after=300s (beats 240s backoff).
+        time::advance(Duration::from_millis(1_001)).await;
+        assert_some!(without_auto_advance(sub.next_change()).await);
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
@@ -428,8 +428,8 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
         // At +300s, third refresh succeeds -> resets to normal 60s interval.
-        time::advance(Duration::from_secs(1)).await;
-        assert_some!(sub.next_change().await);
+        time::advance(Duration::from_millis(1_001)).await;
+        assert_some!(without_auto_advance(sub.next_change()).await);
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
@@ -437,8 +437,8 @@ mod tests {
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
-        time::advance(Duration::from_secs(1)).await;
-        assert_some!(sub.next_change().await);
+        time::advance(Duration::from_millis(1_001)).await;
+        assert_some!(without_auto_advance(sub.next_change()).await);
         park_poller().await;
         assert_eq!(calls.load(Ordering::SeqCst), 4);
 
@@ -473,11 +473,12 @@ mod tests {
             "{}",
             backoffs[1]
         );
-        // Above debug, successful polls add nothing once the source recovers
+        // Above debug, successful polls add nothing once the source recovers.
+        // A slow save is logged by real time, which a busy machine can exceed.
         let shown = logs
             .text()
             .lines()
-            .filter(|line| !line.contains("DEBUG"))
+            .filter(|line| !line.contains("DEBUG") && !line.contains("Saving a refresh was slow"))
             .map(str::to_owned)
             .collect::<Vec<_>>();
         assert_eq!(shown.len(), 6, "{shown:#?}");
@@ -527,27 +528,27 @@ mod tests {
                 .with_refresh_immediately(true),
         );
 
-        assert_some!(sub.next_change().await);
+        assert_some!(without_auto_advance(sub.next_change()).await);
         park_poller().await;
         assert_eq!(jira_calls.load(Ordering::SeqCst), 1);
         assert_eq!(github_calls.load(Ordering::SeqCst), 1);
 
         // At 60s and 120s, GitHub refreshes while Jira waits for its 180s retry_after.
-        time::advance(Duration::from_secs(60)).await;
-        assert_some!(sub.next_change().await);
+        time::advance(Duration::from_millis(60_001)).await;
+        assert_some!(without_auto_advance(sub.next_change()).await);
         park_poller().await;
         assert_eq!(jira_calls.load(Ordering::SeqCst), 1);
         assert_eq!(github_calls.load(Ordering::SeqCst), 2);
 
-        time::advance(Duration::from_secs(60)).await;
-        assert_some!(sub.next_change().await);
+        time::advance(Duration::from_millis(60_001)).await;
+        assert_some!(without_auto_advance(sub.next_change()).await);
         park_poller().await;
         assert_eq!(jira_calls.load(Ordering::SeqCst), 1);
         assert_eq!(github_calls.load(Ordering::SeqCst), 3);
 
         // At 180s, Jira is due again alongside GitHub.
-        time::advance(Duration::from_secs(60)).await;
-        assert_some!(sub.next_change().await);
+        time::advance(Duration::from_millis(60_001)).await;
+        assert_some!(without_auto_advance(sub.next_change()).await);
         park_poller().await;
         assert_eq!(jira_calls.load(Ordering::SeqCst), 2);
         assert_eq!(github_calls.load(Ordering::SeqCst), 4);

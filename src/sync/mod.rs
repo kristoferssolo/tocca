@@ -279,6 +279,7 @@ mod tests {
     use claims::{assert_ok, assert_some, assert_some_eq};
     use std::{
         future::{Future, ready},
+        pin::pin,
         sync::atomic::{AtomicUsize, Ordering},
     };
     use tempfile::{TempDir, tempdir};
@@ -292,6 +293,18 @@ mod tests {
         let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         (dir, store)
+    }
+
+    /// Awaits `future` without Tokio advancing the paused clock while SQLite
+    /// works on its own thread, which would time out the connection pool
+    pub(super) async fn without_auto_advance<T>(future: impl Future<Output = T>) -> T {
+        let mut future = pin!(future);
+        loop {
+            tokio::select! {
+                output = &mut future => return output,
+                () = task::yield_now() => {}
+            }
+        }
     }
 
     struct MustNotFetchSource {

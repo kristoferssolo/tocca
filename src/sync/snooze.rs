@@ -106,7 +106,7 @@ mod tests {
         store::Source,
         sync::{
             InboxSubscription, SyncService,
-            tests::{open_store, ts},
+            tests::{open_store, ts, without_auto_advance},
         },
     };
     use claims::{assert_ok, assert_some};
@@ -148,15 +148,6 @@ mod tests {
         for _ in 0..4 {
             task::yield_now().await;
         }
-    }
-
-    /// Run a real SQLite operation without Tokio auto-advancing pending timers
-    /// while the runtime waits for sqlx's background worker thread.
-    async fn without_auto_advance<T>(future: impl Future<Output = T>) -> T {
-        time::resume();
-        let output = future.await;
-        time::pause();
-        output
     }
 
     struct Setup {
