@@ -48,6 +48,21 @@ pub fn tab_readable_keys(key: &str) -> Vec<String> {
     }
 }
 
+/// The key of the tab showing the context with `context_key`: notes share one
+#[must_use]
+pub fn tab_key(thread: &Thread, context_key: String) -> String {
+    let is_note = thread
+        .contexts
+        .iter()
+        .map(|entry| &entry.context)
+        .any(|context| matches!(context, Context::Note(_)) && context.key() == context_key);
+    if is_note {
+        NOTES_TAB.to_owned()
+    } else {
+        context_key
+    }
+}
+
 impl Tab {
     /// The keys of its contexts that can be read or unread: none for notes
     #[must_use]
@@ -399,7 +414,12 @@ mod tests {
             tab_labels(&thread),
             ["Jira", "ledger-api#214", "Slack", "Notes", "portal-web#214"]
         );
-        assert_eq!(assert_some!(all.get(3)).contexts, [3, 4]);
+        let notes = assert_some!(all.get(3));
+        assert_eq!(notes.contexts, [3, 4]);
+        for entry in &thread.contexts {
+            let key = tab_key(&thread, entry.context.key());
+            assert!(all.iter().any(|tab| tab.key == key), "{key}");
+        }
     }
 
     #[test]
