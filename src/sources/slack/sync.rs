@@ -101,7 +101,7 @@ mod tests {
             ME, client, fixture_json, mount_review_posts, ok_json, review_history, server,
         },
         store::Store,
-        sync::SyncServiceBuilder,
+        sync::SyncService,
     };
     use claims::{assert_err, assert_ok, assert_some, assert_some_eq};
     use jiff::Timestamp;
@@ -167,7 +167,7 @@ mod tests {
         let dir = assert_ok!(tempdir());
         let store = assert_ok!(Store::open(dir.path().join("tocca.sqlite3")).await);
         let service = assert_ok!(
-            SyncServiceBuilder::new(store.clone())
+            SyncService::builder(store.clone())
                 .with_clock(move || now)
                 .with_slack_action_source(SlackSource::new(client(&server), REVIEW))
                 .build()
@@ -210,7 +210,7 @@ mod tests {
         let until = assert_ok!("2026-12-12T14:00:00Z".parse());
         let snoozed = assert_ok!(service.snooze(&id, until).await);
         let reloaded = assert_ok!(
-            SyncServiceBuilder::new(store)
+            SyncService::builder(store)
                 .with_clock(move || now)
                 .build()
                 .await
