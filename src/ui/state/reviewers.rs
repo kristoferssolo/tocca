@@ -2,14 +2,14 @@
 
 use crate::{
     api,
-    domain::{Action, PullRequest, ReviewerOptions},
+    domain::{PullRequest, ReviewerOptions},
     ui::{
         error_message,
         view::{Picks, ReviewerChoice, takes_usual},
     },
 };
 use dioxus::{core::spawn_forever, prelude::*};
-use std::{collections::HashMap, slice, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 /// The people of one repository, as far as they loaded
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +21,7 @@ pub(in crate::ui) enum People {
 }
 
 /// A pull request by `owner/name` and number
-type PrKey = (String, u64);
+pub(in crate::ui) type PrKey = (String, u64);
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct ReviewersState {
@@ -102,35 +102,18 @@ impl ReviewersState {
             .insert(login, on);
     }
 
-    /// The picks `action` sends, for [`Self::forget`] once it succeeds
-    pub(super) fn sent_by(self, action: &Action) -> Vec<(PrKey, Picks)> {
-        let (repo, numbers) = match action {
-            Action::MarkReady { repo, numbers, .. } => (repo, numbers.as_slice()),
-            Action::ChangeReviewers { repo, number, .. } => (repo, slice::from_ref(number)),
-            _ => return Vec::new(),
-        };
-        let picks = self.picks.peek();
-        numbers
-            .iter()
-            .filter_map(|&number| {
-                let key = (repo.clone(), number);
-                let sent = picks.get(&key)?.clone();
-                Some((key, sent))
-            })
-            .collect()
+    /// The picks made on pull request `key`, for [`Self::forget`] once the
+    /// action chosen there succeeds
+    pub(super) fn sent_from(self, key: PrKey) -> Option<(PrKey, Picks)> {
+        let sent = self.picks.peek().get(&key)?.clone();
+        Some((key, sent))
     }
 
     /// Drops the picks in `sent`, so GitHub's answer shows from then on. What
-    /// the user picked since stays.
-    pub(super) fn forget(mut self, sent: Vec<(PrKey, Picks)>) {
-        if sent.is_empty() {
-            return;
-        }
-        let mut picks = self.picks.write();
-        for (key, sent) in sent {
-            if let Some(current) = picks.get_mut(&key) {
-                current.retain(|login, on| sent.get(login) != Some(on));
-            }
+    /// the user picked since, or on another pull request, stays.
+    pub(super) fn forget(mut self, (key, sent): (PrKey, Picks)) {
+        if let Some(current) = self.picks.write().get_mut(&key) {
+            current.retain(|login, on| sent.get(login) != Some(on));
         }
     }
 }
@@ -140,7 +123,7 @@ mod tests {
     use super::*;
     use crate::{
         api::Inbox,
-        domain::{Context, ReviewerChange},
+        domain::Context,
         fixtures::{self, builders},
         ui::{AppState, detail::ContextActions, state::use_app_state},
     };
@@ -227,11 +210,12 @@ mod tests {
             let reviewers = state.reviewers;
             reviewers.pick(&pr, "dace".to_owned(), true);
             reviewers.pick(&pr, "marta".to_owned(), true);
-            let sent = reviewers.sent_by(&Action::ChangeReviewers {
-                repo: pr.repo.clone(),
-                number: pr.number,
-                change: ReviewerChange::default(),
-            });
+            let stacked = PullRequest {
+                number: 215,
+                ..pr.clone()
+            };
+            reviewers.pick(&stacked, "dace".to_owned(), true);
+            let sent = assert_some!(reviewers.sent_from((pr.repo.clone(), pr.number)));
             reviewers.pick(&pr, "marta".to_owned(), false);
             reviewers.pick(&pr, "elza".to_owned(), false);
             reviewers.forget(sent);
@@ -240,6 +224,10 @@ mod tests {
             assert_some_eq!(
                 picks.get(&(pr.repo.clone(), pr.number)),
                 &Picks::from([("elza".to_owned(), false), ("marta".to_owned(), false)])
+            );
+            assert_some_eq!(
+                picks.get(&(stacked.repo, stacked.number)),
+                &Picks::from([("dace".to_owned(), true)])
             );
         });
     }

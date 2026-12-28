@@ -20,10 +20,9 @@ const DOCUMENT: &str = include_str!("reviewers.graphql");
 const HABIT: usize = 10;
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct AskedVariables<'a> {
-    in_repository: &'a str,
-    anywhere: &'a str,
+    query: &'a str,
+    cursor: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -33,12 +32,9 @@ struct UserVariables<'a> {
     cursor: Option<&'a str>,
 }
 
-/// The user's latest pull requests in one repository, and in all of them
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct History {
-    in_repository: Connection<Asked>,
-    anywhere: Connection<Asked>,
+    search: Page<Asked>,
 }
 
 #[derive(Deserialize)]
@@ -108,17 +104,6 @@ impl Asked {
     }
 }
 
-impl Connection<Asked> {
-    /// Whom the user `login` asked on the latest pull requests with a request
-    fn latest(self, login: &str) -> Vec<Logins> {
-        self.into_items()
-            .map(|pr| pr.by(login))
-            .filter(|asked| !asked.is_empty())
-            .take(HABIT)
-            .collect()
-    }
-}
-
 /// Splits `people` into those asked on at least half of the pull requests in
 /// `asked`, most often first, and the others
 fn options(people: Vec<Person>, asked: &[Logins]) -> ReviewerOptions {
@@ -146,26 +131,53 @@ impl GitHubClient {
     ///
     /// Returns an error when GitHub cannot find the repository or be reached.
     pub async fn reviewer_options(&self, repo: &str) -> Result<ReviewerOptions, GitHubError> {
-        let (people, history) = try_join!(self.assignable_users(repo), self.history(repo))?;
-        let mut asked = history.in_repository.latest(&self.login);
+        let in_repo = format!("repo:{repo}");
+        let (people, mut asked) =
+            try_join!(self.assignable_users(repo), self.latest_asked(&in_repo))?;
         if asked.is_empty() {
-            asked = history.anywhere.latest(&self.login);
+            let anywhere = format!("org:{}", self.organization);
+            asked = self.latest_asked(&anywhere).await?;
         }
         Ok(options(people, &asked))
     }
 
-    async fn history(&self, repo: &str) -> Result<History, GitHubError> {
-        let mine = format!("is:pr author:{} sort:created-desc", self.login);
-        self.graphql
-            .post_document(
-                DOCUMENT,
-                "ReviewersAsked",
-                AskedVariables {
-                    in_repository: &format!("repo:{repo} {mine}"),
-                    anywhere: &format!("org:{} {mine}", self.organization),
-                },
-            )
-            .await
+    /// Whom the user asked on each of their [`HABIT`] latest pull requests
+    /// with a review request in `scope`, a search qualifier
+    async fn latest_asked(&self, scope: &str) -> Result<Vec<Logins>, GitHubError> {
+        let query = format!("{scope} is:pr author:{} sort:created-desc", self.login);
+        let mut asked = Vec::with_capacity(HABIT);
+        let mut cursor = None;
+        loop {
+            let history: History = self
+                .graphql
+                .post_document(
+                    DOCUMENT,
+                    "ReviewersAsked",
+                    AskedVariables {
+                        query: &query,
+                        cursor: cursor.as_deref(),
+                    },
+                )
+                .await?;
+            asked.extend(
+                history
+                    .search
+                    .nodes
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|pr| pr.by(&self.login))
+                    .filter(|logins| !logins.is_empty())
+                    .take(HABIT.saturating_sub(asked.len())),
+            );
+            if asked.len() >= HABIT {
+                return Ok(asked);
+            }
+            cursor = history.search.page_info.next_cursor(cursor.as_deref())?;
+            if cursor.is_none() {
+                return Ok(asked);
+            }
+        }
     }
 
     /// Everyone GitHub accepts as a reviewer in `repo`, except the user
@@ -307,11 +319,19 @@ mod tests {
             asked("fern-owl", &[]),
             asked("fern-owl", &["moss-tern", "reed-heron", "pine-wren"]),
         ],
+        1,
         &["moss-tern", "reed-heron"],
         &["pine-wren"]
     )]
+    #[case::a_full_history_stops_the_search(
+        [vec![asked("fern-owl", &["moss-tern"]); 10], vec![asked("fern-owl", &["reed-heron"]); 20]].concat(),
+        1,
+        &["moss-tern"],
+        &["pine-wren", "reed-heron"]
+    )]
     #[case::other_repos_decide_without_requests_there(
         vec![asked("moss-tern", &["reed-heron"])],
+        2,
         &["pine-wren"],
         &["moss-tern", "reed-heron"]
     )]
@@ -322,29 +342,52 @@ mod tests {
             ]}}),
             asked("fern-owl", &["reed-heron"]),
         ],
+        1,
         &["reed-heron"],
         &["moss-tern", "pine-wren"]
     )]
     #[tokio::test]
     async fn usual_reviewers_come_from_the_users_own_requests(
         #[case] in_repository: Vec<Value>,
+        #[case] scopes: usize,
         #[case] usual: &[&str],
         #[case] others: &[&str],
     ) {
         let server = MockServer::start().await;
-        mount(
-            &server,
-            "ReviewersAsked",
-            json!({
-                "inRepository": "repo:paper-grove/relay is:pr author:fern-owl sort:created-desc",
-                "anywhere": "org:paper-grove is:pr author:fern-owl sort:created-desc",
-            }),
-            json!({
-                "inRepository": {"nodes": in_repository},
-                "anywhere": {"nodes": [asked("fern-owl", &["pine-wren"])]},
-            }),
-        )
-        .await;
+        // The first page of the repository never asks anyone, as when the
+        // user long merged without reviews there
+        let quiet = vec![asked("fern-owl", &[]); 50];
+        let full = in_repository.len() >= HABIT;
+        let searches = [
+            ("repo:paper-grove/relay", None, Some("prs-1"), quiet),
+            (
+                "repo:paper-grove/relay",
+                Some("prs-1"),
+                full.then_some("prs-2"),
+                in_repository,
+            ),
+            (
+                "org:paper-grove",
+                None,
+                None,
+                vec![asked("fern-owl", &["pine-wren"])],
+            ),
+        ];
+        for (scope, cursor, next, nodes) in searches.into_iter().take(scopes.saturating_add(1)) {
+            mount(
+                &server,
+                "ReviewersAsked",
+                json!({
+                    "query": format!("{scope} is:pr author:fern-owl sort:created-desc"),
+                    "cursor": cursor,
+                }),
+                json!({"search": {
+                    "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
+                    "nodes": nodes,
+                }}),
+            )
+            .await;
+        }
         for (cursor, next, users) in [
             (
                 None,

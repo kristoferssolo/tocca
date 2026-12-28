@@ -10,6 +10,7 @@ use crate::{
         AppState,
         detail::reviewers::ContextActions,
         icons::{Glyph, Icon},
+        state::PrKey,
         time,
         view::{self, ContextIcon},
     },
@@ -204,6 +205,9 @@ pub(super) fn ActionButton(
     /// Replaces the action's own label
     #[props(default)]
     label: Option<String>,
+    /// The pull request whose picked reviewers the action carries
+    #[props(default)]
+    from: Option<PrKey>,
 ) -> Element {
     let state = use_context::<AppState>();
     let pending = use_memo(move || state.pending_action.read().as_ref() == Some(&*action.read()))();
@@ -215,7 +219,7 @@ pub(super) fn ActionButton(
             class: if primary { "btn-primary" },
             "data-tip": (!tip.is_empty()).then_some(tip),
             disabled: pending,
-            onclick: move |_| state.perform(action.read().clone()),
+            onclick: move |_| state.perform(action.read().clone(), from.clone()),
             if pending {
                 "{label}…"
             } else {

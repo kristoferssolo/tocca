@@ -1,6 +1,6 @@
 //! Shared UI state ([`AppState`]) and derived reactive memos.
 
-pub(super) use crate::ui::state::reviewers::People;
+pub(super) use crate::ui::state::reviewers::{People, PrKey};
 
 mod actions;
 mod navigation;

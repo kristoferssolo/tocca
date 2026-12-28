@@ -69,6 +69,7 @@ fn ReviewerActions(pr: PullRequest, actions: Vec<Action>) -> Element {
         .into_iter()
         .map(|action| choice.with_reviewers(action));
     let tip = choice.describe(&change);
+    let from = (pr.repo.clone(), pr.number);
     rsx! {
         for (index, action) in actions.enumerate() {
             if index == 0 {
@@ -81,11 +82,21 @@ fn ReviewerActions(pr: PullRequest, actions: Vec<Action>) -> Element {
                             "Finding reviewers…"
                         }
                     } else {
-                        ActionButton { action, primary: true, tip: tip.clone() }
+                        ActionButton {
+                            action,
+                            primary: true,
+                            tip: tip.clone(),
+                            from: from.clone(),
+                        }
                     }
                 }
             } else if !loading {
-                ActionButton { action, primary: false, tip: tip.clone() }
+                ActionButton {
+                    action,
+                    primary: false,
+                    tip: tip.clone(),
+                    from: from.clone(),
+                }
             }
         }
     }
@@ -106,6 +117,7 @@ fn OpenReviewers(
         change: change.clone(),
     });
     let tip = choice.describe(&change);
+    let from = (pr.repo.clone(), pr.number);
     let nobody_yet = pr.reviewers.is_empty();
     // One menu for every button, as another one would close the open list
     let (joined, apart) = if nobody_yet {
@@ -127,11 +139,17 @@ fn OpenReviewers(
                     primary,
                     tip: tip.clone(),
                     label: asks,
+                    from: from.clone(),
                 }
             }
         }
         if let Some(action) = apart {
-            ActionButton { action, primary, tip: tip.clone() }
+            ActionButton {
+                action,
+                primary,
+                tip: tip.clone(),
+                from,
+            }
             span { class: "text-xs text-muted", "{tip}" }
         }
     }
