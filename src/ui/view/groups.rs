@@ -2,7 +2,10 @@
 
 use crate::{
     domain::{Context, PrRole, PrState, PullRequest, Thread, ThreadState},
-    ui::view::{reading::is_unread, step::asked_at},
+    ui::view::{
+        reading::{is_unread, unread_count},
+        step::asked_at,
+    },
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -31,60 +34,31 @@ pub struct Groups {
     /// Threads that are not settled with an open or draft pull request of
     /// the user's own, most recently updated first.
     pub my_prs: Vec<Arc<Thread>>,
-    inbox_unread: usize,
-    todo_unread: usize,
-    reviews_unread: usize,
-    my_prs_unread: usize,
 }
 
 impl Groups {
     #[must_use]
     pub fn of(threads: &[Arc<Thread>]) -> Self {
-        let mut inbox_cap = 0_usize;
-        let mut todo_cap = 0_usize;
-        let mut waiting_cap = 0_usize;
-        let mut snoozed_cap = 0_usize;
-        let mut settled_cap = 0_usize;
+        let mut groups = Self::default();
         for thread in threads {
-            match thread.state {
-                ThreadState::Inbox => inbox_cap = inbox_cap.saturating_add(1),
-                ThreadState::Todo => todo_cap = todo_cap.saturating_add(1),
-                ThreadState::Waiting => waiting_cap = waiting_cap.saturating_add(1),
-                ThreadState::Snoozed { .. } => snoozed_cap = snoozed_cap.saturating_add(1),
-                ThreadState::Settled { .. } => settled_cap = settled_cap.saturating_add(1),
-            }
-        }
-        let mut groups = Self {
-            inbox: Vec::with_capacity(inbox_cap),
-            todo: Vec::with_capacity(todo_cap),
-            waiting: Vec::with_capacity(waiting_cap),
-            snoozed: Vec::with_capacity(snoozed_cap),
-            settled: Vec::with_capacity(settled_cap),
-            ..Self::default()
-        };
-        for thread in threads {
-            let unread = is_unread(thread);
-            let add = |list: &mut Vec<Arc<Thread>>, count: &mut usize| {
-                list.push(Arc::clone(thread));
-                *count = count.saturating_add(usize::from(unread));
+            let list = match thread.state {
+                ThreadState::Inbox => &mut groups.inbox,
+                ThreadState::Todo => &mut groups.todo,
+                ThreadState::Waiting => &mut groups.waiting,
+                ThreadState::Snoozed { .. } => &mut groups.snoozed,
+                ThreadState::Settled { .. } => &mut groups.settled,
             };
-            match thread.state {
-                ThreadState::Inbox => add(&mut groups.inbox, &mut groups.inbox_unread),
-                ThreadState::Todo => add(&mut groups.todo, &mut groups.todo_unread),
-                ThreadState::Waiting => groups.waiting.push(Arc::clone(thread)),
-                ThreadState::Snoozed { .. } => groups.snoozed.push(Arc::clone(thread)),
-                ThreadState::Settled { .. } => groups.settled.push(Arc::clone(thread)),
-            }
-            if unread {
+            list.push(Arc::clone(thread));
+            if is_unread(thread) {
                 groups.unread.push(Arc::clone(thread));
             }
             if !matches!(thread.state, ThreadState::Settled { .. }) {
                 let (review, mine) = open_pull_request_roles(thread);
                 if review {
-                    add(&mut groups.reviews, &mut groups.reviews_unread);
+                    groups.reviews.push(Arc::clone(thread));
                 }
                 if mine {
-                    add(&mut groups.my_prs, &mut groups.my_prs_unread);
+                    groups.my_prs.push(Arc::clone(thread));
                 }
             }
         }
@@ -123,15 +97,8 @@ impl Groups {
 
     /// How many threads in `section` are unread.
     #[must_use]
-    pub const fn section_unread(&self, section: Section) -> usize {
-        match section {
-            Section::Attention => 0,
-            Section::Inbox => self.inbox_unread,
-            Section::Todo => self.todo_unread,
-            Section::Unread => self.unread.len(),
-            Section::Reviews => self.reviews_unread,
-            Section::MyPrs => self.my_prs_unread,
-        }
+    pub fn section_unread(&self, section: Section) -> usize {
+        unread_count(self.section(section))
     }
 
     /// The threads of shelf `which`.
@@ -248,11 +215,9 @@ mod tests {
     use super::*;
     use crate::{
         domain::{ThreadId, TicketKey},
-        fixtures,
         ui::view::{
-            reading::unread_count,
             step::asks,
-            tests::{fixture, fixture_threads, ts, with_ask, with_unread},
+            tests::{fixture, fixture_threads, ts, with_ask},
         },
     };
     use claims::assert_some;
@@ -283,11 +248,7 @@ mod tests {
 
     #[test]
     fn groups_sort_each_section() {
-        let threads = assert_some!(fixtures::threads(ts("2026-12-10T12:00:00Z")))
-            .into_iter()
-            .map(Arc::new)
-            .collect::<Vec<_>>();
-        let groups = Groups::of(&threads);
+        let groups = Groups::of(&fixture_threads());
         let titles = |group: &[Arc<Thread>]| -> Vec<String> {
             group.iter().map(|thread| thread.title.clone()).collect()
         };
@@ -312,39 +273,6 @@ mod tests {
             .map(|thread| thread.updated_at)
             .collect::<Vec<_>>();
         assert!(ages.is_sorted_by(|newer, older| newer >= older), "{ages:?}");
-    }
-
-    #[test]
-    fn section_unread_counts_match_unread_items_per_section() {
-        let threads = fixture_threads();
-        let groups = Groups::of(&threads);
-        assert_eq!(unread_count(&groups.todo), 0);
-        assert_eq!(groups.section_unread(Section::Todo), 0);
-
-        // One unread item in Todo and one elsewhere
-        let in_todo = |thread: &Arc<Thread>| thread.state == ThreadState::Todo;
-        let todo = assert_some!(threads.iter().position(in_todo));
-        let other = assert_some!(threads.iter().position(|thread| !in_todo(thread)));
-        let mut threads = threads;
-        for index in [todo, other] {
-            let unread = with_unread((*threads[index]).clone(), 0, "2026-12-10T11:00:00Z");
-            threads[index] = Arc::new(unread);
-        }
-        let groups = Groups::of(&threads);
-        assert_eq!(unread_count(&groups.todo), 1);
-        for section in [
-            Section::Inbox,
-            Section::Todo,
-            Section::Unread,
-            Section::Reviews,
-            Section::MyPrs,
-        ] {
-            assert_eq!(
-                groups.section_unread(section),
-                unread_count(groups.section(section)),
-                "{section:?}"
-            );
-        }
     }
 
     #[rstest]

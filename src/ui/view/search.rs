@@ -1,15 +1,13 @@
 //! Case-insensitive search across work items.
 
 use crate::domain::{Context, Message, Thread};
-use std::io::Write;
 
 /// A normalized search query that can be matched against many threads without
-/// re-lowercasing the query or allocating per field for ASCII searches.
+/// re-lowercasing the query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
     needle: String,
     ascii: bool,
-    may_match_pr_number: bool,
 }
 
 impl SearchQuery {
@@ -22,32 +20,11 @@ impl SearchQuery {
         }
         let needle = trimmed.to_lowercase();
         let ascii = needle.is_ascii();
-        let may_match_pr_number = needle
-            .as_bytes()
-            .iter()
-            .all(|byte| byte.is_ascii_digit() || *byte == b'#');
-        Some(Self {
-            needle,
-            ascii,
-            may_match_pr_number,
-        })
+        Some(Self { needle, ascii })
     }
 
     fn contains(&self, text: &str) -> bool {
         contains_ci(text, &self.needle, self.ascii)
-    }
-
-    fn matches_pr_number(&self, number: u64) -> bool {
-        if !self.may_match_pr_number {
-            return false;
-        }
-        let mut buf = [0_u8; 24];
-        let mut cursor = buf.as_mut_slice();
-        let _ = write!(cursor, "#{number}");
-        let remaining = cursor.len();
-        let len = buf.len().saturating_sub(remaining);
-        buf.get(..len)
-            .is_some_and(|formatted| contains_ascii_ci(formatted, self.needle.as_bytes()))
     }
 
     /// Whether `thread` mentions this query, ignoring case, in its title,
@@ -73,7 +50,7 @@ impl SearchQuery {
                             || in_messages(&ticket.discussion.comments)
                     }
                     Context::PullRequest(pr) => {
-                        self.matches_pr_number(pr.number)
+                        found(&format!("#{}", pr.number))
                             || found(&pr.repo)
                             || (pr.title != thread.title && found(&pr.title))
                             || found(&pr.description)
@@ -90,46 +67,18 @@ impl SearchQuery {
     }
 }
 
+/// Whether `text` contains the lowercase `needle`, ignoring case. The needle
+/// must not be empty, as `windows` panics on a length of zero.
 pub(super) fn contains_ci(text: &str, needle: &str, ascii: bool) -> bool {
     if ascii {
-        contains_ascii_ci(text.as_bytes(), needle.as_bytes())
+        text.as_bytes()
+            .windows(needle.len())
+            .any(|part| part.eq_ignore_ascii_case(needle.as_bytes()))
     } else if text.is_ascii() {
         false
     } else {
         text.to_lowercase().contains(needle)
     }
-}
-
-fn contains_ascii_ci(text: &[u8], needle: &[u8]) -> bool {
-    let Some((&first, rest)) = needle.split_first() else {
-        return true;
-    };
-    if text.len() < needle.len() {
-        return false;
-    }
-    let upper_first = first.to_ascii_uppercase();
-    let Some((&last, middle)) = rest.split_last() else {
-        return text
-            .iter()
-            .any(|&byte| byte == first || byte == upper_first);
-    };
-    let upper_last = last.to_ascii_uppercase();
-    text.windows(needle.len()).any(|window| {
-        window.split_first().is_some_and(|(&head, tail)| {
-            (head == first || head == upper_first)
-                && tail.split_last().is_some_and(|(&end, inner)| {
-                    (end == last || end == upper_last) && inner.eq_ignore_ascii_case(middle)
-                })
-        })
-    })
-}
-
-/// Whether `thread` mentions `query`, ignoring case, in its title, project,
-/// keys, people, or text.
-#[cfg(test)]
-#[must_use]
-pub fn matches(thread: &Thread, query: &str) -> bool {
-    SearchQuery::new(query).is_none_or(|parsed| parsed.matches(thread))
 }
 
 #[cfg(test)]
@@ -148,6 +97,8 @@ mod tests {
     #[case::blank("  ", true)]
     #[case::elsewhere("KYC", false)]
     fn search_matches_titles_keys_people_and_text(#[case] query: &str, #[case] expected: bool) {
-        assert_eq!(matches(&fixture("Payment holds API"), query), expected);
+        let thread = fixture("Payment holds API");
+        let found = SearchQuery::new(query).is_none_or(|query| query.matches(&thread));
+        assert_eq!(found, expected);
     }
 }
