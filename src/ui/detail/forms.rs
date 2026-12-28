@@ -35,11 +35,14 @@ pub(super) fn AddLinkForm(ticket: TicketKey, mut linking: Signal<bool>) -> Eleme
     let chosen = view::chosen_relation(picked.read().as_deref(), &choices).cloned();
     let id = format!("link-{ticket}");
     let submit = use_callback({
-        let chosen = chosen.clone();
+        let choices = choices.clone();
         move |()| {
-            let Some(relation) = chosen.as_ref().map(|choice| choice.relation.clone()) else {
+            // Read here, as the choice may have changed since the last render
+            let picked = picked.peek();
+            let Some(chosen) = view::chosen_relation(picked.as_deref(), &choices) else {
                 return;
             };
+            let relation = chosen.relation.clone();
             let Some(other) = form.write().submit(Some(&ticket)) else {
                 return;
             };
