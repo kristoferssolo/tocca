@@ -30,7 +30,7 @@ use crate::{
     domain::{LinkType, Ticket, TicketKey},
     sources::jira::{
         links::IssueLinkTypes,
-        search::{Issue, Myself, SEARCH_PATH, SearchPage, SearchRequest},
+        search::{FIELDS, Issue, Myself, PAGE_SIZE, SEARCH_PATH, SearchPage, SearchRequest},
         transitions::{IssueStatus, Transition, Transitions},
     },
 };
@@ -192,7 +192,12 @@ impl JiraClient {
         let mut tickets = Vec::new();
         let mut next_page_token: Option<String> = None;
         loop {
-            let request = SearchRequest::new(jql, next_page_token.as_deref());
+            let request = SearchRequest {
+                jql,
+                fields: FIELDS,
+                max_results: PAGE_SIZE,
+                next_page_token: next_page_token.as_deref(),
+            };
             let page: SearchPage = self
                 .send_for_json(self.http.post(self.url(SEARCH_PATH)).json(&request))
                 .await?;
@@ -201,7 +206,6 @@ impl JiraClient {
                 return Err(JiraError::RepeatedPage);
             }
             next_page_token = following;
-            tickets.reserve(page.issue_count());
             for issue in page.into_issues() {
                 tickets.extend(self.ticket(issue, me).await);
             }
@@ -1063,7 +1067,7 @@ mod tests {
             .and(header("authorization", BASIC_AUTH))
             .and(body_json(json!({
                 "jql": "key in (DEMO-57, DEMO-7, DEMO-42)",
-                "fields": search::FIELDS,
+                "fields": FIELDS,
                 "maxResults": 100,
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(page))
@@ -1117,7 +1121,7 @@ mod tests {
         let issue = assert_some!(page.pointer("/issues/0")).clone();
         Mock::given(method("GET"))
             .and(path("/rest/api/3/issue/DEMO-42"))
-            .and(query_param("fields", search::FIELDS.join(",")))
+            .and(query_param("fields", FIELDS.join(",")))
             .and(header("authorization", BASIC_AUTH))
             .respond_with(ResponseTemplate::new(200).set_body_json(issue))
             .expect(1)

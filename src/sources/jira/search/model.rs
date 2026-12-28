@@ -56,16 +56,12 @@ pub(super) struct IssueFields {
     /// An ADF document, or null when the ticket has none
     #[serde(default)]
     pub(super) description: Value,
-    #[serde(default)]
     pub(super) comment: Option<CommentPage>,
     pub(super) assignee: Option<User>,
     // Related tickets are decoded one by one, so a malformed one cannot hide
     // the ticket
-    #[serde(default)]
     pub(super) parent: Option<Box<RawValue>>,
-    #[serde(default)]
     pub(super) subtasks: Option<Vec<Box<RawValue>>>,
-    #[serde(default)]
     pub(super) issuelinks: Option<Vec<Box<RawValue>>>,
     #[serde(default, deserialize_with = "deserialize_attachments")]
     pub(super) attachment: Vec<AttachmentEntry>,
@@ -113,25 +109,19 @@ pub(super) struct AttachmentEntry {
 #[derive(Debug, Deserialize)]
 pub(super) struct LinkedIssue {
     pub(super) key: String,
-    #[serde(default)]
     pub(super) fields: Option<LinkedFields>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(super) struct LinkedFields {
-    #[serde(default)]
     pub(super) summary: Option<String>,
-    #[serde(default)]
     pub(super) status: Option<LinkedStatus>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct LinkedStatus {
-    #[serde(default)]
     pub(super) name: Option<String>,
-    #[serde(default)]
     pub(super) status_category: Option<StatusCategoryRef>,
 }
 
@@ -212,6 +202,5 @@ pub(super) struct StatusCategoryRef {
 #[serde(rename_all = "camelCase")]
 pub struct Myself {
     pub account_id: String,
-    #[serde(default)]
     pub display_name: Option<String>,
 }
