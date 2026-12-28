@@ -62,29 +62,20 @@ impl JiraClient {
     /// `issue` whose media only that id can match. Remembers each answer, and
     /// stops asking about an issue at the first failure.
     pub(super) async fn media_ids(&self, issue: &Issue) -> HashMap<String, String> {
-        let candidates = issue.attachments_to_identify();
-        if candidates.is_empty() {
-            return HashMap::new();
-        }
         let mut found = HashMap::new();
         let mut to_fetch = Vec::new();
         if let Ok(known) = self.media_ids.lock() {
-            for id in candidates {
-                if let Some(media_id) = known.get(&id) {
-                    if let Some(media_id) = media_id {
+            for id in issue.attachments_to_identify() {
+                match known.get(&id) {
+                    Some(Some(media_id)) => {
                         found.insert(media_id.clone(), id);
                     }
-                } else if to_fetch.len() < MAX_LOOKUPS_PER_ISSUE {
-                    to_fetch.push(id);
+                    None if to_fetch.len() < MAX_LOOKUPS_PER_ISSUE => to_fetch.push(id),
+                    Some(None) | None => {}
                 }
             }
         }
-        if to_fetch.is_empty() {
-            return found;
-        }
-        let mut new_entries = Vec::new();
         let (chunks, remainder) = to_fetch.as_chunks::<4>();
-        let mut stopped = false;
         for [a, b, c, d] in chunks {
             let (ra, rb, rc, rd) = join!(
                 self.media_id(a),
@@ -92,31 +83,52 @@ impl JiraClient {
                 self.media_id(c),
                 self.media_id(d),
             );
-            for (id, result) in [(a, ra), (b, rb), (c, rc), (d, rd)] {
-                if !record_media_lookup(id, result, &mut found, &mut new_entries) {
-                    stopped = true;
-                }
+            let go_on = [(a, ra), (b, rb), (c, rc), (d, rd)]
+                .map(|(id, result)| self.record_media_lookup(id, result, &mut found));
+            if go_on.contains(&false) {
+                return found;
             }
-            if stopped {
+        }
+        for id in remainder {
+            let result = self.media_id(id).await;
+            if !self.record_media_lookup(id, result, &mut found) {
                 break;
             }
         }
-        if !stopped {
-            for id in remainder {
-                let result = self.media_id(id).await;
-                if !record_media_lookup(id, result, &mut found, &mut new_entries) {
-                    break;
-                }
-            }
-        }
-        if !new_entries.is_empty()
-            && let Ok(mut known) = self.media_ids.lock()
-        {
-            for (id, media_id) in new_entries {
-                known.insert(id, media_id);
-            }
-        }
         found
+    }
+
+    /// Remembers the result of one Media Services id lookup and adds it to
+    /// `found`. Returns `false` when a transient error should stop further
+    /// lookups on the current issue.
+    fn record_media_lookup(
+        &self,
+        id: &str,
+        result: Result<Option<String>, JiraError>,
+        found: &mut HashMap<String, String>,
+    ) -> bool {
+        let media_id = match result {
+            Ok(media_id) => media_id,
+            Err(error) => {
+                warn!(
+                    failure = %error.failure_kind(),
+                    "Could not tell which file a Jira attachment is"
+                );
+                // Jira will refuse this one again, but may well answer for the
+                // next; anything else stops here and waits for a later sync.
+                if !matches!(error, JiraError::NotFound(_) | JiraError::Forbidden(_)) {
+                    return false;
+                }
+                None
+            }
+        };
+        if let Ok(mut known) = self.media_ids.lock() {
+            known.insert(id.to_owned(), media_id.clone());
+        }
+        if let Some(media_id) = media_id {
+            found.insert(media_id, id.to_owned());
+        }
+        true
     }
 
     /// The Media Services file id of the attachment `id`, read from the
@@ -137,37 +149,6 @@ impl JiraClient {
         }
         Err(failure(response).await)
     }
-}
-
-/// Records the result of one Media Services id lookup. Returns `false` when a
-/// transient error should stop further lookups on the current issue.
-fn record_media_lookup(
-    id: &str,
-    result: Result<Option<String>, JiraError>,
-    found: &mut HashMap<String, String>,
-    new_entries: &mut Vec<(String, Option<String>)>,
-) -> bool {
-    match result {
-        Ok(media_id) => {
-            new_entries.push((id.to_owned(), media_id.clone()));
-            if let Some(media_id) = media_id {
-                found.insert(media_id, id.to_owned());
-            }
-        }
-        Err(error) => {
-            warn!(
-                failure = %error.failure_kind(),
-                "Could not tell which file a Jira attachment is"
-            );
-            // Jira will refuse this one again, but may well answer for the
-            // next; anything else stops here and waits for a later sync.
-            if !matches!(error, JiraError::NotFound(_) | JiraError::Forbidden(_)) {
-                return false;
-            }
-            new_entries.push((id.to_owned(), None));
-        }
-    }
-    true
 }
 
 /// Where `response` to a request for `url` redirects to
