@@ -13,6 +13,8 @@
 //! the file alone.
 
 use dioxus::logger::tracing::{info, warn};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::{
     env,
     fs::{self, File, OpenOptions},
@@ -274,19 +276,6 @@ impl Write for &LogFile {
     }
 }
 
-/// Fails when `path` is a symbolic link, which tocca never writes through
-fn refuse_symlink(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the log path is a symbolic link",
-        )),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
 /// Fails when something other than a regular file is at `path`, such as a
 /// symbolic link or a FIFO, which would block opening it
 fn refuse_non_file(path: &Path) -> io::Result<()> {
@@ -301,14 +290,21 @@ fn refuse_non_file(path: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(unix)]
 fn create_private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    refuse_symlink(dir)?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    match fs::symlink_metadata(dir) {
+        Ok(metadata) if metadata.is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the log path is a symbolic link",
+            ));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.recursive(true).create(dir)?;
     let metadata = fs::symlink_metadata(dir)?;
     if !metadata.is_dir() {
         return Err(io::Error::new(
@@ -316,16 +312,11 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
             "the log folder is not a folder",
         ));
     }
+    #[cfg(unix)]
     if metadata.permissions().mode() & 0o077 != 0 {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    refuse_symlink(dir)?;
-    fs::create_dir_all(dir)
 }
 
 /// Opens `path` to append, only as a regular file that is not a symbolic link
@@ -336,7 +327,7 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 /// both pass.
 #[cfg(unix)]
 fn open_private(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     refuse_non_file(path)?;
     let file = OpenOptions::new()
         .create(true)
