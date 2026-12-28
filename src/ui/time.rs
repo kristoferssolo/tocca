@@ -2,7 +2,7 @@
 
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
-/// Short age such as `5m`, `6h`, or `3d`. Future times read as `now`.
+/// Short age such as `5m`, `6h`, or `3d`. Future times read as `0m`.
 #[must_use]
 pub fn age(at: Timestamp, now: Timestamp) -> String {
     let elapsed = now.duration_since(at).max(SignedDuration::ZERO);

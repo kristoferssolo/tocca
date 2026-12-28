@@ -37,7 +37,7 @@ fmt:
     {{ sqlx_fmt }}
     oxfmt --write
 
-# `dx fmt --check` rewrites the files it reports (dioxus-cli 0.7.11), so each
+# `dx fmt --check` rewrites the files it reports (dioxus-cli 0.7.10), so each
 # file is compared with what the formatter prints for it instead.
 # Fail if anything is unformatted
 [group("checks")]

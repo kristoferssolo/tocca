@@ -1,4 +1,4 @@
-//! Invented threads that stand in for the engine until it is wired up.
+//! Invented threads that stand in for the engine in fixture mode.
 //!
 //! The people, the `brightmoor` GitHub organization, and the `ORB` ticket keys
 //! are made up. Together the threads cover every [`Context`] variant, every
