@@ -78,25 +78,15 @@ pub fn message(author: &Person, text: &str, at: Timestamp) -> Message {
 }
 
 pub const fn mine(context: Context) -> ThreadContext {
-    ThreadContext {
-        context,
-        turn: Turn::Mine,
-        manual: None,
-        ask: None,
-        placed: None,
-        unread: None,
-    }
+    ThreadContext::new(context, Turn::Mine)
 }
 
 pub const fn theirs(context: Context) -> ThreadContext {
-    ThreadContext {
-        context,
-        turn: Turn::Theirs,
-        manual: None,
-        ask: None,
-        placed: None,
-        unread: None,
-    }
+    ThreadContext::new(context, Turn::Theirs)
+}
+
+pub const fn done(context: Context) -> ThreadContext {
+    ThreadContext::new(context, Turn::Done)
 }
 
 pub fn thread(
@@ -246,14 +236,7 @@ pub fn slack_thread(
         ThreadId::for_slack_thread(&slack.channel_id, &slack.thread_ts),
         &title,
         Some(project),
-        vec![ThreadContext {
-            context: Context::Slack(slack),
-            turn,
-            manual: None,
-            ask: None,
-            placed: None,
-            unread: None,
-        }],
+        vec![ThreadContext::new(Context::Slack(slack), turn)],
         state,
     )
 }

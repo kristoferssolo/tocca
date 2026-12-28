@@ -179,14 +179,7 @@ pub fn threads() -> Vec<Arc<Thread>> {
             comment.url = None;
             let contexts = [Context::Ticket(ticket), Context::PullRequest(pr)]
                 .into_iter()
-                .map(|context| ThreadContext {
-                    context,
-                    turn: Turn::Mine,
-                    manual: None,
-                    ask: None,
-                    placed: None,
-                    unread: None,
-                })
+                .map(|context| ThreadContext::new(context, Turn::Mine))
                 .collect();
             Arc::new(Thread {
                 id: ThreadId::for_ticket(&key),

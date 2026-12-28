@@ -117,6 +117,17 @@ pub struct ThreadContext {
 }
 
 impl ThreadContext {
+    pub const fn new(context: Context, turn: Turn) -> Self {
+        Self {
+            context,
+            turn,
+            manual: None,
+            ask: None,
+            placed: None,
+            unread: None,
+        }
+    }
+
     /// What the user waits for here, whatever the rest of the item says. A
     /// ticket that only follows its pull request waits for nothing itself.
     pub(super) fn awaits(&self) -> Option<AwaitedKind> {

@@ -3,10 +3,10 @@
 use crate::{
     domain::{
         Action, ChannelKind, Context, PrState, PullRequest, ReviewDecision, ReviewerChange,
-        StatusCategory, Thread, ThreadContext, ThreadId, ThreadState, TicketKey, Turn, Waiting,
+        StatusCategory, Thread, ThreadId, ThreadState, TicketKey, Waiting,
     },
     fixtures::builders::{
-        Clock, ORG, dace, me, message, mine, pull_request, slack, thread, ticket,
+        Clock, ORG, dace, done, me, message, mine, pull_request, slack, thread, ticket,
     },
 };
 
@@ -15,19 +15,12 @@ pub(super) fn statement_dates(at: Clock, key: &TicketKey) -> Thread {
         ThreadId::for_ticket(key),
         "Statement period dates",
         Some("portal-web"),
-        vec![ThreadContext {
-            context: ticket(
-                key,
-                "Statement period dates",
-                ("Done", StatusCategory::Done),
-                at.hours_ago(80),
-            ),
-            turn: Turn::Done,
-            manual: None,
-            ask: None,
-            placed: None,
-            unread: None,
-        }],
+        vec![done(ticket(
+            key,
+            "Statement period dates",
+            ("Done", StatusCategory::Done),
+            at.hours_ago(80),
+        ))],
         ThreadState::Settled {
             at: at.hours_ago(72),
         },
@@ -52,24 +45,17 @@ pub(super) fn invoice_footer(at: Clock, key: &TicketKey) -> Thread {
                     ("In review", StatusCategory::InProgress),
                     at.hours_ago(40),
                 )),
-                ThreadContext {
-                    context: Context::PullRequest(PullRequest {
-                        state: PrState::Merged,
-                        review: ReviewDecision::Approved,
-                        ticket: Some(key.clone()),
-                        ..pull_request(
-                            ("portal-web", 431),
-                            "ORB-2093: Show company details in the invoice footer",
-                            me(),
-                            at.hours_ago(3),
-                        )
-                    }),
-                    turn: Turn::Done,
-                    manual: None,
-                    ask: None,
-                    placed: None,
-                    unread: None,
-                },
+                done(Context::PullRequest(PullRequest {
+                    state: PrState::Merged,
+                    review: ReviewDecision::Approved,
+                    ticket: Some(key.clone()),
+                    ..pull_request(
+                        ("portal-web", 431),
+                        "ORB-2093: Show company details in the invoice footer",
+                        me(),
+                        at.hours_ago(3),
+                    )
+                })),
             ],
             ThreadState::Inbox,
         )
@@ -105,23 +91,16 @@ pub(super) fn vat_rounding(at: Clock, key: &TicketKey) -> Thread {
                         at.hours_ago(3),
                     )
                 })),
-                ThreadContext {
-                    context: Context::Slack(slack(
-                        "proj-invoicing",
-                        ChannelKind::Channel,
-                        vec![message(
-                            &me(),
-                            "@Elza should credit notes round VAT per line or per total?",
-                            at.hours_ago(2),
-                        )],
-                        Some(key.clone()),
-                    )),
-                    turn: Turn::Done,
-                    manual: None,
-                    ask: None,
-                    placed: None,
-                    unread: None,
-                },
+                done(Context::Slack(slack(
+                    "proj-invoicing",
+                    ChannelKind::Channel,
+                    vec![message(
+                        &me(),
+                        "@Elza should credit notes round VAT per line or per total?",
+                        at.hours_ago(2),
+                    )],
+                    Some(key.clone()),
+                ))),
             ],
             ThreadState::Waiting,
         )
@@ -144,30 +123,23 @@ pub(super) fn refund_drift(at: Clock, key: &TicketKey) -> Thread {
                     ("In Progress", StatusCategory::InProgress),
                     at.hours_ago(6),
                 )),
-                ThreadContext {
-                    context: Context::Slack(slack(
-                        "Dace",
-                        ChannelKind::DirectMessage,
-                        vec![
-                            message(
-                                &dace(),
-                                "Refund totals drifted again in March",
-                                at.hours_ago(5),
-                            ),
-                            message(
-                                &me(),
-                                "Could you export the March refunds ledger for ORB-2125?",
-                                at.mins_ago(50),
-                            ),
-                        ],
-                        Some(key.clone()),
-                    )),
-                    turn: Turn::Done,
-                    manual: None,
-                    ask: None,
-                    placed: None,
-                    unread: None,
-                },
+                done(Context::Slack(slack(
+                    "Dace",
+                    ChannelKind::DirectMessage,
+                    vec![
+                        message(
+                            &dace(),
+                            "Refund totals drifted again in March",
+                            at.hours_ago(5),
+                        ),
+                        message(
+                            &me(),
+                            "Could you export the March refunds ledger for ORB-2125?",
+                            at.mins_ago(50),
+                        ),
+                    ],
+                    Some(key.clone()),
+                ))),
             ],
             ThreadState::Inbox,
         )

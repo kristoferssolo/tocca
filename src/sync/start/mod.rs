@@ -587,14 +587,7 @@ mod tests {
     fn thread_of(contexts: impl IntoIterator<Item = Context>) -> Thread {
         let contexts = contexts
             .into_iter()
-            .map(|context| ThreadContext {
-                context,
-                turn: Turn::New,
-                manual: None,
-                ask: None,
-                placed: None,
-                unread: None,
-            })
+            .map(|context| ThreadContext::new(context, Turn::New))
             .collect();
         builders::thread(
             ThreadId::for_ticket(&key()),

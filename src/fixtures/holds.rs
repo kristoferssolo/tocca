@@ -3,12 +3,11 @@
 use crate::{
     domain::{
         Action, ChannelKind, Checks, Context, LinkDirection, Note, NoteId, PrState, PullRequest,
-        Relations, ReviewState, Reviewer, StatusCategory, Thread, ThreadContext, ThreadId,
-        ThreadState, TicketKey, Turn,
+        Relations, ReviewState, Reviewer, StatusCategory, Thread, ThreadId, ThreadState, TicketKey,
     },
     fixtures::builders::{
-        Clock, blocks_link, elza, me, message, mine, pull_request, related, rihards, slack, theirs,
-        thread, ticket,
+        Clock, blocks_link, done, elza, me, message, mine, pull_request, related, rihards, slack,
+        theirs, thread, ticket,
     },
 };
 
@@ -26,14 +25,7 @@ pub(super) fn legacy_hold_flags(at: Clock) -> Thread {
         ThreadId::for_pull_request(&pr.repo, pr.number),
         "Drop legacy hold flags",
         Some("ledger-api"),
-        vec![ThreadContext {
-            context: Context::PullRequest(pr),
-            turn: Turn::Done,
-            manual: None,
-            ask: None,
-            placed: None,
-            unread: None,
-        }],
+        vec![done(Context::PullRequest(pr))],
         ThreadState::Settled {
             at: at.hours_ago(48),
         },
@@ -160,14 +152,7 @@ pub(super) fn payment_holds(at: Clock, key: &TicketKey) -> Option<Thread> {
                 mine(holds_ticket(key, at)?),
                 mine(Context::PullRequest(pr)),
                 mine(Context::Slack(slack)),
-                ThreadContext {
-                    context: Context::Note(note),
-                    turn: Turn::Done,
-                    manual: None,
-                    ask: None,
-                    placed: None,
-                    unread: None,
-                },
+                done(Context::Note(note)),
             ],
             ThreadState::Inbox,
         )
