@@ -87,6 +87,11 @@ clippy-server:
 test *ARGS:
     cargo nextest run --lib --tests --no-default-features --features server --no-tests=warn {{ ARGS }}
 
+# Run the benchmarks one at a time and print their timings
+[group("checks")]
+bench *ARGS:
+    cargo nextest run --lib --cargo-profile local --no-default-features --features server --run-ignored only --test-threads 1 --no-capture {{ ARGS }}
+
 # Build documentation, including private items
 [group("checks")]
 doc:
