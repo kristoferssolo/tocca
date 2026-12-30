@@ -180,7 +180,10 @@ impl AppState {
         if on.place.in_sidebar()
             && let Some(id) = &on.item
         {
+            // From a source's row the tab keys go on from the tab on show.
+            let steps_tab = matches!(command, Command::NextTab | Command::PreviousTab);
             match &on.source {
+                Some(_) if steps_tab && self.is_expanded(id) => {}
                 Some(source) => self.go_to(id, Some(source.clone())),
                 None => self.select_item(id),
             }

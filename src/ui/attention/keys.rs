@@ -305,6 +305,15 @@ mod tests {
             state.run(Command::TabDone, &on_ticket);
         });
         assert_some_eq!(state.pending_status.peek().as_ref(), &ticket);
+
+        // The focus stays on the row while the tab keys go around all tabs
+        let mut seen = HashSet::new();
+        for _ in 0..4 {
+            screen.in_runtime(|| state.run(Command::NextTab, &on_ticket));
+            seen.insert(state.tabs.peek().get(&screen.id(HOLDS)).cloned());
+        }
+        assert_eq!(seen.len(), 4);
+        assert!(seen.contains(&Some(ticket)), "it comes back around");
     }
 
     #[test]
