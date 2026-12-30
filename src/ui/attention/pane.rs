@@ -93,18 +93,36 @@ pub fn WorkPane() -> Element {
 fn WholeItem(thread: Arc<Thread>) -> Element {
     use_from_top();
     let next = view::next_step(&thread, Timestamp::now(), &TimeZone::system());
-    let key = view::key(&thread);
     rsx! {
         h1 { class: "attention-heading", "{thread.title}" }
         p { class: "flex items-baseline gap-2 pt-1 pb-4 text-muted",
-            if let Some(key) = key {
-                span { class: "font-mono text-xs", "{key}" }
-            }
+            ItemKey { thread: Arc::clone(&thread) }
             if let Some(next) = next {
                 span { "{next.text}" }
             }
         }
         ItemDetail { id: "work-{thread.id}", thread }
+    }
+}
+
+/// The short key of a work item, which opens its ticket or pull request.
+/// Plain text when a source only mentions the ticket, as its URL is unknown.
+#[component]
+fn ItemKey(thread: Arc<Thread>) -> Element {
+    let Some(key) = view::key(&thread) else {
+        return rsx! {};
+    };
+    let class = "shrink-0 font-mono text-xs whitespace-nowrap";
+    rsx! {
+        if let Some(url) = view::key_url(&thread) {
+            a {
+                class: "{class} hover:text-text hover:underline",
+                href: "{url}",
+                "{key}"
+            }
+        } else {
+            span { class, "{key}" }
+        }
     }
 }
 
@@ -163,9 +181,7 @@ fn Step(request: Request) -> Element {
                 onclick: move |_| state.go_to(&open_id, Some(open_tab.clone())),
                 "{thread.title}"
             }
-            if let Some(key) = &item_key {
-                span { class: "shrink-0 font-mono text-xs whitespace-nowrap", "{key}" }
-            }
+            ItemKey { thread: Arc::clone(thread) }
         }
         h1 { class: "attention-heading", {request.label()} }
         Quotes { request: request.clone() }
