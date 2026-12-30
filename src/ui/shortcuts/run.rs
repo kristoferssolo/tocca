@@ -68,6 +68,8 @@ pub struct Focused {
     pub item: Option<ThreadId>,
     /// The step with the keyboard focus, by its id
     pub request: Option<String>,
+    /// The source whose own sidebar row has the keyboard focus, by its key
+    pub source: Option<String>,
     pub place: Place,
     pub fits: Fits,
 }
@@ -178,7 +180,13 @@ impl AppState {
         if on.place.in_sidebar()
             && let Some(id) = &on.item
         {
-            self.select_item(id);
+            // From a source's row the tab keys go on from the tab on show.
+            let steps_tab = matches!(command, Command::NextTab | Command::PreviousTab);
+            match &on.source {
+                Some(_) if steps_tab && self.is_expanded(id) => {}
+                Some(source) => self.go_to(id, Some(source.clone())),
+                None => self.select_item(id),
+            }
         }
         if let Some(request) = self.focused_request(on)
             && self.run_on_request(command, &request, on)
@@ -232,7 +240,9 @@ impl AppState {
             Command::Wait if !marked && !waiting => self.wait(id, None),
             Command::Reopen if marked || thread.waiting.is_some() => self.reopen(id),
             Command::Pin => self.toggle_pin(&id),
-            Command::ToggleRead => self.toggle_read(&thread, on.place == Place::Tab),
+            Command::ToggleRead => {
+                self.toggle_read(&thread, on.place == Place::Tab || on.source.is_some());
+            }
             Command::TabDone if self.is_expanded(&id) => {
                 if let Some(tab) = self.shown_tab(&thread)
                     && let Some(quick) = tab.quick_done.filter(|quick| quick.clickable())
@@ -314,7 +324,7 @@ impl AppState {
         }
     }
 
-    /// Marks the focused side tab, or the whole item, read when it is
+    /// Marks the focused side tab or source, or the whole item, read when it is
     /// unread, and unread otherwise.
     fn toggle_read(self, thread: &Thread, on_tab: bool) {
         let keys = if on_tab {

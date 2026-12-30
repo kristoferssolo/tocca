@@ -352,6 +352,7 @@ mod tests {
                     "OPS-4"
                 )))),
                 request: None,
+                source: None,
                 place: Place::Side,
                 fits: Fits {
                     left: true,

@@ -2,8 +2,11 @@
 //! the steps to take.
 
 use crate::{
-    domain::{Thread, ThreadId, ThreadState},
-    ui::{attention::requests::Request, view},
+    domain::{Context, Thread, ThreadId, ThreadState, Ticket},
+    ui::{
+        attention::requests::{Kind, Request},
+        view,
+    },
 };
 use jiff::Timestamp;
 use std::{cmp::Reverse, collections::HashMap, sync::Arc};
@@ -23,6 +26,23 @@ impl Item {
         self.steps
             .first()
             .map_or(self.thread.updated_at, |step| step.at)
+    }
+
+    /// Its tickets with their places in [`Thread::contexts`], whether or not
+    /// they ask for anything, as a ticket with an open pull request does not.
+    /// One that a step already names is left out.
+    pub fn tickets(&self) -> impl Iterator<Item = (usize, &Ticket)> {
+        let contexts = self.thread.contexts.iter().enumerate();
+        contexts.filter_map(|(index, entry)| match &entry.context {
+            Context::Ticket(ticket) if !self.names_ticket(index) => Some((index, ticket)),
+            _ => None,
+        })
+    }
+
+    fn names_ticket(&self, index: usize) -> bool {
+        self.steps
+            .iter()
+            .any(|step| step.context == index && matches!(step.kind, Kind::Start | Kind::Continue))
     }
 }
 
@@ -140,6 +160,39 @@ mod tests {
             items.is_sorted_by_key(|item| item.steps.first().map(|step| step.kind.group())),
             "someone waiting for an answer comes before the user's own work"
         );
+    }
+
+    /// The holds ticket waits on its pull request, so no step is about it.
+    #[test]
+    fn a_ticket_is_listed_once_whether_or_not_it_asks_for_a_step() {
+        let keys = |item: &Item| {
+            let tickets = item.tickets();
+            tickets
+                .map(|(_, ticket)| ticket.key.to_string())
+                .collect::<Vec<_>>()
+        };
+        let mut holds = fixture(HOLDS);
+        holds.actions.clear();
+        for entry in &mut holds.contexts {
+            if matches!(entry.context, Context::Ticket(_)) {
+                entry.turn = Turn::Theirs;
+                entry.ask = None;
+            }
+        }
+        let items = found(vec![holds.clone()]);
+        let item = assert_some!(items.first());
+        assert_eq!(labels(item), ["Reply to Rihards", "Reply to Elza"]);
+        assert_eq!(keys(item), ["ORB-2108"]);
+
+        for entry in &mut holds.contexts {
+            if matches!(entry.context, Context::Ticket(_)) {
+                entry.turn = Turn::Mine;
+            }
+        }
+        let items = found(vec![holds]);
+        let item = assert_some!(items.first());
+        assert!(labels(item).contains(&"Continue ORB-2108".to_owned()));
+        assert_eq!(keys(item), [""; 0], "its step names it");
     }
 
     #[test]
