@@ -14,7 +14,7 @@ mod tabs;
 pub use crate::ui::view::{
     context::{
         ContextIcon, QuickDone, action_label, context_action, context_status, context_url, key,
-        place, ready_actions, repo_name, row_icons, status, status_label,
+        key_url, place, ready_actions, repo_name, row_icons, status, status_label,
     },
     feedback::{
         ITEM_RETURNS, Phase, Replay, SNOOZE_RETURNS, Toast, Undo, WAIT_RETURNS, source_returns,

@@ -302,6 +302,22 @@ pub fn key(thread: &Thread) -> Option<Cow<'_, str>> {
         })
 }
 
+/// The page of the ticket or pull request that [`key`] names, unless the work
+/// item only mentions that ticket.
+pub fn key_url(thread: &Thread) -> Option<&str> {
+    let key = key(thread)?;
+    thread
+        .contexts
+        .iter()
+        .map(|context| &context.context)
+        .find(|context| match context {
+            Context::Ticket(ticket) => ticket.key.as_str() == key,
+            Context::PullRequest(pr) => format!("#{}", pr.number) == key,
+            Context::Slack(_) | Context::Note(_) => false,
+        })
+        .and_then(context_url)
+}
+
 /// `acme/ledger-api` becomes `ledger-api`.
 pub fn repo_name(repo: &str) -> &str {
     repo.rsplit('/').next().unwrap_or(repo)
@@ -370,15 +386,32 @@ mod tests {
 
     #[test]
     fn keys_prefer_the_ticket_then_the_pull_request() {
+        let shown = |thread: &Thread| {
+            let key = key(thread).map(Cow::into_owned);
+            (key, key_url(thread).map(str::to_owned))
+        };
+        let linked = |key: &str, url: &str| (Some(key.to_owned()), Some(url.to_owned()));
+        let mut holds = fixture("Payment holds API");
         assert_eq!(
-            key(&fixture("Payment holds API")).as_deref(),
-            Some("ORB-2108")
+            shown(&holds),
+            linked(
+                "ORB-2108",
+                "https://brightmoor.jira.example/browse/ORB-2108"
+            )
         );
-        assert_eq!(
-            key(&fixture("Retry failed webhook deliveries")).as_deref(),
-            Some("#88")
-        );
-        assert_eq!(key(&fixture("Dace, QA environment data")), None);
+        holds
+            .contexts
+            .retain(|context| !matches!(context.context, Context::Ticket(_)));
+        assert_eq!(shown(&holds), (Some("ORB-2108".to_owned()), None));
+
+        let retry = fixture("Retry failed webhook deliveries");
+        let url = retry
+            .contexts
+            .iter()
+            .find(|context| matches!(context.context, Context::PullRequest(_)))
+            .and_then(|context| context_url(&context.context));
+        assert_eq!(shown(&retry), linked("#88", assert_some!(url)));
+        assert_eq!(shown(&fixture("Dace, QA environment data")), (None, None));
     }
 
     #[test]
