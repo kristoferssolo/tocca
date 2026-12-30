@@ -671,6 +671,24 @@ mod tests {
             vdom.render_immediate(&mut NoOpMutations);
             assert_eq!(marks(&vdom), 1, "{step}");
         }
+
+        // The ticket's own row opens the whole item, which is no step
+        let (id, ticket) = {
+            let items = state.attention.items.peek();
+            let mut found = items.iter().filter_map(|item| {
+                let (index, _) = item.tickets().next()?;
+                let entry = item.thread.contexts.get(index)?;
+                Some((item.thread.id.clone(), entry.context.key()))
+            });
+            assert_some!(found.next())
+        };
+        let row = format!(r#"data-source="{ticket}" aria-current="true""#);
+        assert!(!dioxus::ssr::render(&vdom).contains(&row));
+        vdom.in_runtime(|| state.go_to(&id, Some(ticket)));
+        vdom.render_immediate(&mut NoOpMutations);
+        assert_eq!(marks(&vdom), 0);
+        assert!(dioxus::ssr::render(&vdom).contains(&row));
+
         vdom.in_runtime(|| state.show(Section::MyPrs));
         vdom.render_immediate(&mut NoOpMutations);
         assert_eq!(marks(&vdom), 0);

@@ -74,8 +74,8 @@ lists your work, one row per work item:
 - **Snoozed** and **Settled:** work you put away.
 - **Lists:** other views, such as My work, Todo, PR reviews, and My PRs.
 
-The selected item unfolds its steps, and the main pane shows one of them at a
-time with its source. Done clears that source and goes on to the next step; the
+The selected item unfolds its ticket and its steps, and the main pane shows one
+of them at a time with its source. Done clears that source and goes on to the next step; the
 menu beside it holds the other ways to put work away, each showing what brings
 it back (done with the whole work item, waiting on a reply, or snooze). Click
 the item's name above a step to open all its sources at once.

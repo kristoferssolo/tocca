@@ -21,10 +21,10 @@ use crate::ui::{
 use dioxus::prelude::*;
 
 impl AppState {
-    /// The step keys act on, unless the focus is on an item without one or
-    /// the pane shows a whole item.
+    /// The step keys act on, unless the focus is on an item without one or on
+    /// a source's own row, or the pane shows a whole item.
     pub fn focused_request(self, on: &Focused) -> Option<Request> {
-        if !self.attends() {
+        if !self.attends() || on.source.is_some() {
             return None;
         }
         let Some(id) = &on.request else {
@@ -284,6 +284,27 @@ mod tests {
         screen.in_runtime(|| state.run(Command::TabDone, &Focused::default()));
         assert_some_eq!(state.pending_status.peek().as_ref(), &source);
         assert!(source.starts_with("slack:"), "{source}");
+
+        // On the ticket's own row it marks the ticket, not the step on show
+        let ticket = {
+            let threads = state.threads.peek();
+            let holds = assert_some!(threads.iter().find(|thread| thread.title == HOLDS));
+            let mut contexts = holds.contexts.iter().map(|entry| &entry.context);
+            assert_some!(contexts.find(|context| matches!(context, Context::Ticket(_)))).key()
+        };
+        let on_ticket = Focused {
+            item: Some(screen.id(HOLDS)),
+            request: Some(screen.request(ELZA)),
+            source: Some(ticket.clone()),
+            place: Place::Step,
+            ..Focused::default()
+        };
+        screen.in_runtime(|| {
+            let mut pending = state.pending_status;
+            pending.set(None);
+            state.run(Command::TabDone, &on_ticket);
+        });
+        assert_some_eq!(state.pending_status.peek().as_ref(), &ticket);
     }
 
     #[test]

@@ -138,6 +138,11 @@ fn MoveRow(item: Item, age: String) -> Element {
         .clone()
         .or_else(|| item.steps.first().map(|step| step.id.clone()));
     let finished = use_finished(&id, shown);
+    let open_tab = use_open_tab(&item.thread);
+    let tickets = item
+        .tickets()
+        .map(|(index, ticket)| (index, ticket.key.to_string(), ticket.status.clone()))
+        .collect::<Vec<_>>();
     let now = Timestamp::now();
     rsx! {
         li {
@@ -154,9 +159,20 @@ fn MoveRow(item: Item, age: String) -> Element {
                 aside,
                 dim: false,
             }
-            if !(item.steps.is_empty() && finished.is_empty()) {
+            if !(item.steps.is_empty() && finished.is_empty() && tickets.is_empty()) {
                 Fold { open: shown,
                     ul { class: "side-steps", aria_label: "Steps",
+                        for (index, key, status) in tickets {
+                            li { key: "ticket-{key}",
+                                TicketRow {
+                                    thread: Arc::clone(&item.thread),
+                                    index,
+                                    label: key,
+                                    status,
+                                    open_tab: open_tab.clone(),
+                                }
+                            }
+                        }
                         for (step, label) in finished {
                             li {
                                 key: "{step}",
@@ -224,6 +240,66 @@ fn StepRow(step: Request, shown: bool, current: bool, age: String) -> Element {
             span { class: "side-aside", "{age}" }
         }
     }
+}
+
+/// A ticket of an item, which opens the whole item on it. It is no step, so
+/// `data-source` names it to the keys instead of a request.
+#[component]
+fn TicketRow(
+    thread: Arc<Thread>,
+    index: usize,
+    label: String,
+    status: String,
+    open_tab: Option<String>,
+) -> Element {
+    let state = use_context::<AppState>();
+    let Some(entry) = thread.contexts.get(index) else {
+        return rsx! {};
+    };
+    let tab = entry.context.key();
+    let unread = entry.unread.is_some();
+    let current = open_tab.as_ref() == Some(&tab);
+    let id = thread.id.clone();
+    let icon = ContextIcon::for_context(&entry.context);
+    rsx! {
+        button {
+            r#type: "button",
+            class: "side-step",
+            "data-source": "{tab}",
+            aria_current: current.then_some("true"),
+            onclick: move |_| state.go_to(&id, Some(tab.clone())),
+            oncontextmenu: move |event| {
+                event.prevent_default();
+                event.stop_propagation();
+                let at = event.client_coordinates();
+                state.open_menu(at.x, at.y, view::readable_keys(&thread, [index]), unread);
+            },
+            span { class: "inline-flex {icon.app_class()}",
+                Icon { glyph: icon.into() }
+            }
+            span { class: "min-w-0 flex-1 truncate",
+                UnreadMark { unread }
+                "{label}"
+            }
+            span { class: "side-aside", "{status}" }
+        }
+    }
+}
+
+/// The tab of `thread` on show while the main pane shows it as a whole
+fn use_open_tab(thread: &Arc<Thread>) -> Option<String> {
+    let state = use_context::<AppState>();
+    let thread = Arc::clone(thread);
+    use_memo(use_reactive!(|thread| {
+        let opened = state.attends().then(|| state.opened_thread()).flatten()?;
+        if opened.id != thread.id {
+            return None;
+        }
+        let tabs = view::tabs(&thread);
+        let chosen = state.tabs.read().get(&thread.id).cloned();
+        let active = view::active_tab(&thread, &tabs, chosen.as_deref(), false);
+        tabs.get(active).map(|tab| tab.key.clone())
+    }))()
 }
 
 /// The finished steps of item `id` while it is `shown`, and from then on the

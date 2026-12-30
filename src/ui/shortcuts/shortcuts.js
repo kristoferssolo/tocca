@@ -93,6 +93,7 @@ const listen = async (channel) => {
       command: binding.command,
       item: focused?.closest("[data-item]")?.dataset.item ?? null,
       request: focused?.closest("[data-request]")?.dataset.request ?? null,
+      source: focused?.closest("[data-source]")?.dataset.source ?? null,
       place: places[selector] ?? "elsewhere",
       fits: { left: leftFits.matches, right: rightFits.matches },
     });
